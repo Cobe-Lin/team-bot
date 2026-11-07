@@ -1,0 +1,57 @@
+src/team_bot/harness/probe.py
+  s_91539652c6fb69::t_aa618ef022451c 1-34
+tests/fakes/fake_codex.py
+  s_91539652c6fb69::t_7cf1d5803d351b 1-36,56-64,69,76
+  s_91539652c6fb69::t_e54770ae546673 37-55,65-68,70-75,77-82
+tests/test_harness.py
+  s_91539652c6fb69::t_e54770ae546673 64-66
+  s_91539652c6fb69::t_7cf1d5803d351b 1-63,67-136
+src/team_bot/harness/base.py
+  s_91539652c6fb69::t_e19b4d754575b9 1-189,193-220,224,228-230
+  s_91539652c6fb69::t_e54770ae546673 190-192,221-223,225-227
+src/team_bot/harness/claude.py
+  s_91539652c6fb69::t_aa618ef022451c 1-132,136-167
+  s_91539652c6fb69::t_e54770ae546673 133-135
+src/team_bot/harness/registry.py
+  s_91539652c6fb69::t_32775cf0554d74 1-70
+src/team_bot/harness/acp.py
+  s_91539652c6fb69::t_cee78482ec1579 1-139,143-233
+  s_91539652c6fb69::t_e54770ae546673 140-142
+src/team_bot/harness/runlog.py
+  s_91539652c6fb69::t_32775cf0554d74 1-33
+src/team_bot/harness/fake.py
+  s_91539652c6fb69::t_e54770ae546673 74-76
+  s_91539652c6fb69::t_32775cf0554d74 1-73,77-118
+src/team_bot/harness/__init__.py
+  s_91539652c6fb69::t_e19b4d754575b9 1
+src/team_bot/harness/codex.py
+  s_91539652c6fb69::t_e54770ae546673 104-106,141-146,179-181
+  s_91539652c6fb69::t_9ddccb8569b729 1-103,107-140,147-178,182-251
+src/team_bot/config.py
+  s_91539652c6fb69::t_22ccf3824e21d7 47,74
+src/team_bot/app.py
+  s_91539652c6fb69::t_22ccf3824e21d7 19-20,59-60
+tests/fakes/fake_acp.py
+  s_91539652c6fb69::t_7cf1d5803d351b 1-23,30-33,40,55-57,76
+  s_91539652c6fb69::t_e54770ae546673 24-29,34-39,41-54,58-75
+src/team_bot/harness/jsonrpc.py
+  s_91539652c6fb69::t_199972bd144854 1-187
+src/team_bot/harness/routes.py
+  s_91539652c6fb69::t_22ccf3824e21d7 1-13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dfc8af124c7e8af39543b7fcd39fb280cad2c766",
+  "prompts": {},
+  "sessions": {
+    "s_91539652c6fb69": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "99f5fd49-9ce6-44ab-aa2a-b86b213b575b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
