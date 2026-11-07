@@ -1,0 +1,63 @@
+web/src/App.test.tsx
+  s_91539652c6fb69::t_89bf344b034045 19
+  s_91539652c6fb69::t_c9f0049497f135 34,133
+web/src/components/Shell.tsx
+  s_91539652c6fb69::t_c6cbebbfc66854 9,14,67,110
+src/team_bot/models/__init__.py
+  s_91539652c6fb69::t_b175da591631d0 4,12,16-17,21
+src/team_bot/instance/settings.py
+  s_91539652c6fb69::t_ec7a6101105a13 44
+tests/test_chats.py
+  s_91539652c6fb69::t_2a58673c966eaa 1-186
+web/src/pages/ChatsPage.tsx
+  s_91539652c6fb69::t_b3d66a6e97e8b2 1-689
+src/team_bot/migrations/versions/0005_chats_and_messages.py
+  s_91539652c6fb69::t_b175da591631d0 1-163
+src/team_bot/chats/runner.py
+  s_91539652c6fb69::t_0a76c4d0423359 1-296
+web/src/api.ts
+  s_91539652c6fb69::t_059e720f2b4b84 52-56
+src/team_bot/chats/routes.py
+  s_91539652c6fb69::t_ec7a6101105a13 1-406
+web/src/App.tsx
+  s_91539652c6fb69::t_c6cbebbfc66854 14,31,60-63
+tests/conftest.py
+  s_91539652c6fb69::t_ec7a6101105a13 37-38
+src/team_bot/models/chat.py
+  s_91539652c6fb69::t_7e717f6b6c76e2 1-119
+src/team_bot/chats/service.py
+  s_91539652c6fb69::t_53784bfd01cc57 1-82
+src/team_bot/app.py
+  s_91539652c6fb69::t_ec7a6101105a13 3,18-21,36,39-41,43,73-74,83-84
+src/team_bot/chats/hub.py
+  s_91539652c6fb69::t_1a0a098fa1913e 1-37,39-80
+  s_91539652c6fb69::t_53784bfd01cc57 38,81-86
+web/src/pages/m6.test.tsx
+  s_91539652c6fb69::t_b231146c95afec 9
+  s_91539652c6fb69::t_059e720f2b4b84 1-8,10-103
+src/team_bot/chats/context.py
+  s_91539652c6fb69::t_5240def0ffdb7c 1-138
+web/src/realtime.tsx
+  s_91539652c6fb69::t_c67eb69a7b9ca3 5,79-84,95-96
+  s_91539652c6fb69::t_d78e8e3e5bddb3 1-4,6-78,85-94,97-98
+src/team_bot/chats/__init__.py
+  s_91539652c6fb69::t_1a0a098fa1913e 1
+web/src/types.ts
+  s_91539652c6fb69::t_d78e8e3e5bddb3 115-176
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "da58ee10331222deecb1b7b67097991bcac0c6a0",
+  "prompts": {},
+  "sessions": {
+    "s_91539652c6fb69": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "99f5fd49-9ce6-44ab-aa2a-b86b213b575b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
