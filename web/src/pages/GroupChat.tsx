@@ -278,7 +278,7 @@ function MembersPanel({chat, onClose}: {chat: ChatDetail; onClose?(): void}) {
     if (!confirm(self ? '退出这个群聊？' : `将 ${m.name} 移出群聊？`)) return;
     try {
       await authed(`/api/chats/${chat.id}/members/${m.id}`, {method: 'DELETE'});
-      if (self) navigate('/chats');
+      if (self) navigate('/chats', {replace: true});
     } catch (e) {
       setError((e as Error).message);
     }

@@ -2,7 +2,7 @@
  * @fileoverview Bot market: browse public bots, fork them, manage your own.
  */
 import {useRef, useState} from 'react';
-import {Link, useNavigate} from 'react-router';
+import {Link, useNavigate, useSearchParams} from 'react-router';
 
 import {useAuth} from '../auth';
 import {Icon} from '../components/icons';
@@ -30,7 +30,10 @@ export function BotAvatar({bot, size = 40}: {bot: Pick<Bot, 'avatar_url' | 'name
 export function BotsPage() {
   const {authed} = useAuth();
   const navigate = useNavigate();
-  const [scope, setScope] = useState<Scope>('market');
+  const [search, setSearch] = useSearchParams();
+  // Kept in the URL so returning from a bot's page lands on the same tab.
+  const scope: Scope = search.get('scope') === 'mine' ? 'mine' : 'market';
+  const setScope = (s: Scope) => setSearch(s === 'mine' ? {scope: 'mine'} : {}, {replace: true});
   const [q, setQ] = useState('');
   const params = new URLSearchParams({scope});
   if (q) params.set('q', q);

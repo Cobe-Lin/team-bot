@@ -25,7 +25,7 @@ function RequireAuth({admin = false}: {admin?: boolean}) {
   const {user} = useAuth();
   const location = useLocation();
   if (user === undefined) return null;
-  if (user === null) return <Navigate to="/login" replace state={{from: location.pathname}} />;
+  if (user === null) return <Navigate to="/login" replace state={{from: location.pathname + location.search + location.hash}} />;
   if (admin && !user.is_admin) return <Navigate to="/" replace />;
   return <Outlet />;
 }

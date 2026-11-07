@@ -237,12 +237,23 @@ function AvatarEditor({bot, onChange}: {bot: Bot; onChange(b: Bot): void}) {
   );
 }
 
+/** Link back to the bot list tab the bot belongs to. */
+function BackToBots({mine}: {mine: boolean}) {
+  return (
+    <Link to={mine ? '/bots?scope=mine' : '/bots'} className="mb-3 inline-flex cursor-pointer items-center gap-1 text-sm text-slate-500 hover:text-slate-800">
+      <Icon name="back" size={14} />
+      {mine ? '我的 Bot' : 'Bot 市场'}
+    </Link>
+  );
+}
+
 function ReadOnlyBot({bot}: {bot: Bot}) {
   const {authed} = useAuth();
   const navigate = useNavigate();
   const [error, setError] = useState<string | null>(null);
   return (
     <section>
+      <BackToBots mine={false} />
       <PageHeader
         title={bot.name}
         subtitle={`${bot.system_kind ? '系统内置' : `作者 ${bot.owner_name ?? ''}`} · ${bot.harness}${bot.model ? ` / ${bot.model}` : ''}`}
@@ -340,7 +351,7 @@ export function BotEditorPage() {
     if (!bot || !window.confirm(`删除 ${bot.name}？此操作不可撤销。`)) return;
     try {
       await authed(`/api/bots/${bot.id}`, {method: 'DELETE'});
-      navigate('/bots');
+      navigate('/bots?scope=mine', {replace: true});
     } catch (e) {
       setError((e as Error).message);
     }
@@ -371,10 +382,7 @@ export function BotEditorPage() {
 
   return (
     <section>
-      <Link to="/bots" className="mb-3 inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-800">
-        <Icon name="back" size={14} />
-        Bot 市场
-      </Link>
+      <BackToBots mine={isNew || !!bot?.is_owner} />
       <PageHeader
         title={isNew ? '新建 Bot' : `编辑 ${bot?.name}`}
         subtitle={system ? '系统内置 Bot，修改对所有用户生效。' : undefined}

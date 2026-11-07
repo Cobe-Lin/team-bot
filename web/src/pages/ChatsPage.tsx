@@ -597,7 +597,7 @@ function DmView({chat}: {chat: ChatDetail}) {
 
   const remove = async () => {
     await authed(`/api/chats/${chat.id}`, {method: 'DELETE'});
-    navigate('/chats');
+    navigate('/chats', {replace: true});
   };
 
   return (

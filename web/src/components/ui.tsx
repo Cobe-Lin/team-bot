@@ -10,6 +10,7 @@ import type {
   InputHTMLAttributes,
   ReactNode,
   SelectHTMLAttributes,
+  SyntheticEvent,
   TextareaHTMLAttributes,
 } from 'react';
 
@@ -189,7 +190,15 @@ export function Notice({tone, children}: {tone: 'error' | 'info' | 'warning'; ch
   );
 }
 
-/** Modal dialog using the native `<dialog>`; closes on Escape and backdrop. */
+/**
+ * Modal dialog using the native `<dialog>`.
+ *
+ * Closes on Escape, the close button, or a click that both starts and ends on
+ * the backdrop (so selecting text and releasing outside does not close it).
+ * Once a field inside a `<form>` has been edited, backdrop clicks are ignored
+ * and Escape / the close button ask before discarding the edits; the form's
+ * own buttons still call `onClose` directly.
+ */
 export function Modal({
   open,
   title,
@@ -208,14 +217,24 @@ export function Modal({
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [maximized, setMaximized] = useState(false);
+  const dirty = useRef(false);
+  const pressedBackdrop = useRef(false);
   useEffect(() => {
     const el = ref.current;
+    dirty.current = false;
     if (!el) return;
     if (open && !el.open) el.showModal?.() ?? el.setAttribute('open', '');
     if (!open && el.open) el.close?.() ?? el.removeAttribute('open');
     if (!open) setMaximized(false);
   }, [open]);
   if (!open) return null;
+  const markDirty = (e: SyntheticEvent) => {
+    if ((e.target as HTMLElement).closest?.('form')) dirty.current = true;
+  };
+  const requestClose = () => {
+    if (dirty.current && !confirm('放弃未保存的修改？')) return;
+    onClose();
+  };
   const size = maximized
     ? 'flex h-dvh max-h-none w-screen max-w-none flex-col rounded-none border-0'
     : `m-auto w-[calc(100%-2rem)] rounded-2xl border ${wide ? 'max-w-3xl' : 'max-w-lg'}`;
@@ -227,9 +246,18 @@ export function Modal({
       data-maximized={maximized || undefined}
       onCancel={(e) => {
         e.preventDefault();
-        onClose();
+        requestClose();
       }}
-      onClick={(e) => e.target === ref.current && onClose()}
+      onMouseDown={(e) => {
+        pressedBackdrop.current = e.target === ref.current;
+      }}
+      onClick={(e) => {
+        const backdrop = pressedBackdrop.current && e.target === ref.current;
+        pressedBackdrop.current = false;
+        if (backdrop && !dirty.current) onClose();
+      }}
+      onInput={markDirty}
+      onChange={markDirty}
       className={`border-slate-200 bg-white p-0 shadow-xl backdrop:bg-black/50 backdrop:backdrop-blur-sm ${size}`}
     >
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-100 px-5 py-3">
@@ -246,7 +274,7 @@ export function Modal({
               <Icon name={maximized ? 'minimize' : 'maximize'} />
             </button>
           )}
-          <button type="button" onClick={onClose} aria-label="关闭" title="关闭" className={iconBtn}>
+          <button type="button" onClick={requestClose} aria-label="关闭" title="关闭" className={iconBtn}>
             <Icon name="close" />
           </button>
         </div>
