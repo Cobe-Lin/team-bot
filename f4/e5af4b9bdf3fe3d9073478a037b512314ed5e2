@@ -1,0 +1,71 @@
+tests/helpers.py
+  s_91539652c6fb69::t_ed5d3c2f983fc5 3-4,34-60
+src/team_bot/harness/oneshot.py
+  s_91539652c6fb69::t_2a99c6d0a9d923 5-12
+  s_91539652c6fb69::t_70987a35141f69 1-4,13-54
+tests/conftest.py
+  s_91539652c6fb69::t_ed5d3c2f983fc5 81-96
+  s_91539652c6fb69::t_42e509e7cc9e26 1,10,12
+tests/test_danger.py
+  s_91539652c6fb69::t_ed5d3c2f983fc5 5
+web/src/App.tsx
+  s_91539652c6fb69::t_c983ce51503204 20,67
+src/team_bot/models/schedule.py
+  s_91539652c6fb69::t_4818e7cb9334eb 1-42
+web/src/api.ts
+  s_91539652c6fb69::t_c983ce51503204 72-75
+src/team_bot/schedules/__init__.py
+  s_91539652c6fb69::t_70987a35141f69 1
+src/team_bot/mailer.py
+  s_91539652c6fb69::t_2a99c6d0a9d923 76-78
+  s_91539652c6fb69::t_07ec2990fe3225 8,18-22,27,47-48
+web/src/components/Shell.tsx
+  s_91539652c6fb69::t_c983ce51503204 16
+web/src/pages/SchedulesPage.tsx
+  s_91539652c6fb69::t_ef9ecdf6b8f9d9 1-155,157-240
+  s_91539652c6fb69::t_5c95f3c913dc30 156
+src/team_bot/schedules/routes.py
+  s_91539652c6fb69::t_3eb161c0327f07 1-222
+web/src/types.ts
+  s_91539652c6fb69::t_c983ce51503204 213-240
+tests/test_schedules.py
+  s_91539652c6fb69::t_090b334ebb9caf 30-35,134-137
+  s_91539652c6fb69::t_42e509e7cc9e26 1-29,36-133,138-181
+src/team_bot/chats/service.py
+  s_91539652c6fb69::t_bdbeffc6df7e79 83-109
+src/team_bot/app.py
+  s_91539652c6fb69::t_07ec2990fe3225 33-34,49,51,85,99
+src/team_bot/migrations/versions/0008_schedules.py
+  s_91539652c6fb69::t_4818e7cb9334eb 1-58
+src/team_bot/chats/routes.py
+  s_91539652c6fb69::t_2e820dcbfeb716 32
+  s_91539652c6fb69::t_bdbeffc6df7e79 249
+src/team_bot/tools/registry.py
+  s_91539652c6fb69::t_2a99c6d0a9d923 9-10,16,20,96-148
+src/team_bot/schedules/service.py
+  s_91539652c6fb69::t_aee4dae0248f98 21-22
+  s_91539652c6fb69::t_70611b47181986 1-20,23-207
+src/team_bot/models/__init__.py
+  s_91539652c6fb69::t_4818e7cb9334eb 8,29
+web/src/components/icons.tsx
+  s_91539652c6fb69::t_c983ce51503204 21
+web/src/pages/m9.test.tsx
+  s_91539652c6fb69::t_5c95f3c913dc30 1-79,81-103
+  s_91539652c6fb69::t_053273794facbd 80
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f4e5af4b9bdf3fe3d9073478a037b512314ed5e2",
+  "prompts": {},
+  "sessions": {
+    "s_91539652c6fb69": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "99f5fd49-9ce6-44ab-aa2a-b86b213b575b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
