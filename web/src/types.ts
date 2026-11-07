@@ -163,7 +163,7 @@ export interface ChatMessage {
   user_id: number | null;
   bot_id: number | null;
   sender_name: string;
-  kind: 'text' | 'system' | 'card';
+  kind: 'text' | 'system' | 'card' | 'approval' | 'draft';
   content: string;
   meta: {
     attachments?: {id: number; filename: string; size: number; content_type: string}[];
@@ -174,5 +174,39 @@ export interface ChatMessage {
     [key: string]: unknown;
   };
   status: 'done' | 'streaming' | 'error' | 'interrupted';
+  created_at: string;
+}
+
+/** Meta of an approval card message. */
+export interface ApprovalMeta {
+  approval_id: number;
+  status: 'pending' | 'approved' | 'denied' | 'cancelled';
+  tool: string;
+  summary: string;
+  categories: {id: string; label: string}[];
+  decided_by: string | null;
+}
+
+/** An active bypass grant in a chat. */
+export interface BypassGrant {
+  id: number;
+  bot_id: number;
+  bot_name: string;
+  user_id: number;
+  user_name: string;
+  category: string;
+  label: string;
+  expires_at: string | null;
+  created_at: string;
+}
+
+/** An audit log entry. */
+export interface AuditEntry {
+  id: number;
+  action: string;
+  actor_name: string | null;
+  bot_name: string | null;
+  chat_id: number | null;
+  detail: Record<string, unknown>;
   created_at: string;
 }

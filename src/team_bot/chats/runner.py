@@ -6,6 +6,7 @@ bot always sees everything said since it last spoke.
 
 import asyncio
 import logging
+import secrets
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -43,6 +44,7 @@ class Run:
         chat_id: Chat the turn belongs to.
         bot_id: Bot taking the turn.
         message_id: The bot's streaming reply message.
+        token: Secret the team-bot MCP proxy presents for this turn.
         trigger_user_id: Human whose message started the turn, if any.
         context: Resolved static inputs.
     """
@@ -54,6 +56,7 @@ class Run:
     trigger_user_id: int | None
     context: TurnContext
     control: TurnControl = field(default_factory=TurnControl)
+    token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
 
 
 async def _allow_all(_: ToolRequest) -> bool:
@@ -80,8 +83,13 @@ class ChatRunner:
         self._state = app_state
         self._lanes: dict[tuple[int, int], _Lane] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._runs: dict[str, Run] = {}
         self.approver_factory: Callable[[Run], Approver] = lambda run: _allow_all
         self.mcp_factory: Callable[[Run], list[McpServerSpec]] = lambda run: []
+
+    def run_for_token(self, token: str) -> Run | None:
+        """Returns the in-progress turn owning an MCP run token."""
+        return self._runs.get(token) if token else None
 
     def bind(self, loop: asyncio.AbstractEventLoop) -> None:
         """Sets the loop turns run on."""
@@ -184,10 +192,12 @@ class ChatRunner:
             trigger = next((m.user_id for m in reversed(inbound) if m.user_id), None)
             run = Run(uuid.uuid4().hex, chat_id, bot_id, reply.id, trigger, ctx)
             lane.run = run
+            self._runs[run.token] = run
             self._status(session, chat_id, bot_id, "running")
             try:
                 await self._execute(session, bot, member, reply, run, prompt)
             finally:
+                self._runs.pop(run.token, None)
                 self._status(session, chat_id, bot_id, "idle")
 
     @staticmethod

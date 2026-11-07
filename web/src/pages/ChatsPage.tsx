@@ -7,6 +7,7 @@ import type {KeyboardEvent, ReactNode} from 'react';
 import {Link, useNavigate, useParams} from 'react-router';
 
 import {useAuth} from '../auth';
+import {BypassButton, MessageCard} from '../components/Approvals';
 import {Icon} from '../components/icons';
 import {Markdown} from '../components/Markdown';
 import {Button, EmptyState, Loading, Modal, Notice} from '../components/ui';
@@ -238,8 +239,8 @@ export function MessageItem({
   if (msg.kind === 'system') {
     return <p className="py-1 text-center text-xs text-slate-500">{msg.content}</p>;
   }
-  if (msg.kind === 'card' && renderCard) {
-    return <div className="py-1">{renderCard(msg)}</div>;
+  if (msg.kind !== 'text') {
+    return <div className="py-1">{renderCard ? renderCard(msg) : <MessageCard msg={msg} />}</div>;
   }
   const streaming = msg.status === 'streaming';
   return (
@@ -605,9 +606,12 @@ function DmView({chat}: {chat: ChatDetail}) {
         chat={chat}
         busy={stream.busy}
         actions={
-          <Button size="sm" variant="ghost" onClick={() => setConfirm(true)} aria-label="删除会话">
-            <Icon name="close" size={16} />
-          </Button>
+          <>
+            <BypassButton chatId={chat.id} />
+            <Button size="sm" variant="ghost" onClick={() => setConfirm(true)} aria-label="删除会话">
+              <Icon name="close" size={16} />
+            </Button>
+          </>
         }
       />
       <Notice tone="error">{stream.error}</Notice>

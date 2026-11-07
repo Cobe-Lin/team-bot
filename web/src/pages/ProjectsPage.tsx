@@ -6,6 +6,7 @@ import {useState} from 'react';
 import type {FormEvent} from 'react';
 
 import {useAuth} from '../auth';
+import {DangerRulesEditor, toDangerConfig, toDangerValue} from '../components/DangerRules';
 import {Icon} from '../components/icons';
 import {Badge, Button, Card, EmptyState, Loading, Modal, Notice, PageHeader, TextInput} from '../components/ui';
 import {useApi} from '../hooks';
@@ -16,6 +17,7 @@ export function ProjectsPage() {
   const projects = useApi<Project[]>('/api/projects');
   const [creating, setCreating] = useState(false);
   const [addingTo, setAddingTo] = useState<Project | null>(null);
+  const [rulesFor, setRulesFor] = useState<Project | null>(null);
   const [error, setError] = useState<string | null>(null);
   const {authed} = useAuth();
 
@@ -73,9 +75,15 @@ export function ProjectsPage() {
                   </p>
                 </div>
                 {p.is_owner && (
-                  <Button size="sm" variant="ghost" onClick={() => remove(p)} aria-label={`删除项目 ${p.name}`}>
-                    删除
-                  </Button>
+                  <>
+                    <Button size="sm" variant="ghost" onClick={() => setRulesFor(p)} aria-label={`${p.name} 的安全规则`}>
+                      <Icon name="shield" size={16} />
+                      <span className="hidden sm:inline">安全规则</span>
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => remove(p)} aria-label={`删除项目 ${p.name}`}>
+                      删除
+                    </Button>
+                  </>
                 )}
               </div>
               <ul className="divide-y divide-slate-100">
@@ -131,7 +139,50 @@ export function ProjectsPage() {
           }}
         />
       )}
+      {rulesFor && (
+        <ProjectRulesForm
+          project={rulesFor}
+          onClose={() => setRulesFor(null)}
+          onSaved={() => {
+            setRulesFor(null);
+            projects.reload();
+          }}
+        />
+      )}
     </section>
+  );
+}
+
+/** Edits the danger-rule overrides that apply to every bot in the project's group chats. */
+function ProjectRulesForm({project, onClose, onSaved}: {project: Project; onClose(): void; onSaved(): void}) {
+  const {authed} = useAuth();
+  const [value, setValue] = useState(() => toDangerValue(project.danger_config));
+  const [error, setError] = useState<string | null>(null);
+
+  const save = async () => {
+    setError(null);
+    try {
+      await authed(`/api/projects/${project.id}`, {method: 'PATCH', body: {danger_config: toDangerConfig(value)}});
+      onSaved();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  return (
+    <Modal open wide title={`${project.name} 的安全规则`} onClose={onClose}>
+      <p className="mb-4 text-sm text-slate-600">
+        对该项目群聊里的所有 Bot 生效，与 Bot 自身的规则合并。关闭的内置规则会直接放行。
+      </p>
+      <Notice tone="error">{error}</Notice>
+      <DangerRulesEditor value={value} onChange={setValue} />
+      <div className="mt-4 flex justify-end gap-2">
+        <Button onClick={onClose}>取消</Button>
+        <Button variant="primary" onClick={save}>
+          保存
+        </Button>
+      </div>
+    </Modal>
   );
 }
 

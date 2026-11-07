@@ -6,6 +6,7 @@ import {BrowserRouter, Navigate, Outlet, Route, Routes, useLocation} from 'react
 
 import {fetchHealth, type Health} from './api';
 import {AuthProvider, useAuth} from './auth';
+import {AuditPage} from './components/Approvals';
 import {Shell} from './components/Shell';
 import {AdminSettingsPage} from './pages/AdminSettingsPage';
 import {AdminUsersPage} from './pages/AdminUsersPage';
@@ -71,6 +72,7 @@ export function AppRoutes() {
           <Route element={<RequireAuth admin />}>
             <Route path="/admin/users" element={<AdminUsersPage />} />
             <Route path="/admin/settings" element={<AdminSettingsPage />} />
+            <Route path="/admin/audit" element={<AuditPage />} />
           </Route>
         </Route>
       </Route>

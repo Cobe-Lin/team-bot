@@ -21,6 +21,8 @@ from team_bot.chats.routes import ws_router
 from team_bot.chats.runner import ChatRunner
 from team_bot.config import Settings, get_settings
 from team_bot.crypto import Cipher, load_master_key
+from team_bot.danger.broker import Broker
+from team_bot.danger.routes import router as danger_router
 from team_bot.db import make_engine, make_session_factory
 from team_bot.envvars.routes import router as env_router
 from team_bot.harness.registry import default_registry
@@ -30,6 +32,7 @@ from team_bot.mailer import Mailer, mailer_from_settings
 from team_bot.projects.routes import router as projects_router
 from team_bot.specs.presets import seed_spec_presets
 from team_bot.specs.routes import router as specs_router
+from team_bot.tools.registry import mcp_specs
 
 
 @asynccontextmanager
@@ -37,6 +40,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Seeds built-in data and binds realtime services to the server loop."""
     with app.state.session_factory() as session:
         seed_spec_presets(session)
+        app.state.broker.cancel_stale(session)
     loop = asyncio.get_running_loop()
     app.state.hub.bind(loop)
     app.state.runner.bind(loop)
@@ -73,6 +77,9 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
     app.state.image_generator = generate_image
     app.state.hub = Hub()
     app.state.runner = ChatRunner(app.state)
+    app.state.broker = Broker(app.state)
+    app.state.runner.approver_factory = app.state.broker.approver
+    app.state.runner.mcp_factory = lambda run: mcp_specs(app.state, run)
     routers = (
         auth_router,
         admin_router,
@@ -83,6 +90,7 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
         bots_router,
         projects_router,
         chats_router,
+        danger_router,
         ws_router,
     )
     for router in routers:

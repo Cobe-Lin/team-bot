@@ -7,6 +7,7 @@ import type {FormEvent, ReactNode} from 'react';
 import {useNavigate} from 'react-router';
 
 import {useAuth} from '../auth';
+import {BypassButton} from '../components/Approvals';
 import {Icon} from '../components/icons';
 import {Badge, Button, EmptyState, Loading, Modal, Notice, Select, TextArea, TextInput} from '../components/ui';
 import {useApi} from '../hooks';
@@ -424,10 +425,13 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
           chat={chat}
           busy={stream.busy}
           actions={
-            <Button size="sm" variant="ghost" onClick={() => setPanel((v) => !v)} aria-label="成员" aria-pressed={panel}>
-              <Icon name="users" size={18} />
-              <span className="hidden sm:inline">{chat.members.length}</span>
-            </Button>
+            <>
+              <BypassButton chatId={chat.id} />
+              <Button size="sm" variant="ghost" onClick={() => setPanel((v) => !v)} aria-label="成员" aria-pressed={panel}>
+                <Icon name="users" size={18} />
+                <span className="hidden sm:inline">{chat.members.length}</span>
+              </Button>
+            </>
           }
         />
         <Notice tone="error">{stream.error}</Notice>

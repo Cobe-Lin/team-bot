@@ -18,6 +18,7 @@ export const NAV: {to: string; label: string; icon: IconName; admin?: boolean}[]
   {to: '/env', label: '环境变量', icon: 'key'},
   {to: '/admin/users', label: '用户管理', icon: 'users', admin: true},
   {to: '/admin/settings', label: '实例设置', icon: 'settings', admin: true},
+  {to: '/admin/audit', label: '审计日志', icon: 'shield', admin: true},
 ];
 
 function NavItems({onNavigate}: {onNavigate?(): void}) {

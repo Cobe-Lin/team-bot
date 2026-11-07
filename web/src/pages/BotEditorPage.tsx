@@ -7,11 +7,12 @@ import type {FormEvent, ReactNode} from 'react';
 import {Link, useNavigate, useParams} from 'react-router';
 
 import {useAuth} from '../auth';
+import {DangerRulesEditor} from '../components/DangerRules';
 import {Icon} from '../components/icons';
 import {Markdown} from '../components/Markdown';
 import {Badge, Button, Card, Loading, Notice, PageHeader, Select, TextArea, TextInput, Toggle} from '../components/ui';
 import {useApi} from '../hooks';
-import type {Bot, DangerConfig, DangerRule, EnvVar, Harness, Spec} from '../types';
+import type {Bot, DangerConfig, EnvVar, Harness, Spec} from '../types';
 import {BotAvatar} from './BotsPage';
 
 type Extra = NonNullable<DangerConfig['extra']>[number];
@@ -280,7 +281,6 @@ export function BotEditorPage() {
   const harnesses = useApi<Harness[]>('/api/harnesses');
   const specs = useApi<Spec[]>('/api/specs?scope=all');
   const envVars = useApi<EnvVar[]>('/api/env-vars');
-  const rules = useApi<DangerRule[]>('/api/bots/danger-rules');
   const [bot, setBot] = useState<Bot | null>(null);
   const [form, setForm] = useState<Form>(EMPTY);
   const [error, setError] = useState<string | null>(null);
@@ -496,58 +496,10 @@ export function BotEditorPage() {
         </Section>
 
         <Section title="危险操作" hint="命中的操作需要人工审批后才会执行。关闭某条规则即对该 Bot 放行。">
-          <ul className="mb-4 grid gap-x-6 sm:grid-cols-2">
-            {(rules.data ?? []).map((r) => (
-              <li key={r.id}>
-                <Toggle
-                  label={r.label}
-                  hint={r.description}
-                  checked={!form.disabled.includes(r.id)}
-                  onChange={(on) => set('disabled', on ? form.disabled.filter((x) => x !== r.id) : [...form.disabled, r.id])}
-                />
-              </li>
-            ))}
-          </ul>
-          <p className="mb-2 text-sm font-medium text-slate-700">自定义规则</p>
-          <ul className="space-y-2">
-            {form.extra.map((x, i) => (
-              <li key={i} className="flex flex-wrap gap-2">
-                <input
-                  aria-label="规则名称"
-                  placeholder="名称"
-                  value={x.label}
-                  onChange={(e) => set('extra', form.extra.map((y, j) => (j === i ? {...y, label: e.target.value} : y)))}
-                  className="w-28 rounded-lg border border-slate-300 px-2.5 py-1.5 text-base sm:text-sm"
-                />
-                <select
-                  aria-label="规则类型"
-                  value={x.kind}
-                  onChange={(e) =>
-                    set('extra', form.extra.map((y, j) => (j === i ? {...y, kind: e.target.value as Extra['kind']} : y)))
-                  }
-                  className="rounded-lg border border-slate-300 px-2 py-1.5 text-base sm:text-sm"
-                >
-                  <option value="shell">命令（正则）</option>
-                  <option value="path">路径（glob）</option>
-                  <option value="mcp">MCP 工具名</option>
-                </select>
-                <input
-                  aria-label="匹配模式"
-                  placeholder="例如 kubectl\s+delete"
-                  value={x.pattern}
-                  onChange={(e) => set('extra', form.extra.map((y, j) => (j === i ? {...y, pattern: e.target.value} : y)))}
-                  className="min-w-0 flex-1 rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono text-base sm:text-sm"
-                />
-                <Button size="sm" variant="ghost" aria-label="删除规则" onClick={() => set('extra', form.extra.filter((_, j) => j !== i))}>
-                  <Icon name="close" size={14} />
-                </Button>
-              </li>
-            ))}
-          </ul>
-          <Button size="sm" className="mt-2" onClick={() => set('extra', [...form.extra, {label: '', kind: 'shell', pattern: ''}])}>
-            <Icon name="plus" size={14} />
-            添加规则
-          </Button>
+          <DangerRulesEditor
+            value={{disabled: form.disabled, extra: form.extra}}
+            onChange={(v) => setForm((f) => ({...f, ...v}))}
+          />
         </Section>
 
         <Section title="分享">

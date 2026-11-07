@@ -1,0 +1,244 @@
+/**
+ * @fileoverview Approval cards, the per-chat bypass manager and the audit log.
+ */
+import {useState} from 'react';
+
+import {useAuth} from '../auth';
+import {useApi} from '../hooks';
+import type {ApprovalMeta, AuditEntry, BypassGrant, ChatMessage} from '../types';
+import {Icon} from './icons';
+import {Badge, Button, EmptyState, Loading, Modal, Notice, PageHeader} from './ui';
+
+/** Bypass choices offered when approving. */
+export const BYPASS_OPTIONS = [
+  {value: '', label: '仅本次'},
+  {value: '1h', label: '1 小时内免审'},
+  {value: '1d', label: '1 天内免审'},
+  {value: '7d', label: '7 天内免审'},
+  {value: 'forever', label: '永久免审'},
+];
+
+const STATUS: Record<ApprovalMeta['status'], {label: string; tone: 'amber' | 'emerald' | 'red' | 'slate'}> = {
+  pending: {label: '等待审批', tone: 'amber'},
+  approved: {label: '已批准', tone: 'emerald'},
+  denied: {label: '已拒绝', tone: 'red'},
+  cancelled: {label: '已取消', tone: 'slate'},
+};
+
+function formatTime(iso: string | null): string {
+  if (!iso) return '永久';
+  return new Date(iso).toLocaleString('zh-CN', {month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'});
+}
+
+/** A bot's request to run a dangerous operation; any human in the chat may answer. */
+export function ApprovalCard({msg}: {msg: ChatMessage}) {
+  const {authed} = useAuth();
+  const meta = msg.meta as unknown as ApprovalMeta;
+  const [bypass, setBypass] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const status = STATUS[meta.status] ?? STATUS.pending;
+  const pending = meta.status === 'pending';
+
+  const decide = async (approve: boolean) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await authed(`/api/approvals/${meta.approval_id}`, {body: {approve, bypass: approve && bypass ? bypass : null}});
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      role="group"
+      aria-label={`${msg.sender_name} 请求审批`}
+      className={`mx-auto max-w-xl rounded-xl border bg-white p-3 shadow-sm sm:p-4 ${pending ? 'border-amber-300' : 'border-slate-200'}`}
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <Icon name="shield" size={18} className={pending ? 'text-amber-600' : 'text-slate-500'} />
+        <span className="text-sm font-semibold text-slate-900">{msg.sender_name} 请求执行危险操作</span>
+        <Badge tone={status.tone}>{status.label}</Badge>
+      </div>
+      <div className="mt-2 flex flex-wrap gap-1.5">
+        {meta.categories.map((c) => (
+          <Badge key={c.id} tone="red">
+            {c.label}
+          </Badge>
+        ))}
+      </div>
+      <pre className="mt-2 max-h-48 overflow-auto rounded-lg bg-slate-900 px-3 py-2 font-mono text-xs whitespace-pre-wrap text-slate-100">
+        {meta.summary || msg.content}
+      </pre>
+      <Notice tone="error">{error}</Notice>
+      {pending ? (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <select
+            aria-label="免审时长"
+            value={bypass}
+            onChange={(e) => setBypass(e.target.value)}
+            className="cursor-pointer rounded-lg border border-slate-300 px-2 py-1.5 text-base sm:text-sm"
+          >
+            {BYPASS_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+          <div className="ml-auto flex gap-2">
+            <Button size="sm" variant="danger" disabled={busy} onClick={() => decide(false)}>
+              拒绝
+            </Button>
+            <Button size="sm" variant="primary" disabled={busy} onClick={() => decide(true)}>
+              <Icon name="check" size={14} />
+              批准
+            </Button>
+          </div>
+        </div>
+      ) : (
+        meta.decided_by && <p className="mt-2 text-xs text-slate-500">由 {meta.decided_by} 处理</p>
+      )}
+    </div>
+  );
+}
+
+/** Renders non-text message kinds; returns null for unknown ones. */
+export function MessageCard({msg}: {msg: ChatMessage}) {
+  if (msg.kind === 'approval') return <ApprovalCard msg={msg} />;
+  return null;
+}
+
+/** Header button plus modal listing the chat's bypass grants. */
+export function BypassButton({chatId}: {chatId: number}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Button size="sm" variant="ghost" onClick={() => setOpen(true)} aria-label="免审授权">
+        <Icon name="shield" size={18} />
+      </Button>
+      {open && <BypassModal chatId={chatId} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
+function BypassModal({chatId, onClose}: {chatId: number; onClose(): void}) {
+  const {authed} = useAuth();
+  const grants = useApi<BypassGrant[]>(`/api/chats/${chatId}/bypass`);
+  const [error, setError] = useState<string | null>(null);
+
+  const revoke = async (g: BypassGrant) => {
+    setError(null);
+    try {
+      await authed(`/api/bypass/${g.id}`, {method: 'DELETE'});
+      grants.reload();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  return (
+    <Modal open title="免审授权" onClose={onClose}>
+      <p className="mb-3 text-sm text-slate-600">
+        授权期内，对应类别的操作不再弹出审批。授权人离开会话后自动失效，任何成员都可以撤销。
+      </p>
+      <Notice tone="error">{error ?? grants.error}</Notice>
+      {grants.data === undefined ? (
+        <Loading />
+      ) : grants.data.length === 0 ? (
+        <EmptyState title="没有生效中的授权" />
+      ) : (
+        <ul className="divide-y divide-slate-100">
+          {grants.data.map((g) => (
+            <li key={g.id} className="flex items-center gap-3 py-2">
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium text-slate-900">
+                  {g.bot_name} · {g.label}
+                </p>
+                <p className="text-xs text-slate-500">
+                  {g.user_name} 授权 · 到期 {formatTime(g.expires_at)}
+                </p>
+              </div>
+              <Button size="sm" onClick={() => revoke(g)} aria-label={`撤销 ${g.bot_name} ${g.label}`}>
+                撤销
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Modal>
+  );
+}
+
+const ACTIONS: Record<string, string> = {
+  'approval.requested': '请求审批',
+  'approval.approved': '批准',
+  'approval.denied': '拒绝',
+  'bypass.granted': '授予免审',
+  'bypass.used': '免审放行',
+  'bypass.revoked': '撤销免审',
+  'secret.read': '读取敏感变量',
+  'email.sent': '发送邮件',
+};
+
+function describe(detail: Record<string, unknown>): string {
+  const parts: string[] = [];
+  if (typeof detail.summary === 'string') parts.push(detail.summary);
+  if (Array.isArray(detail.categories)) parts.push(`类别 ${detail.categories.join(', ')}`);
+  if (typeof detail.name === 'string') parts.push(detail.name);
+  if (typeof detail.duration === 'string') parts.push(`时长 ${detail.duration}`);
+  if (Array.isArray(detail.to)) parts.push(`收件人 ${detail.to.join(', ')}`);
+  return parts.join(' · ');
+}
+
+/** Admin view of the audit log, newest first. */
+export function AuditPage() {
+  const [before, setBefore] = useState<number | null>(null);
+  const page = useApi<AuditEntry[]>(`/api/audit?limit=100${before ? `&before=${before}` : ''}`);
+  const rows = page.data;
+
+  return (
+    <section>
+      <PageHeader title="审计日志" subtitle="审批、免审授权、敏感变量读取与邮件发送记录。" />
+      <Notice tone="error">{page.error}</Notice>
+      {rows === undefined ? (
+        <Loading />
+      ) : rows.length === 0 ? (
+        <EmptyState title="暂无记录" />
+      ) : (
+        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+          <table className="w-full min-w-[640px] text-left text-sm">
+            <thead className="border-b border-slate-200 bg-slate-50 text-xs text-slate-600">
+              <tr>
+                <th className="px-3 py-2 font-medium">时间</th>
+                <th className="px-3 py-2 font-medium">动作</th>
+                <th className="px-3 py-2 font-medium">操作人</th>
+                <th className="px-3 py-2 font-medium">Bot</th>
+                <th className="px-3 py-2 font-medium">详情</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {rows.map((r) => (
+                <tr key={r.id}>
+                  <td className="px-3 py-2 whitespace-nowrap text-slate-600">{formatTime(r.created_at)}</td>
+                  <td className="px-3 py-2 whitespace-nowrap">{ACTIONS[r.action] ?? r.action}</td>
+                  <td className="px-3 py-2 text-slate-700">{r.actor_name ?? '—'}</td>
+                  <td className="px-3 py-2 text-slate-700">{r.bot_name ?? '—'}</td>
+                  <td className="max-w-md truncate px-3 py-2 text-slate-600" title={describe(r.detail)}>
+                    {describe(r.detail)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <div className="mt-3 flex justify-end gap-2">
+        {before !== null && <Button onClick={() => setBefore(null)}>回到最新</Button>}
+        {rows && rows.length === 100 && <Button onClick={() => setBefore(rows[rows.length - 1].id)}>更早的记录</Button>}
+      </div>
+    </section>
+  );
+}
