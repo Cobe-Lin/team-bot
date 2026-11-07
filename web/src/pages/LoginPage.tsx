@@ -49,14 +49,16 @@ export function LoginPage() {
   return (
     <AuthCard title="登录">
       <form onSubmit={onSubmit} noValidate>
-        <Alert tone="error">
-          {error?.message}
-          {unverified && (
-            <button type="button" onClick={resend} className="ml-2 font-medium underline">
-              重新发送
-            </button>
-          )}
-        </Alert>
+        {error && (
+          <Alert tone="error">
+            {error.message}
+            {unverified && (
+              <button type="button" onClick={resend} className="ml-2 cursor-pointer font-medium underline">
+                重新发送
+              </button>
+            )}
+          </Alert>
+        )}
         <Alert tone="info">{info}</Alert>
         <Field label="邮箱" type="email" autoComplete="email" required value={email}
           onChange={(e) => setEmail(e.target.value)} />
