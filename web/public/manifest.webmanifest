@@ -1,6 +1,6 @@
 {
-  "name": "team-bot",
-  "short_name": "team-bot",
+  "name": "Team Bot",
+  "short_name": "Team Bot",
   "description": "和本地 AI Bot 一起协作的群聊工作台",
   "start_url": "/chats",
   "scope": "/",

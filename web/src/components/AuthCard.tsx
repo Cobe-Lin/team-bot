@@ -5,15 +5,26 @@ import type {InputHTMLAttributes, ReactNode} from 'react';
 
 import {BrandMark} from './BrandMark';
 
-/** Full-height centered card with the product title. */
+/**
+ * Full-screen auth layout: always dark, over a generated horizon backdrop,
+ * with the brand above a frosted card.
+ */
 export function AuthCard({title, children}: {title: string; children: ReactNode}) {
   return (
-    <main className="flex min-h-dvh items-center justify-center bg-slate-50 px-4 py-10 text-slate-900">
-      <div className="w-full max-w-sm">
-        <div className="mb-6 flex justify-center text-slate-900">
-          <BrandMark size={40} />
-        </div>
-        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+    <main className="theme-dark relative isolate flex min-h-dvh items-start justify-center overflow-hidden bg-black px-4 pt-[10vh] pb-10 sm:items-center sm:py-10 text-slate-900">
+      <img
+        src="/login-bg.jpg"
+        alt=""
+        aria-hidden="true"
+        className="absolute inset-0 -z-10 h-full w-full object-cover object-bottom"
+      />
+      <div className="absolute inset-0 -z-10 bg-[radial-gradient(ellipse_at_50%_35%,rgb(0_0_0/0.55),transparent_70%)]" />
+      <div className="w-full max-w-sm sm:-mt-[8vh]">
+        <p className="mb-8 flex items-center justify-center gap-2.5 text-2xl font-semibold tracking-tight text-slate-900">
+          <BrandMark size={34} />
+          Team Bot
+        </p>
+        <section className="rounded-3xl border border-[rgb(255_255_255/0.1)] bg-[rgb(18_18_20/0.6)] p-6 shadow-2xl shadow-black/60 backdrop-blur-xl">
           <h1 className="mb-5 text-xl font-semibold">{title}</h1>
           {children}
         </section>
@@ -29,7 +40,7 @@ export function Field({label, ...props}: {label: string} & InputHTMLAttributes<H
       <span className="mb-1 block font-medium text-slate-700">{label}</span>
       <input
         {...props}
-        className="block w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base outline-none focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
+        className="block w-full rounded-xl border border-slate-300 bg-[rgb(255_255_255/0.04)] px-3 py-2 text-base outline-none focus:border-slate-400 focus:ring-2 focus:ring-slate-300"
       />
     </label>
   );

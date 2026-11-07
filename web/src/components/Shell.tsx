@@ -116,11 +116,12 @@ function UserBox() {
   );
 }
 
-/** Home link showing only the brand mark. */
+/** Home link: brand mark plus wordmark. */
 export function Logo({className = ''}: {className?: string}) {
   return (
-    <Link to="/chats" aria-label="首页" className={`inline-flex cursor-pointer rounded-md text-slate-900 ${className}`}>
-      <BrandMark size={22} />
+    <Link to="/chats" className={`inline-flex cursor-pointer items-center gap-2 rounded-md text-base font-semibold tracking-tight text-slate-900 ${className}`}>
+      <BrandMark size={24} />
+      Team Bot
     </Link>
   );
 }
