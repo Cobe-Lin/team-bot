@@ -1,0 +1,74 @@
+src/team_bot/migrations/versions/0004_bots_and_instance_settings.py
+  s_91539652c6fb69::t_15d109f7af8e78 1-101
+src/team_bot/models/setting.py
+  s_91539652c6fb69::t_15d109f7af8e78 1-16
+web/src/auth.tsx
+  s_91539652c6fb69::t_6477434405d2df 17-18,53
+web/src/pages/AdminSettingsPage.tsx
+  s_91539652c6fb69::t_41839c4dc9ce5b 1-110
+web/src/types.ts
+  s_91539652c6fb69::t_8d111a05fa0dcc 53-114
+pyproject.toml
+  s_91539652c6fb69::t_3e732eb24956f5 26
+web/src/pages/BotEditorPage.tsx
+  s_91539652c6fb69::t_c1e5b353f79b09 282,453
+  s_91539652c6fb69::t_9ae2d139797cfb 1-281,283-452,454-585
+src/team_bot/bots/__init__.py
+  s_91539652c6fb69::t_d9215cdfcafdd2 1
+tests/test_bots.py
+  s_91539652c6fb69::t_291bd502433f59 1-46,50-70,72,76-77,79-121,125-197,204
+  s_91539652c6fb69::t_2de00eb6f8d68b 47-49,73-75,122-124,198-203
+  s_91539652c6fb69::t_8fac708a2719cd 71,78
+web/src/api.ts
+  s_91539652c6fb69::t_6477434405d2df 43-51,81-82,87
+src/team_bot/danger/rules.py
+  s_91539652c6fb69::t_0501ff5233b005 1-177
+web/src/App.tsx
+  s_91539652c6fb69::t_c1e5b353f79b09 10,12-13,60-62,67
+web/src/components/Shell.tsx
+  s_91539652c6fb69::t_8d111a05fa0dcc 9,12-17,35,92
+src/team_bot/models/__init__.py
+  s_91539652c6fb69::t_15d109f7af8e78 3,6,10-21
+src/team_bot/danger/__init__.py
+  s_91539652c6fb69::t_0501ff5233b005 1
+src/team_bot/bots/avatar.py
+  s_91539652c6fb69::t_d9215cdfcafdd2 2-100
+  s_91539652c6fb69::t_f60d90a6b1729f 1
+web/src/components/icons.tsx
+  s_91539652c6fb69::t_6477434405d2df 1-56
+web/src/components/ui.tsx
+  s_91539652c6fb69::t_8d111a05fa0dcc 6-7,228
+web/src/pages/BotsPage.tsx
+  s_91539652c6fb69::t_41839c4dc9ce5b 1-174
+web/src/pages/m5.test.tsx
+  s_91539652c6fb69::t_c1e5b353f79b09 1-108
+src/team_bot/bots/routes.py
+  s_91539652c6fb69::t_8fac708a2719cd 223-459
+  s_91539652c6fb69::t_c5b52c49079fca 133-135
+  s_91539652c6fb69::t_1c45556d1aa7e5 136
+  s_91539652c6fb69::t_cd1e74c9da2130 1-132,137-222,460-491
+src/team_bot/models/bot.py
+  s_91539652c6fb69::t_15d109f7af8e78 1-96
+src/team_bot/app.py
+  s_91539652c6fb69::t_6911d91b2893ff 15-16,23,63-73
+src/team_bot/bots/service.py
+  s_91539652c6fb69::t_197354c3e5c9b5 1-117
+uv.lock
+  s_91539652c6fb69::t_7f58631e5cc699 2133,2168
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a5b3b70109ce7de4861effea648866f4161bada9",
+  "prompts": {},
+  "sessions": {
+    "s_91539652c6fb69": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "99f5fd49-9ce6-44ab-aa2a-b86b213b575b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
