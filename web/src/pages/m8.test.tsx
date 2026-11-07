@@ -146,7 +146,7 @@ test('project owners edit danger rules', async () => {
     path: '/p/shop',
     owner_id: 1,
     owner_name: 'Alice',
-    is_owner: true,
+    is_owner: true, can_edit: true,
     danger_config: {},
     repos: [],
     created_at: '2026-11-07T00:00:00Z',

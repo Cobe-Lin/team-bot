@@ -31,15 +31,15 @@ def drafts(client, headers, chat_id):
     return [m for m in messages(client, headers, chat_id) if m["kind"] == "draft"]
 
 
-def test_system_bots_are_seeded_once_and_read_only(client, alice):
+def test_system_bots_are_seeded_once_and_admin_only(client, alice, bob):
     creator = system_bot(client, alice, "bot_creator")
     assert creator["name"] == "Bot 创建员" and "draft_bot" in creator["description"]
     with client.app.state.session_factory() as session:
         seed_system_bots(session)
     kinds = [b["system_kind"] for b in client.get("/api/bots", headers=alice).json()]
     assert sorted(k for k in kinds if k) == ["bot_creator", "spec_writer"]
-    resp = client.patch(f"/api/bots/{creator['id']}", json={"name": "x"}, headers=alice)
-    assert resp.status_code in (403, 404)
+    resp = client.patch(f"/api/bots/{creator['id']}", json={"name": "x"}, headers=bob)
+    assert resp.status_code == 403
 
 
 def test_bot_creator_drafts_then_creates_on_confirm(client, alice, bob, fake, inproc_mcp):

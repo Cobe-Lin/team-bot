@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from team_bot.auth.deps import CurrentUser, SessionDep
 from team_bot.bots import avatar as avatars
+from team_bot.bots.presets import apply_bot_preset
 from team_bot.bots.service import (
     can_use_bot,
     can_view_bot,
@@ -24,6 +25,7 @@ from team_bot.bots.service import (
 from team_bot.danger.rules import RULES_BY_ID, catalog
 from team_bot.instance.settings import get_setting
 from team_bot.models import Bot, BotEnvBinding, EnvVar, Spec, User
+from team_bot.specs.presets import load_presets
 from team_bot.specs.routes import can_read_spec
 
 router = APIRouter(prefix="/api/bots", tags=["bots"])
@@ -148,6 +150,7 @@ class BotOut(BaseModel):
     forked_from_id: int | None
     system_kind: str | None
     is_owner: bool
+    can_edit: bool
     can_use: bool
     avatar_url: str
     specs: list[SpecRef]
@@ -184,6 +187,7 @@ def bot_out(request: Request, session: Session, bot: Bot, user: User) -> BotOut:
         forked_from_id=bot.forked_from_id,
         system_kind=bot.system_kind,
         is_owner=is_owner,
+        can_edit=can_edit_bot(bot, user),
         can_use=can_use_bot(bot, user),
         avatar_url=avatar_url(bot),
         specs=[SpecRef(id=s.id, title=s.title, category=s.category) for s in specs],
@@ -208,6 +212,23 @@ def _get_visible(session: Session, bot_id: int, user: User) -> Bot:
     bot = session.get(Bot, bot_id)
     if bot is None or not can_view_bot(bot, user):
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="bot_not_found")
+    return bot
+
+
+def can_edit_bot(bot: Bot, user: User) -> bool:
+    """Owners edit their bots; admins also edit the preset system bots."""
+    return bot.owner_id == user.id or (bot.system_kind is not None and user.is_admin)
+
+
+# Fields an admin may change on a system bot. Runtime comes from the instance
+# tool settings, and secrets, email and sharing do not apply to shared presets.
+_SYSTEM_FIELDS = {"name", "description", "spec_ids", "danger_config"}
+
+
+def _get_editable(session: Session, bot_id: int, user: User) -> Bot:
+    bot = _get_visible(session, bot_id, user)
+    if not can_edit_bot(bot, user):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="not_owner")
     return bot
 
 
@@ -367,9 +388,20 @@ def get_bot(bot_id: int, request: Request, session: SessionDep, user: CurrentUse
 def update_bot(
     bot_id: int, body: BotPatch, request: Request, session: SessionDep, user: CurrentUser
 ) -> BotOut:
-    """Updates a bot the user owns."""
-    bot = _get_owned(session, bot_id, user)
+    """Updates a bot the user owns, or a system bot's persona for admins."""
+    bot = _get_editable(session, bot_id, user)
     fields = body.model_dump(exclude_unset=True)
+    if bot.system_kind is not None:
+        extra = sorted(set(fields) - _SYSTEM_FIELDS)
+        if extra:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"system_bot_readonly: {extra}"
+            )
+        for spec_id in body.spec_ids or []:
+            spec = session.get(Spec, spec_id)
+            if spec is None or spec.visibility != "public":
+                # Everyone uses system bots, so only public specs may be mounted.
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="spec_not_public")
     if "harness" in fields and body.harness:
         _check_harness(request, body.harness)
         bot.harness = body.harness
@@ -394,6 +426,20 @@ def update_bot(
         _apply_smtp(request, bot, body.smtp)
     if body.danger_config is not None:
         bot.danger_config = body.danger_config.model_dump()
+    session.commit()
+    return bot_out(request, session, bot, user)
+
+
+@router.post("/{bot_id}/reset", response_model=BotOut)
+def reset_bot(bot_id: int, request: Request, session: SessionDep, user: CurrentUser) -> BotOut:
+    """Restores a system bot's name and persona to the shipped preset (admins)."""
+    bot = _get_editable(session, bot_id, user)
+    preset = load_presets("bots").get(bot.system_kind or "")
+    if preset is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="preset_not_found")
+    apply_bot_preset(bot, *preset)
+    set_specs(bot, [])
+    bot.danger_config = {}
     session.commit()
     return bot_out(request, session, bot, user)
 
@@ -452,7 +498,7 @@ async def upload_avatar(
     bot_id: int, file: UploadFile, request: Request, session: SessionDep, user: CurrentUser
 ) -> BotOut:
     """Replaces the avatar with an uploaded image (≤ 2 MB)."""
-    bot = _get_owned(session, bot_id, user)
+    bot = _get_editable(session, bot_id, user)
     data = await file.read(avatars.MAX_UPLOAD + 1)
     ext = avatars.sniff_ext(data)
     if len(data) > avatars.MAX_UPLOAD or ext is None:
@@ -472,7 +518,7 @@ async def generate_avatar(
     bot_id: int, body: GenerateIn, request: Request, session: SessionDep, user: CurrentUser
 ) -> BotOut:
     """Generates an avatar with the configured images API."""
-    bot = _get_owned(session, bot_id, user)
+    bot = _get_editable(session, bot_id, user)
     cipher, settings = request.app.state.cipher, request.app.state.settings
     base = get_setting(session, cipher, settings, "image_api_base")
     key = get_setting(session, cipher, settings, "image_api_key")

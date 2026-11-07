@@ -83,7 +83,12 @@ function toForm(bot: Bot): Form {
 }
 
 /** Builds the API body from the form; secrets are only sent when typed. */
-function toBody(form: Form, isNew: boolean): Record<string, unknown> {
+function toBody(form: Form, isNew: boolean, system = false): Record<string, unknown> {
+  const danger = {disabled: form.disabled, extra: form.extra.filter((x) => x.pattern.trim())};
+  if (system) {
+    // System bots only accept persona, specs and danger rules.
+    return {name: form.name, description: form.description, spec_ids: form.spec_ids, danger_config: danger};
+  }
   const body: Record<string, unknown> = {
     name: form.name,
     description: form.description,
@@ -95,7 +100,7 @@ function toBody(form: Form, isNew: boolean): Record<string, unknown> {
     visibility: form.visibility,
     allow_reference: form.visibility === 'public' && form.allow_reference,
     email: form.email,
-    danger_config: {disabled: form.disabled, extra: form.extra.filter((x) => x.pattern.trim())},
+    danger_config: danger,
   };
   if (isNew && !form.email) delete body.email;
   if (form.api_key) body.api_key = form.api_key;
@@ -298,7 +303,8 @@ export function BotEditorPage() {
   const set = <K extends keyof Form>(key: K, value: Form[K]) => setForm((f) => ({...f, [key]: value}));
 
   if (!isNew && !bot) return loaded.error ? <Notice tone="error">{loaded.error}</Notice> : <Loading />;
-  if (bot && !bot.is_owner) return <ReadOnlyBot bot={bot} />;
+  if (bot && !bot.can_edit) return <ReadOnlyBot bot={bot} />;
+  const system = Boolean(bot?.system_kind);
 
   const harness = harnesses.data?.find((h) => h.name === form.harness);
 
@@ -308,7 +314,7 @@ export function BotEditorPage() {
     setError(null);
     setMessage(null);
     try {
-      const body = toBody(form, isNew);
+      const body = toBody(form, isNew, system);
       const saved = isNew
         ? await authed<Bot>('/api/bots', {body})
         : await authed<Bot>(`/api/bots/${id}`, {method: 'PATCH', body});
@@ -336,6 +342,18 @@ export function BotEditorPage() {
     }
   }
 
+  async function reset() {
+    if (!bot || !window.confirm(`把 ${bot.name} 恢复为内置默认？名称、人设、规范和危险规则的修改都会丢失。`)) return;
+    try {
+      const saved = await authed<Bot>(`/api/bots/${bot.id}/reset`, {method: 'POST'});
+      setBot(saved);
+      setForm(toForm(saved));
+      setMessage('已恢复默认');
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
   async function exportJson() {
     if (!bot) return;
     const data = await authed<unknown>(`/api/bots/${bot.id}/export`);
@@ -355,8 +373,11 @@ export function BotEditorPage() {
       </Link>
       <PageHeader
         title={isNew ? '新建 Bot' : `编辑 ${bot?.name}`}
+        subtitle={system ? '系统内置 Bot，修改对所有用户生效。' : undefined}
         actions={
-          bot && (
+          bot && system ? (
+            <Button onClick={() => void reset()}>恢复默认</Button>
+          ) : bot && (
             <>
               <Button onClick={() => void exportJson()}>
                 <Icon name="download" size={16} />
@@ -384,6 +405,13 @@ export function BotEditorPage() {
           />
         </Section>
 
+        {system ? (
+          <Section title="运行时">
+            <p className="text-sm text-slate-600">
+              系统 Bot 使用 <Link className="text-indigo-600 underline" to="/admin/settings">实例设置</Link> 里的工具 Harness 和模型。
+            </p>
+          </Section>
+        ) : (
         <Section title="运行时" hint="Bot 通过服务器上已安装并登录的 CLI 运行。">
           <Select
             label="Harness"
@@ -430,10 +458,11 @@ export function BotEditorPage() {
             </Button>
           )}
         </Section>
+        )}
 
-        <Section title="规范" hint="挂载的规范按顺序注入系统提示词。">
+        <Section title="规范" hint={system ? '挂载的规范按顺序注入系统提示词。系统 Bot 只能挂载公开规范。' : '挂载的规范按顺序注入系统提示词。'}>
           <CheckList
-            items={specs.data ?? []}
+            items={(specs.data ?? []).filter((s) => !system || s.visibility === 'public')}
             selected={form.spec_ids}
             onChange={(ids) => set('spec_ids', ids)}
             empty={
@@ -449,6 +478,7 @@ export function BotEditorPage() {
           />
         </Section>
 
+        {!system && (
         <Section title="环境变量" hint="运行时注入；敏感变量的值只能通过 get_secret 工具在审批后读取。">
           <CheckList
             items={(envVars.data ?? []).filter((v) => v.scope === 'user')}
@@ -466,7 +496,9 @@ export function BotEditorPage() {
             )}
           />
         </Section>
+        )}
 
+        {!system && (
         <Section title="邮件" hint="Bot 用于发送邮件的身份。留空 SMTP 则使用实例默认配置。">
           <TextInput label="发件邮箱" type="email" value={form.email} onChange={(e) => set('email', e.target.value)} />
           <div className="grid gap-x-4 sm:grid-cols-[1fr_8rem]">
@@ -495,6 +527,7 @@ export function BotEditorPage() {
             ]}
           />
         </Section>
+        )}
 
         <Section title="危险操作" hint="命中的操作需要人工审批后才会执行。关闭某条规则即对该 Bot 放行。">
           <DangerRulesEditor
@@ -503,6 +536,7 @@ export function BotEditorPage() {
           />
         </Section>
 
+        {!system && (
         <Section title="分享">
           <Toggle
             label="公开到 Bot 市场"
@@ -526,6 +560,7 @@ export function BotEditorPage() {
             </>
           )}
         </Section>
+        )}
 
         <div className="sticky bottom-0 -mx-4 border-t border-slate-200 bg-white/90 px-4 py-3 backdrop-blur">
           <Button type="submit" variant="primary" disabled={saving}>

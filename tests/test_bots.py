@@ -223,3 +223,33 @@ async def test_bridge_detect_requires_bridge_binary(monkeypatch):
     monkeypatch.setattr(acp.shutil, "which", lambda b: None if b == "zcode-acp-server" else b)
     status = await acp.AcpDriver("zcode", "ZCode", "zcode-acp-server", "zcode --version").detect()
     assert status.available is False and "zcode-acp-server" in status.detail
+
+
+def system_bot(client, headers, kind="bot_creator"):
+    bots = client.get("/api/bots?scope=market", headers=headers).json()
+    return next(b for b in bots if b["system_kind"] == kind)
+
+
+def test_admin_edits_system_bot_and_resets(client, alice, bob):
+    bot = system_bot(client, alice)
+    assert bot["can_edit"] is True and system_bot(client, bob)["can_edit"] is False
+    url = f"/api/bots/{bot['id']}"
+    assert client.patch(url, json={"name": "x"}, headers=bob).status_code == 403
+    out = client.patch(url, json={"name": "造物主", "description": "新人设"}, headers=alice)
+    assert out.status_code == 200, out.text
+    assert out.json()["name"] == "造物主"
+    bad = client.patch(url, json={"harness": "fake"}, headers=alice)
+    assert bad.status_code == 422
+    private = client.post(
+        "/api/specs", json={"title": "P", "category": "c", "content": "x"}, headers=alice
+    ).json()
+    assert client.patch(url, json={"spec_ids": [private["id"]]}, headers=alice).status_code == 422
+    assert client.delete(url, headers=alice).status_code == 403
+
+    from team_bot.bots.presets import seed_system_bots
+
+    with client.app.state.session_factory() as session:
+        seed_system_bots(session)
+    assert client.get(url, headers=bob).json()["name"] == "造物主"
+    reset = client.post(f"{url}/reset", headers=alice).json()
+    assert reset["name"] == bot["name"] and reset["description"] == bot["description"]

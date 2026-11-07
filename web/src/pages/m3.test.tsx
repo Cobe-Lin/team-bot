@@ -16,6 +16,7 @@ const spec = {
   content: '# 规范正文',
   visibility: 'public',
   is_preset: true,
+  can_edit: false,
   forked_from_id: null,
   created_at: '',
   updated_at: '',
@@ -26,7 +27,7 @@ test('spec market lists templates and forks one', async () => {
     'POST /api/auth/refresh': () => [200, tokenFor(alice)],
     'GET /api/specs?scope=market': () => [200, [spec]],
     'GET /api/specs/categories': () => [200, ['需求文档', '编程']],
-    'POST /api/specs/1/fork': () => [201, {...spec, id: 2, owner_id: 1, is_preset: false}],
+    'POST /api/specs/1/fork': () => [201, {...spec, id: 2, owner_id: 1, is_preset: false, can_edit: true}],
   });
   renderAt('/specs');
   expect(await screen.findByText('结构清晰')).toBeInTheDocument();

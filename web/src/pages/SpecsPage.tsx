@@ -117,9 +117,11 @@ export function SpecsPage() {
                 <div className="mt-auto flex items-center justify-between pt-3 text-xs text-slate-400">
                   <span>{s.is_preset ? '内置' : s.owner_name}</span>
                   <span className="flex gap-1">
+                    {s.can_edit && (
+                      <Button size="sm" variant="ghost" onClick={() => setEditing(s)}>编辑</Button>
+                    )}
                     {s.owner_id === user?.id ? (
                       <>
-                        <Button size="sm" variant="ghost" onClick={() => setEditing(s)}>编辑</Button>
                         <Button
                           size="sm"
                           variant="ghost"
@@ -181,6 +183,7 @@ function SpecEditor({
   });
   const [preview, setPreview] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const preset = Boolean(initial.is_preset);
   const set = (k: keyof typeof form) => (e: {target: {value: string}}) => setForm({...form, [k]: e.target.value});
 
   async function submit(e: FormEvent) {
@@ -194,10 +197,21 @@ function SpecEditor({
     }
   }
 
+  async function reset() {
+    if (!confirm('恢复为内置的默认内容？当前修改会丢失。')) return;
+    try {
+      await authed(`/api/specs/${initial.id}/reset`, {method: 'POST'});
+      onSaved();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
   return (
-    <Modal open title={initial.id ? '编辑规范' : '新建规范'} onClose={onClose} wide maximizable>
+    <Modal open title={preset ? '编辑内置模板' : initial.id ? '编辑规范' : '新建规范'} onClose={onClose} wide maximizable>
       <form onSubmit={submit} className="flex h-full flex-col">
         <Notice tone="error">{error}</Notice>
+        {preset && <Notice tone="info">这是内置模板，修改对所有用户生效，并且重启后会保留。</Notice>}
         <TextInput label="标题" required maxLength={120} value={form.title} onChange={set('title')} />
         <div className="grid gap-x-3 sm:grid-cols-2">
           <TextInput label="分类" required list="spec-categories" maxLength={40} value={form.category} onChange={set('category')} />
@@ -206,6 +220,7 @@ function SpecEditor({
               <option key={c} value={c} />
             ))}
           </datalist>
+          {!preset && (
           <Select
             label="可见性"
             value={form.visibility}
@@ -215,6 +230,7 @@ function SpecEditor({
               {value: 'public', label: '公开到市场'},
             ]}
           />
+          )}
         </div>
         <TextInput label="简介" maxLength={500} value={form.description} onChange={set('description')} />
         <div className="mb-1 flex justify-end">
@@ -230,6 +246,11 @@ function SpecEditor({
           <TextArea label="正文（Markdown）" required rows={14} value={form.content} onChange={set('content')} />
         )}
         <div className="flex justify-end gap-2">
+          {preset && (
+            <Button variant="ghost" className="mr-auto" onClick={() => void reset()}>
+              恢复默认
+            </Button>
+          )}
           <Button onClick={onClose}>取消</Button>
           <Button type="submit" variant="primary">保存</Button>
         </div>

@@ -20,6 +20,7 @@ const bot = {
   forked_from_id: null,
   system_kind: null,
   is_owner: false,
+  can_edit: false,
   can_use: false,
   avatar_url: '/api/bots/7/avatar?v=0',
   specs: [],
@@ -50,8 +51,8 @@ test('bot market lists and forks a public bot', async () => {
   const api = mockApi({
     ...common,
     'GET /api/bots?scope=market': () => [200, [bot]],
-    'POST /api/bots/7/fork': () => [201, {...bot, id: 8, is_owner: true, owner_id: 1}],
-    'GET /api/bots/8': () => [200, {...bot, id: 8, is_owner: true, owner_id: 1, env_var_ids: [], has_api_key: false}],
+    'POST /api/bots/7/fork': () => [201, {...bot, id: 8, is_owner: true, can_edit: true, owner_id: 1}],
+    'GET /api/bots/8': () => [200, {...bot, id: 8, is_owner: true, can_edit: true, owner_id: 1, env_var_ids: [], has_api_key: false}],
   });
   renderAt('/bots');
   expect(await screen.findByText('写 React')).toBeInTheDocument();
@@ -66,9 +67,9 @@ test('creating a bot posts the form and disables unavailable harnesses', async (
     ...common,
     'POST /api/bots': (body) => {
       posted = body as Record<string, unknown>;
-      return [201, {...bot, id: 9, is_owner: true}];
+      return [201, {...bot, id: 9, is_owner: true, can_edit: true}];
     },
-    'GET /api/bots/9': () => [200, {...bot, id: 9, is_owner: true, env_var_ids: [], has_api_key: false}],
+    'GET /api/bots/9': () => [200, {...bot, id: 9, is_owner: true, can_edit: true, env_var_ids: [], has_api_key: false}],
   });
   renderAt('/bots/new');
   await screen.findByRole('option', {name: /Claude Code/});
@@ -105,4 +106,26 @@ test('admin settings saves without echoing the key', async () => {
   await userEvent.click(screen.getByRole('button', {name: '保存'}));
   await waitFor(() => expect(put.image_api_key).toBe('secret'));
   expect(await screen.findByPlaceholderText('已设置（留空保持不变）')).toHaveValue('');
+});
+
+test('admins edit a system bot with only persona fields', async () => {
+  let patched: Record<string, unknown> = {};
+  const sys = {...bot, id: 3, owner_id: null, owner_name: null, system_kind: 'bot_creator', can_edit: true, can_use: true};
+  mockApi({
+    ...common,
+    'GET /api/bots/3': () => [200, sys],
+    'PATCH /api/bots/3': (body) => {
+      patched = body as Record<string, unknown>;
+      return [200, {...sys, ...(body as object)}];
+    },
+  });
+  renderAt('/bots/3');
+  expect(await screen.findByRole('button', {name: '恢复默认'})).toBeInTheDocument();
+  expect(screen.queryByText('邮件')).not.toBeInTheDocument();
+  expect(screen.queryByText('分享')).not.toBeInTheDocument();
+  await userEvent.clear(screen.getByLabelText('名称'));
+  await userEvent.type(screen.getByLabelText('名称'), '造物主');
+  await userEvent.click(screen.getByRole('button', {name: '保存'}));
+  await waitFor(() => expect(patched.name).toBe('造物主'));
+  expect(Object.keys(patched).sort()).toEqual(['danger_config', 'description', 'name', 'spec_ids']);
 });

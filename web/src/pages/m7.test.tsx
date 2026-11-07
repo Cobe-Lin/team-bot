@@ -25,12 +25,12 @@ const project = {
   path: '/p/shop',
   owner_id: 1,
   owner_name: 'Alice',
-  is_owner: true,
+  is_owner: true, can_edit: true,
   danger_config: {},
   repos: [{id: 9, name: 'shop', path: '/p/shop/shop', is_git: true}],
   created_at: '2026-11-07T00:00:00Z',
 };
-const bot = {id: 7, name: '前端小王', description: '', harness: 'claude', avatar_url: '/a.png', is_owner: true};
+const bot = {id: 7, name: '前端小王', description: '', harness: 'claude', avatar_url: '/a.png', is_owner: true, can_edit: true};
 const group = {
   id: 4,
   kind: 'group',

@@ -13,6 +13,8 @@ export interface Spec {
   content: string;
   visibility: 'private' | 'public';
   is_preset: boolean;
+  /** Owner, or an admin on a built-in template. */
+  can_edit: boolean;
   forked_from_id: number | null;
   created_at: string;
   updated_at: string;
@@ -81,6 +83,8 @@ export interface Bot {
   forked_from_id: number | null;
   system_kind: string | null;
   is_owner: boolean;
+  /** Owner, or an admin on a system bot. */
+  can_edit: boolean;
   can_use: boolean;
   avatar_url: string;
   specs: {id: number; title: string; category: string}[];

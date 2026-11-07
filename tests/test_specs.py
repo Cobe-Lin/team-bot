@@ -61,3 +61,25 @@ def test_validation(client, alice):
 
 def test_requires_auth(client):
     assert client.get("/api/specs").status_code == 401
+
+
+def test_admin_edits_preset_and_resets(client, alice, bob):
+    from team_bot.specs.presets import seed_spec_presets
+
+    presets = [s for s in client.get("/api/specs", headers=alice).json() if s["is_preset"]]
+    spec = presets[0]
+    assert spec["can_edit"] is True
+    url = f"/api/specs/{spec['id']}"
+    assert client.get(url, headers=bob).json()["can_edit"] is False
+    assert client.patch(url, json={"title": "x"}, headers=bob).status_code == 403
+    out = client.patch(url, json={"content": "改过", "visibility": "private"}, headers=alice)
+    assert out.status_code == 200 and out.json()["content"] == "改过"
+    assert out.json()["visibility"] == "public"
+    assert client.delete(url, headers=alice).status_code == 403
+
+    with client.app.state.session_factory() as session:
+        seed_spec_presets(session)
+    assert client.get(url, headers=bob).json()["content"] == "改过"
+    reset = client.post(f"{url}/reset", headers=alice).json()
+    assert reset["content"] == spec["content"]
+    assert client.post(url + "/reset", headers=bob).status_code == 403

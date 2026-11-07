@@ -152,7 +152,7 @@ export function BotsPage() {
                   </div>
                 )}
                 <div className="mt-3 flex gap-2">
-                  {bot.is_owner ? (
+                  {bot.can_edit ? (
                     <Button size="sm" onClick={() => navigate(`/bots/${bot.id}`)}>
                       编辑
                     </Button>
