@@ -118,19 +118,13 @@ const DRAFT_FIELDS: Record<DraftMeta['draft_type'], {key: string; label: string;
     {key: 'name', label: '名称'},
     {key: 'description', label: '人设与职责', long: true},
   ],
-  spec: [
-    {key: 'title', label: '标题'},
-    {key: 'category', label: '分类'},
-    {key: 'content', label: '内容', long: true},
-  ],
 };
 
-/** A bot or spec proposed by a preset bot; created only after a human confirms. */
+/** A bot proposed by the bot creator; created only after a human confirms. */
 export function DraftCard({msg}: {msg: ChatMessage}) {
   const {authed} = useAuth();
   const meta = msg.meta as unknown as DraftMeta;
-  const isBot = meta.draft_type === 'bot';
-  const fields = DRAFT_FIELDS[meta.draft_type] ?? DRAFT_FIELDS.spec;
+  const fields = DRAFT_FIELDS[meta.draft_type] ?? DRAFT_FIELDS.bot;
   const [values, setValues] = useState<Record<string, string>>(() =>
     Object.fromEntries(fields.map((f) => [f.key, String(meta.data[f.key] ?? '')])),
   );
@@ -139,8 +133,6 @@ export function DraftCard({msg}: {msg: ChatMessage}) {
   const [error, setError] = useState<string | null>(null);
   const status = DRAFT_STATUS[meta.status] ?? DRAFT_STATUS.pending;
   const pending = meta.status === 'pending';
-  const noun = isBot ? 'Bot' : '规范';
-  const action = isBot || !meta.spec_id ? `新建${noun}` : '更新规范';
 
   const act = async (path: string, body?: unknown) => {
     setBusy(true);
@@ -157,13 +149,13 @@ export function DraftCard({msg}: {msg: ChatMessage}) {
   return (
     <div
       role="group"
-      aria-label={`${msg.sender_name} 的${noun}草稿`}
+      aria-label={`${msg.sender_name} 的 Bot 草稿`}
       className={`mx-auto max-w-xl rounded-xl border bg-white p-3 shadow-sm sm:p-4 ${pending ? 'border-indigo-300' : 'border-slate-200'}`}
     >
       <div className="mb-2 flex flex-wrap items-center gap-2">
-        <Icon name={isBot ? 'bot' : 'spec'} size={18} className={pending ? 'text-indigo-600' : 'text-slate-500'} />
+        <Icon name="bot" size={18} className={pending ? 'text-indigo-600' : 'text-slate-500'} />
         <span className="text-sm font-semibold text-slate-900">
-          {msg.sender_name} 草拟了{action}
+          {msg.sender_name} 草拟了新建 Bot
         </span>
         <Badge tone={status.tone}>{status.label}</Badge>
       </div>
@@ -187,7 +179,7 @@ export function DraftCard({msg}: {msg: ChatMessage}) {
               />
             ),
           )}
-          {isBot && typeof meta.data.harness === 'string' && (
+          {typeof meta.data.harness === 'string' && (
             <p className="mb-3 text-xs text-slate-600">
               引擎 {meta.data.harness}
               {meta.data.model ? ` · 模型 ${String(meta.data.model)}` : ''}
@@ -195,24 +187,22 @@ export function DraftCard({msg}: {msg: ChatMessage}) {
           )}
           <Notice tone="error">{error}</Notice>
           <div className="flex flex-wrap items-center gap-2">
-            {(isBot || !meta.spec_id) && (
-              <select
-                aria-label="可见范围"
-                value={visibility}
-                onChange={(e) => setVisibility(e.target.value)}
-                className="cursor-pointer rounded-lg border border-slate-300 px-2 py-1.5 text-base sm:text-sm"
-              >
-                <option value="private">仅自己可见</option>
-                <option value="public">公开</option>
-              </select>
-            )}
+            <select
+              aria-label="可见范围"
+              value={visibility}
+              onChange={(e) => setVisibility(e.target.value)}
+              className="cursor-pointer rounded-lg border border-slate-300 px-2 py-1.5 text-base sm:text-sm"
+            >
+              <option value="private">仅自己可见</option>
+              <option value="public">公开</option>
+            </select>
             <div className="ml-auto flex gap-2">
               <Button size="sm" disabled={busy} onClick={() => act('discard')}>
                 放弃
               </Button>
               <Button size="sm" variant="primary" disabled={busy} onClick={() => act('confirm', {data: values, visibility})}>
                 <Icon name="check" size={14} />
-                确认{meta.spec_id ? '更新' : '创建'}
+                确认创建
               </Button>
             </div>
           </div>
@@ -221,8 +211,8 @@ export function DraftCard({msg}: {msg: ChatMessage}) {
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <span className="font-medium text-slate-900">{String(meta.data.name ?? meta.data.title ?? msg.content)}</span>
           {meta.status === 'confirmed' && meta.result_id && (
-            <Link to={isBot ? `/bots/${meta.result_id}` : '/specs'} className="cursor-pointer text-indigo-700 underline">
-              查看{noun}
+            <Link to={`/bots/${meta.result_id}`} className="cursor-pointer text-indigo-700 underline">
+              查看 Bot
             </Link>
           )}
           {meta.decided_by && <span className="text-xs text-slate-500">由 {meta.decided_by} 处理</span>}

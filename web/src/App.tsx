@@ -13,11 +13,13 @@ import {AdminUsersPage} from './pages/AdminUsersPage';
 import {BotEditorPage} from './pages/BotEditorPage';
 import {BotsPage} from './pages/BotsPage';
 import {EnvVarsPage} from './pages/EnvVarsPage';
+import {ExtensionDetailPage} from './pages/ExtensionDetailPage';
+import {ExtensionsPage} from './pages/ExtensionsPage';
 import {ChatsRoute} from './pages/GroupChat';
 import {LoginPage} from './pages/LoginPage';
 import {ProjectsPage} from './pages/ProjectsPage';
 import {RegisterPage} from './pages/RegisterPage';
-import {SpecsPage} from './pages/SpecsPage';
+import {SkillJobPage} from './pages/SkillJobPage';
 import {VerifyEmailPage} from './pages/VerifyEmailPage';
 
 /** Redirects to `/login` unless signed in; blank while the session restores. */
@@ -68,7 +70,10 @@ export function AppRoutes() {
           <Route path="/bots" element={<BotsPage />} />
           <Route path="/bots/new" element={<BotEditorPage />} />
           <Route path="/bots/:id" element={<BotEditorPage key="edit" />} />
-          <Route path="/specs" element={<SpecsPage />} />
+          <Route path="/skills" element={<ExtensionsPage />} />
+          <Route path="/skills/jobs/:id" element={<SkillJobPage />} />
+          <Route path="/skills/:id" element={<ExtensionDetailPage />} />
+          <Route path="/specs" element={<Navigate to="/skills" replace />} />
           <Route path="/env" element={<EnvVarsPage />} />
           <Route element={<RequireAuth admin />}>
             <Route path="/admin/users" element={<AdminUsersPage />} />

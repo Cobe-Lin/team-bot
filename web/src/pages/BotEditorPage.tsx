@@ -1,5 +1,5 @@
 /**
- * @fileoverview Create or edit a bot: basics, avatar, runtime, specs, env vars,
+ * @fileoverview Create or edit a bot: basics, avatar, runtime, skills and plugins, env vars,
  * email, danger rules and sharing. Non-owners get a read-only view.
  */
 import {useEffect, useRef, useState} from 'react';
@@ -14,7 +14,7 @@ import {Markdown} from '../components/Markdown';
 import {Badge, Button, Card, Loading, Notice, PageHeader, Select, TextArea, TextInput, Toggle} from '../components/ui';
 import {useApi} from '../hooks';
 import {modelOptions} from '../types';
-import type {Bot, DangerConfig, EnvVar, Harness, Spec} from '../types';
+import type {Bot, DangerConfig, EnvVar, Extension, Harness} from '../types';
 import {BotAvatar} from './BotsPage';
 
 type Extra = NonNullable<DangerConfig['extra']>[number];
@@ -25,7 +25,7 @@ interface Form {
   harness: string;
   model: string;
   effort: string;
-  spec_ids: number[];
+  extension_ids: number[];
   env_var_ids: number[];
   visibility: 'private' | 'public';
   allow_reference: boolean;
@@ -46,7 +46,7 @@ const EMPTY: Form = {
   harness: 'claude',
   model: '',
   effort: '',
-  spec_ids: [],
+  extension_ids: [],
   env_var_ids: [],
   visibility: 'private',
   allow_reference: false,
@@ -69,7 +69,7 @@ function toForm(bot: Bot): Form {
     harness: bot.harness,
     model: bot.model ?? '',
     effort: bot.effort ?? '',
-    spec_ids: bot.specs.map((s) => s.id),
+    extension_ids: bot.extensions.map((e) => e.id),
     env_var_ids: bot.env_var_ids ?? [],
     visibility: bot.visibility,
     allow_reference: bot.allow_reference,
@@ -87,8 +87,8 @@ function toForm(bot: Bot): Form {
 function toBody(form: Form, isNew: boolean, system = false): Record<string, unknown> {
   const danger = {disabled: form.disabled, extra: form.extra.filter((x) => x.pattern.trim())};
   if (system) {
-    // System bots only accept persona, specs and danger rules.
-    return {name: form.name, description: form.description, spec_ids: form.spec_ids, danger_config: danger};
+    // System bots only accept persona, extensions and danger rules.
+    return {name: form.name, description: form.description, extension_ids: form.extension_ids, danger_config: danger};
   }
   const body: Record<string, unknown> = {
     name: form.name,
@@ -96,7 +96,7 @@ function toBody(form: Form, isNew: boolean, system = false): Record<string, unkn
     harness: form.harness,
     model: form.model,
     effort: form.effort,
-    spec_ids: form.spec_ids,
+    extension_ids: form.extension_ids,
     env_var_ids: form.env_var_ids,
     visibility: form.visibility,
     allow_reference: form.visibility === 'public' && form.allow_reference,
@@ -130,7 +130,7 @@ function Section({title, hint, children}: {title: string; hint?: ReactNode; chil
   );
 }
 
-/** Checkbox list for multi-select of specs or env vars. */
+/** Checkbox list for multi-select of extensions or env vars. */
 function CheckList<T extends {id: number}>({
   items,
   selected,
@@ -278,8 +278,8 @@ function ReadOnlyBot({bot}: {bot: Bot}) {
         <div className="mb-3 flex items-center gap-3">
           <BotAvatar bot={bot} size={56} />
           <div className="flex flex-wrap gap-1">
-            {bot.specs.map((s) => (
-              <Badge key={s.id}>{s.title}</Badge>
+            {bot.extensions.map((e) => (
+              <Badge key={e.id} tone={e.kind === 'plugin' ? 'indigo' : 'slate'}>{e.name}</Badge>
             ))}
           </div>
         </div>
@@ -300,7 +300,7 @@ export function BotEditorPage() {
   const navigate = useNavigate();
   const loaded = useApi<Bot>(isNew ? null : `/api/bots/${id}`);
   const harnesses = useApi<Harness[]>('/api/harnesses');
-  const specs = useApi<Spec[]>('/api/specs?scope=all');
+  const extensions = useApi<Extension[]>('/api/extensions?scope=all');
   const envVars = useApi<EnvVar[]>('/api/env-vars');
   const [bot, setBot] = useState<Bot | null>(null);
   const [form, setForm] = useState<Form>(EMPTY);
@@ -477,20 +477,27 @@ export function BotEditorPage() {
         </Section>
         )}
 
-        <Section title="规范" hint={system ? '挂载的规范按顺序注入系统提示词。系统 Bot 只能挂载公开规范。' : '挂载的规范按顺序注入系统提示词。'}>
+        <Section
+          title="Skill 与插件"
+          hint={`Claude Code 引擎原生加载 Skill 和插件；其他引擎只会在系统提示词里列出 Skill。${system ? '系统 Bot 只能挂载公开的条目。' : ''}`}
+        >
           <CheckList
-            items={(specs.data ?? []).filter((s) => !system || s.visibility === 'public')}
-            selected={form.spec_ids}
-            onChange={(ids) => set('spec_ids', ids)}
+            items={(extensions.data ?? []).filter((e) => !system || e.visibility === 'public')}
+            selected={form.extension_ids}
+            onChange={(ids) => set('extension_ids', ids)}
             empty={
               <>
-                还没有可用的规范，去 <Link className="text-indigo-600 underline" to="/specs">规范市场</Link> 看看。
+                还没有可用的 Skill 或插件，去 <Link className="text-indigo-600 underline" to="/skills">Skill 与插件</Link> 导入或创建。
               </>
             }
-            render={(s) => (
-              <>
-                <span className="font-medium">{s.title}</span> <span className="text-slate-500">· {s.category}</span>
-              </>
+            render={(e) => (
+              <span className="flex min-w-0 flex-1 items-center gap-2">
+                <Badge tone={e.kind === 'plugin' ? 'indigo' : 'slate'}>{e.kind === 'plugin' ? '插件' : 'Skill'}</Badge>
+                <span className="min-w-0 flex-1 truncate">
+                  <span className="font-medium">{e.name}</span>
+                  {e.description && <span className="text-slate-500"> · {e.description}</span>}
+                </span>
+              </span>
             )}
           />
         </Section>

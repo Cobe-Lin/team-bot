@@ -147,10 +147,10 @@ export function BotsPage() {
                   )}
                 </div>
                 <p className="mt-2 line-clamp-3 flex-1 text-sm text-slate-600">{bot.description || '暂无描述'}</p>
-                {bot.specs.length > 0 && (
+                {bot.extensions.length > 0 && (
                   <div className="mt-2 flex flex-wrap gap-1">
-                    {bot.specs.map((s) => (
-                      <Badge key={s.id}>{s.title}</Badge>
+                    {bot.extensions.map((e) => (
+                      <Badge key={e.id} tone={e.kind === 'plugin' ? 'indigo' : 'slate'}>{e.name}</Badge>
                     ))}
                   </div>
                 )}

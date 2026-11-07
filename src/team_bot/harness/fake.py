@@ -5,6 +5,8 @@ directives in the prompt exercise the rest of the system:
 
 * ``!sh <command>`` asks for permission to run a shell command.
 * ``!write <path>`` asks for permission to write a file.
+* ``!file <relpath> <text>`` asks to write ``text`` (a literal backslash-n for newlines)
+  under ``cwd`` and writes it when approved.
 * ``!mcp <tool> <json>`` calls a team-bot MCP tool via the proxy command.
 * ``!sleep <seconds>`` waits (interruptible).
 * ``!fail`` ends the turn with an error.
@@ -14,6 +16,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 from team_bot.harness.base import (
     Approver,
@@ -82,6 +85,16 @@ class FakeDriver:
                 ok = await approver(ToolRequest("Write", "write", {"file_path": arg}, paths=[arg]))
                 yield ToolFinished(tid, ok)
                 out.append(f"[write {'ok' if ok else 'denied'}]")
+            elif word == "!file":
+                rel, _, body = arg.partition(" ")
+                path = Path(req.cwd) / rel
+                ok = await approver(
+                    ToolRequest("Write", "write", {"file_path": str(path)}, paths=[str(path)])
+                )
+                if ok:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(body.replace("\\n", "\n"), encoding="utf-8")
+                out.append(f"[file {'ok' if ok else 'denied'}]")
             elif word == "!mcp":
                 out.append(await _call_mcp(req, arg))
             elif word == "!sleep":

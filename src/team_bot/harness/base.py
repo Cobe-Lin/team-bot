@@ -38,13 +38,14 @@ class TurnRequest:
     Attributes:
         prompt: User-visible text sent to the agent.
         cwd: Working directory of the agent process.
-        system_prompt: Bot persona and specs, appended to the CLI's own prompt.
+        system_prompt: Bot persona, appended to the CLI's own prompt.
         model: Model id from the driver catalog; ``None`` uses the CLI default.
         effort: Reasoning effort from the driver catalog; ``None`` is default.
         resume: Native session id to continue, if any.
         env: Extra environment variables for the agent process.
         mcp: MCP servers to attach.
         writable_roots: Extra directories the agent may write besides ``cwd``.
+        plugins: Claude Code plugin directories (skills, agents, commands, MCP).
     """
 
     prompt: str
@@ -56,6 +57,7 @@ class TurnRequest:
     env: dict[str, str] = field(default_factory=dict)
     mcp: list[McpServerSpec] = field(default_factory=list)
     writable_roots: list[str] = field(default_factory=list)
+    plugins: list[str] = field(default_factory=list)
 
 
 @dataclass

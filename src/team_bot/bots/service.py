@@ -1,12 +1,13 @@
 """Bot access rules, secrets and copying."""
 
 import json
+from pathlib import Path
 
 from sqlalchemy.orm import Session
 
 from team_bot.crypto import Cipher
-from team_bot.models import Bot, BotSpec, Spec, User
-from team_bot.specs.routes import can_read_spec
+from team_bot.extensions.service import mounted, usable_ids_for
+from team_bot.models import Bot, BotExtension, User
 
 _KEY_CONTEXT = "bot_api_key"
 _SMTP_CONTEXT = "bot_smtp"
@@ -46,33 +47,14 @@ def get_smtp(cipher: Cipher, bot: Bot) -> dict | None:
     return json.loads(cipher.decrypt(bot.encrypted_smtp, _SMTP_CONTEXT))
 
 
-def set_specs(bot: Bot, spec_ids: list[int]) -> None:
-    """Replaces the bot's mounted specs, keeping the given order."""
-    bot.specs = [BotSpec(spec_id=sid, position=i) for i, sid in enumerate(dict.fromkeys(spec_ids))]
+def set_extensions(bot: Bot, ids: list[int]) -> None:
+    """Replaces the bot's mounted skills and plugins, keeping the given order."""
+    bot.extensions = [
+        BotExtension(extension_id=eid, position=i) for i, eid in enumerate(dict.fromkeys(ids))
+    ]
 
 
-def copy_specs_for(session: Session, specs: list[Spec], user: User) -> list[int]:
-    """Returns spec ids usable by ``user``, copying ones they cannot read."""
-    ids = []
-    for spec in specs:
-        if can_read_spec(spec, user):
-            ids.append(spec.id)
-            continue
-        copy = Spec(
-            owner_id=user.id,
-            title=spec.title,
-            category=spec.category,
-            description=spec.description,
-            content=spec.content,
-            forked_from_id=spec.id,
-        )
-        session.add(copy)
-        session.flush()
-        ids.append(copy.id)
-    return ids
-
-
-def fork_bot(session: Session, bot: Bot, user: User) -> Bot:
+def fork_bot(session: Session, home: Path, bot: Bot, user: User) -> Bot:
     """Copies ``bot`` for ``user``; secrets, env bindings and email are not copied."""
     copy = Bot(
         owner_id=user.id,
@@ -86,16 +68,17 @@ def fork_bot(session: Session, bot: Bot, user: User) -> Bot:
     )
     session.add(copy)
     session.flush()
-    specs = [session.get(Spec, sid) for sid in bot.spec_ids]
-    set_specs(copy, copy_specs_for(session, [s for s in specs if s], user))
+    set_extensions(copy, usable_ids_for(session, home, bot.extension_ids, user))
     return copy
 
 
 def export_bot(session: Session, bot: Bot) -> dict:
-    """Serializes a bot to portable JSON without secrets or env vars."""
-    specs = [session.get(Spec, sid) for sid in bot.spec_ids]
+    """Serializes a bot to portable JSON without secrets or env vars.
+
+    Mounted skills and plugins are listed by name only; files are not exported.
+    """
     return {
-        "team_bot_export": 1,
+        "team_bot_export": 2,
         "bot": {
             "name": bot.name,
             "description": bot.description,
@@ -104,14 +87,5 @@ def export_bot(session: Session, bot: Bot) -> dict:
             "effort": bot.effort,
             "danger_config": bot.danger_config or {},
         },
-        "specs": [
-            {
-                "title": s.title,
-                "category": s.category,
-                "description": s.description,
-                "content": s.content,
-            }
-            for s in specs
-            if s
-        ],
+        "extensions": [{"kind": e.kind, "name": e.name} for e in mounted(session, bot)],
     }

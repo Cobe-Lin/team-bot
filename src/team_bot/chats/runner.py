@@ -239,16 +239,22 @@ class ChatRunner:
             self._finish(session, reply, "error", meta, error=f"未知的 harness：{harness}")
             return
         ctx = run.context
+        # Claude Code loads skills/plugins natively; other CLIs get a listing.
+        native = harness == "claude"
+        prompt_text = ctx.system_prompt
+        if not native and ctx.skills_prompt:
+            prompt_text = f"{prompt_text}\n\n{ctx.skills_prompt}"
         req = TurnRequest(
             prompt=prompt,
             cwd=ctx.cwd,
-            system_prompt=ctx.system_prompt,
+            system_prompt=prompt_text,
             model=model,
             effort=effort,
             resume=ctx.resume,
             env=ctx.env,
             mcp=self.mcp_factory(run),
             writable_roots=ctx.writable_roots,
+            plugins=ctx.plugins if native else [],
         )
         runlog.write("request", prompt=prompt, cwd=req.cwd, harness=harness, model=model)
         approver = self.approver_factory(run)

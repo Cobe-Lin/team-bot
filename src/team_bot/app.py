@@ -28,6 +28,11 @@ from team_bot.danger.routes import router as danger_router
 from team_bot.db import make_engine, make_session_factory
 from team_bot.drafts.routes import router as drafts_router
 from team_bot.envvars.routes import router as env_router
+from team_bot.extensions import store as ext_store
+from team_bot.extensions.jobs import SkillJobRunner
+from team_bot.extensions.jobs import router as skill_jobs_router
+from team_bot.extensions.routes import router as extensions_router
+from team_bot.extensions.service import seed_extension_presets
 from team_bot.harness.registry import default_registry
 from team_bot.harness.routes import router as harness_router
 from team_bot.instance.settings import router as instance_router
@@ -38,8 +43,6 @@ from team_bot.push.service import Pusher
 from team_bot.schedules.routes import bot_router as bot_schedules_router
 from team_bot.schedules.routes import router as schedules_router
 from team_bot.schedules.service import Scheduler
-from team_bot.specs.presets import seed_spec_presets
-from team_bot.specs.routes import router as specs_router
 from team_bot.tools.registry import mcp_specs
 
 
@@ -47,15 +50,17 @@ from team_bot.tools.registry import mcp_specs
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Seeds built-in data and binds realtime services to the server loop."""
     with app.state.session_factory() as session:
-        seed_spec_presets(session)
+        seed_extension_presets(session, app.state.settings.home)
         seed_system_bots(session)
         app.state.broker.cancel_stale(session)
+        app.state.skill_jobs.recover(session)
     loop = asyncio.get_running_loop()
     app.state.hub.bind(loop)
     app.state.runner.bind(loop)
     app.state.scheduler.start()
     yield
     app.state.scheduler.shutdown()
+    await app.state.skill_jobs.shutdown()
     await app.state.runner.shutdown()
 
 
@@ -92,6 +97,8 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
     app.state.broker = Broker(app.state)
     app.state.scheduler = Scheduler(app.state)
     app.state.pusher = Pusher(app.state)
+    app.state.skill_jobs = SkillJobRunner(app.state)
+    app.state.github_fetcher = ext_store.fetch_github_tarball
     app.state.hub.listeners.append(app.state.pusher.on_message)
     app.state.runner.approver_factory = app.state.broker.approver
     app.state.runner.mcp_factory = lambda run: mcp_specs(app.state, run)
@@ -99,7 +106,8 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
         auth_router,
         admin_router,
         instance_router,
-        specs_router,
+        extensions_router,
+        skill_jobs_router,
         env_router,
         harness_router,
         bots_router,

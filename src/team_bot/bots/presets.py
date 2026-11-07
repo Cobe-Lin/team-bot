@@ -4,7 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from team_bot.models import Bot
-from team_bot.specs.presets import load_presets
+from team_bot.presets import load_presets
 
 
 def apply_bot_preset(bot: Bot, meta: dict[str, str], body: str) -> None:

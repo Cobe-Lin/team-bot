@@ -9,8 +9,8 @@ from sqlalchemy.orm import Session
 from team_bot.auth.deps import CurrentUser, SessionDep
 from team_bot.bots.routes import BotIn, create_bot
 from team_bot.chats.service import broadcast_update, get_membership, message_dict
-from team_bot.models import Message, Spec, User
-from team_bot.specs.routes import SpecIn, SpecPatch, can_read_spec, create_spec, update_spec
+from team_bot.extensions.service import can_read_extension
+from team_bot.models import Extension, Message, User
 
 router = APIRouter(prefix="/api/drafts", tags=["drafts"])
 
@@ -23,16 +23,7 @@ class BotDraft(BaseModel):
     harness: str = "claude"
     model: Annotated[str, Field(max_length=64)] | None = None
     effort: Annotated[str, Field(max_length=32)] | None = None
-    spec_ids: list[int] = Field(default_factory=list)
-
-
-class SpecDraft(BaseModel):
-    """Spec fields a preset bot may propose."""
-
-    title: Annotated[str, Field(min_length=1, max_length=120)]
-    category: Annotated[str, Field(min_length=1, max_length=40)]
-    description: Annotated[str, Field(max_length=500)] = ""
-    content: Annotated[str, Field(min_length=1, max_length=100_000)]
+    extension_ids: list[int] = Field(default_factory=list)
 
 
 class ConfirmIn(BaseModel):
@@ -62,25 +53,20 @@ def _settle(request: Request, session: Session, msg: Message, user: User, **fiel
 def confirm(
     message_id: int, body: ConfirmIn, request: Request, session: SessionDep, user: CurrentUser
 ) -> dict:
-    """Creates the drafted bot or spec as the confirming user."""
+    """Creates the drafted bot as the confirming user."""
     msg = _pending_draft(session, message_id, user)
     data = {**msg.meta.get("data", {}), **(body.data or {})}
     try:
-        if msg.meta.get("draft_type") == "bot":
-            draft = BotDraft.model_validate(data)
-            readable = [
-                i for i in draft.spec_ids if (s := session.get(Spec, i)) and can_read_spec(s, user)
-            ]
-            fields = draft.model_dump() | {"spec_ids": readable, "visibility": body.visibility}
-            result = create_bot(BotIn(**fields), request, session, user)
-        else:
-            draft = SpecDraft.model_validate(data)
-            spec_id = msg.meta.get("spec_id")
-            if spec_id:
-                result = update_spec(spec_id, SpecPatch(**draft.model_dump()), session, user)
-            else:
-                fields = draft.model_dump() | {"visibility": body.visibility}
-                result = create_spec(SpecIn(**fields), session, user)
+        if msg.meta.get("draft_type") != "bot":
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid_draft")
+        draft = BotDraft.model_validate(data)
+        readable = [
+            i
+            for i in draft.extension_ids
+            if (e := session.get(Extension, i)) and can_read_extension(e, user)
+        ]
+        fields = draft.model_dump() | {"extension_ids": readable, "visibility": body.visibility}
+        result = create_bot(BotIn(**fields), request, session, user)
     except ValidationError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid_draft") from exc
     session.refresh(msg)

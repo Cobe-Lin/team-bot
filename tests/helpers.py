@@ -58,3 +58,15 @@ def pending_card(client, headers, chat_id):
 def last_reply(client, headers, chat_id):
     texts = [m for m in messages(client, headers, chat_id) if m["bot_id"] and m["kind"] == "text"]
     return texts[-1]
+
+
+def paste_skill(client, headers, name="s", visibility="private", description="d"):
+    """Imports a minimal skill from pasted SKILL.md text."""
+    content = f"---\nname: {name}\ndescription: {description}\n---\nbody"
+    resp = client.post(
+        "/api/extensions/import/paste",
+        json={"content": content, "visibility": visibility},
+        headers=headers,
+    )
+    assert resp.status_code == 201, resp.text
+    return resp.json()

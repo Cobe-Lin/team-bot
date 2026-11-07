@@ -11,7 +11,8 @@ from team_bot.bots.service import get_api_key
 from team_bot.crypto import Cipher
 from team_bot.db import utcnow
 from team_bot.envvars.service import decrypt_value
-from team_bot.models import Bot, Chat, ChatMember, EnvVar, Project, Repo, Spec
+from team_bot.extensions.service import mounted, plugin_dirs, skills_prompt
+from team_bot.models import Bot, Chat, ChatMember, EnvVar, Project, Repo
 
 API_KEY_ENV = {
     "claude": "ANTHROPIC_API_KEY",
@@ -28,11 +29,15 @@ class TurnContext:
     Attributes:
         cwd: Working directory for the agent.
         writable_roots: Extra writable directories (multi-repo groups).
-        system_prompt: Persona, specs and chat information.
+        system_prompt: Persona and chat information.
         env: Non-sensitive environment variables plus the API key override.
         secret_names: Sensitive variables reachable through ``get_secret``.
         resume: Native session to continue, if still valid.
         driver_key: ``harness:cwd`` identifying the session's validity.
+        plugins: Plugin directories for Claude Code (mounted plugins plus a
+            synthetic plugin bundling mounted skills).
+        skills_prompt: Skill listing appended to the prompt for harnesses that
+            cannot load plugins.
     """
 
     cwd: str
@@ -42,6 +47,8 @@ class TurnContext:
     secret_names: list[str] = field(default_factory=list)
     resume: str | None = None
     driver_key: str = ""
+    plugins: list[str] = field(default_factory=list)
+    skills_prompt: str = ""
 
 
 def resolve_cwd(home: Path, chat: Chat, project: Project | None, repos: list[Repo]) -> tuple:
@@ -97,6 +104,7 @@ def build_context(
 
     driver_key = f"{bot.harness}:{cwd}"
     resume = member.driver_session if member.driver_key == driver_key else None
+    exts = mounted(session, bot)
     return TurnContext(
         cwd=cwd,
         writable_roots=roots,
@@ -105,6 +113,8 @@ def build_context(
         secret_names=sorted(secrets),
         resume=resume,
         driver_key=driver_key,
+        plugins=plugin_dirs(home, exts),
+        skills_prompt=skills_prompt(home, exts),
     )
 
 
@@ -123,9 +133,6 @@ def system_prompt(
     parts = [f"你是「{bot.name}」，一个在 team-bot 平台上与人协作的 Bot。"]
     if bot.description.strip():
         parts.append(f"## 你的角色与职责\n{bot.description.strip()}")
-    specs = [session.get(Spec, sid) for sid in bot.spec_ids]
-    for spec in filter(None, specs):
-        parts.append(f"## 规范：{spec.title}\n{spec.content.strip()}")
     if chat.kind == "group":
         info = f"你在群聊「{chat.title}」中。消息以「发送者: 内容」格式给出；只回复与你相关的内容。"
     else:

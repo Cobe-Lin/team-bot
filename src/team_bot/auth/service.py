@@ -59,7 +59,7 @@ class LastAdminError(Exception):
 def delete_user(session: Session, user: User) -> None:
     """Deletes an account and everything it owns.
 
-    Owned bots, specs, projects (with their group chats), env vars, schedules
+    Owned bots, extensions, skill jobs, projects (with their group chats), env vars, schedules
     and memberships go via ``ON DELETE CASCADE``. The user's DMs are deleted
     explicitly since a DM without its human is useless; group messages they
     sent stay, with the sender cleared.

@@ -23,7 +23,7 @@ const bot = {
   can_edit: false,
   can_use: false,
   avatar_url: '/api/bots/7/avatar?v=0',
-  specs: [],
+  extensions: [],
   danger_config: {},
   env_var_ids: null,
   has_api_key: null,
@@ -41,7 +41,7 @@ const harnesses = [
 const common = {
   'POST /api/auth/refresh': () => [200, tokenFor(alice)] as [number, unknown],
   'GET /api/harnesses': () => [200, harnesses] as [number, unknown],
-  'GET /api/specs?scope=all': () => [200, []] as [number, unknown],
+  'GET /api/extensions?scope=all': () => [200, []] as [number, unknown],
   'GET /api/env-vars': () => [200, []] as [number, unknown],
   'GET /api/bots/danger-rules': () => [200, [{id: 'git_push', label: 'git push', description: '推送代码'}]] as [number, unknown],
   'GET /api/admin/settings/features': () => [200, {ai_avatar: false}] as [number, unknown],
@@ -127,5 +127,5 @@ test('admins edit a system bot with only persona fields', async () => {
   await userEvent.type(screen.getByLabelText('名称'), '造物主');
   await userEvent.click(screen.getByRole('button', {name: '保存'}));
   await waitFor(() => expect(patched.name).toBe('造物主'));
-  expect(Object.keys(patched).sort()).toEqual(['danger_config', 'description', 'name', 'spec_ids']);
+  expect(Object.keys(patched).sort()).toEqual(['danger_config', 'description', 'extension_ids', 'name']);
 });

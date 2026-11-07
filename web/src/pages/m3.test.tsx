@@ -1,4 +1,4 @@
-import {screen, waitFor} from '@testing-library/react';
+import {fireEvent, screen, waitFor, within} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {afterEach, expect, test, vi} from 'vitest';
 
@@ -6,52 +6,80 @@ import {alice, mockApi, renderAt, tokenFor} from '../test-utils';
 
 afterEach(() => vi.unstubAllGlobals());
 
-const spec = {
+const ext = {
   id: 1,
   owner_id: null,
   owner_name: null,
-  title: '需求文档',
-  category: '需求文档',
-  description: '结构清晰',
-  content: '# 规范正文',
+  kind: 'skill',
+  name: 'skill-creator',
+  title: 'Skill Creator',
+  description: '帮你写 skill',
+  category: '工具',
   visibility: 'public',
+  source: 'preset',
+  source_url: null,
   is_preset: true,
   can_edit: false,
   forked_from_id: null,
+  notes: [],
   created_at: '',
   updated_at: '',
 };
 
-test('spec market lists templates and forks one', async () => {
+test('skill market lists presets and forks one', async () => {
   const api = mockApi({
     'POST /api/auth/refresh': () => [200, tokenFor(alice)],
-    'GET /api/specs?scope=market': () => [200, [spec]],
-    'GET /api/specs/categories': () => [200, ['需求文档', '编程']],
-    'POST /api/specs/1/fork': () => [201, {...spec, id: 2, owner_id: 1, is_preset: false, can_edit: true}],
+    'GET /api/extensions?scope=market': () => [200, [ext]],
+    'GET /api/extensions/categories': () => [200, ['工具']],
+    'POST /api/extensions/1/fork': () => [201, {...ext, id: 2, owner_id: 1, is_preset: false, can_edit: true}],
+    'GET /api/extensions/2': () => [200, {...ext, id: 2, owner_id: 1, is_preset: false, can_edit: true, files: []}],
   });
-  renderAt('/specs');
-  expect(await screen.findByText('结构清晰')).toBeInTheDocument();
-  expect(screen.getByText('模板')).toBeInTheDocument();
+  renderAt('/skills');
+  expect(await screen.findByText('帮你写 skill')).toBeInTheDocument();
+  expect(screen.getByText('Skill Creator')).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', {name: 'Fork'}));
-  await waitFor(() => expect(api.mock.calls.some(([u]) => u === '/api/specs/1/fork')).toBe(true));
+  await waitFor(() => expect(api.mock.calls.some(([u]) => u === '/api/extensions/1/fork')).toBe(true));
+  expect(await screen.findByRole('button', {name: '保存信息'})).toBeInTheDocument();
 });
 
-test('creating a spec posts the form', async () => {
+test('pasting a SKILL.md imports it', async () => {
   const api = mockApi({
     'POST /api/auth/refresh': () => [200, tokenFor(alice)],
-    'GET /api/specs?scope=market': () => [200, []],
-    'GET /api/specs/categories': () => [200, ['编程']],
-    'POST /api/specs': (body) => [201, {...spec, ...(body as object), id: 3}],
+    'GET /api/extensions?scope=market': () => [200, []],
+    'GET /api/extensions/categories': () => [200, []],
+    'POST /api/extensions/import/paste': () => [201, {...ext, id: 3, owner_id: 1, notes: []}],
+    'GET /api/extensions/3': () => [200, {...ext, id: 3, owner_id: 1, files: []}],
   });
-  renderAt('/specs');
-  await userEvent.click(await screen.findByRole('button', {name: '新建规范'}));
-  await userEvent.type(screen.getByLabelText('标题'), '我的规范');
-  await userEvent.type(screen.getByLabelText('正文（Markdown）'), '内容');
-  await userEvent.click(screen.getByRole('button', {name: '保存'}));
+  renderAt('/skills');
+  await userEvent.click(await screen.findByRole('button', {name: '导入'}));
+  await userEvent.click(screen.getByRole('tab', {name: '粘贴 SKILL.md'}));
+  fireEvent.change(screen.getByLabelText('SKILL.md 内容'), {target: {value: '---\nname: a\n---'}});
+  await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', {name: '导入'}));
   await waitFor(() => {
-    const call = api.mock.calls.find(([u, i]) => u === '/api/specs' && i?.method === 'POST');
-    expect(JSON.parse(String(call![1]!.body))).toMatchObject({title: '我的规范', content: '内容', category: '编程'});
+    const call = api.mock.calls.find(([u]) => u === '/api/extensions/import/paste');
+    expect(JSON.parse(String(call![1]!.body))).toMatchObject({content: '---\nname: a\n---', visibility: 'private'});
   });
+});
+
+test('describing a need starts a skill-creator job', async () => {
+  const job = {id: 5, prompt: '写周报', status: 'done', error: null, extension_id: null, created_at: '', finished_at: null};
+  const api = mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/extensions?scope=market': () => [200, []],
+    'GET /api/extensions/categories': () => [200, []],
+    'POST /api/skill-jobs': () => [201, {...job, status: 'queued'}],
+    'GET /api/skill-jobs/5': () => [200, {...job, log: 'ok', files: [{path: 'SKILL.md', size: 10}]}],
+    'GET /api/skill-jobs/5/files/SKILL.md': () => [200, {path: 'SKILL.md', content: '---\nname: weekly\n---'}],
+    'POST /api/skill-jobs/5/accept': () => [201, {...ext, id: 9, owner_id: 1}],
+    'GET /api/extensions/9': () => [200, {...ext, id: 9, owner_id: 1, files: []}],
+  });
+  renderAt('/skills');
+  await userEvent.click(await screen.findByRole('button', {name: '描述需求创建'}));
+  await userEvent.type(screen.getByLabelText('需求描述'), '写周报');
+  await userEvent.click(screen.getByRole('button', {name: '开始创建'}));
+  expect(await screen.findByLabelText('文件内容 SKILL.md')).toHaveValue('---\nname: weekly\n---');
+  await userEvent.click(screen.getByRole('button', {name: '保存为 Skill'}));
+  await waitFor(() => expect(api.mock.calls.some(([u]) => u === '/api/skill-jobs/5/accept')).toBe(true));
 });
 
 test('env var form guesses sensitivity from the name and never shows values', async () => {

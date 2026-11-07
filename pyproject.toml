@@ -50,6 +50,7 @@ packages = ["src/team_bot"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+extend-exclude = ["src/team_bot/presets/plugins"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "D"]

@@ -116,7 +116,7 @@
   }
 }
 
-/* Markdown typography (bot replies, specs). */
+/* Markdown typography (bot replies, SKILL.md previews). */
 .md {
   @apply text-sm leading-relaxed break-words;
 }

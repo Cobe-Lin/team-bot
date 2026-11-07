@@ -43,7 +43,7 @@ const bot = {
   can_edit: false,
   can_use: true,
   avatar_url: '/api/bots/7/avatar',
-  specs: [],
+  extensions: [],
   danger_config: {},
   env_var_ids: null,
   has_api_key: null,

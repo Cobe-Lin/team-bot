@@ -1,6 +1,7 @@
 from datetime import timedelta
 
 import pytest
+from helpers import paste_skill
 
 from team_bot.auth import service
 from team_bot.auth.security import TokenService, hash_password, load_secret_key, verify_password
@@ -189,7 +190,7 @@ def test_admin_creates_and_deletes_users(client, alice, bob):
     login = client.post("/api/auth/login", json={"email": "carol@x.com", "password": "password1"})
     assert login.status_code == 200
     headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
-    client.post("/api/specs", json={"title": "S", "category": "c", "content": "x"}, headers=headers)
+    paste_skill(client, headers)
 
     assert client.delete(f"/api/admin/users/{carol['id']}", headers=bob).status_code == 403
     assert client.delete(f"/api/admin/users/{carol['id']}", headers=alice).status_code == 204

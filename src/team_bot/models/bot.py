@@ -55,17 +55,17 @@ class Bot(Base):
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow, onupdate=utcnow)
 
-    specs: Mapped[list["BotSpec"]] = relationship(
-        cascade="all, delete-orphan", order_by="BotSpec.position", lazy="selectin"
+    extensions: Mapped[list["BotExtension"]] = relationship(
+        cascade="all, delete-orphan", order_by="BotExtension.position", lazy="selectin"
     )
     env_bindings: Mapped[list["BotEnvBinding"]] = relationship(
         cascade="all, delete-orphan", lazy="selectin"
     )
 
     @property
-    def spec_ids(self) -> list[int]:
-        """Mounted spec ids in order."""
-        return [s.spec_id for s in self.specs]
+    def extension_ids(self) -> list[int]:
+        """Mounted skill and plugin ids in order."""
+        return [e.extension_id for e in self.extensions]
 
     @property
     def env_var_ids(self) -> list[int]:
@@ -73,14 +73,14 @@ class Bot(Base):
         return [b.env_var_id for b in self.env_bindings]
 
 
-class BotSpec(Base):
-    """A spec mounted on a bot."""
+class BotExtension(Base):
+    """A skill or plugin mounted on a bot."""
 
-    __tablename__ = "bot_specs"
+    __tablename__ = "bot_extensions"
 
     bot_id: Mapped[int] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"), primary_key=True)
-    spec_id: Mapped[int] = mapped_column(
-        ForeignKey("specs.id", ondelete="CASCADE"), primary_key=True
+    extension_id: Mapped[int] = mapped_column(
+        ForeignKey("extensions.id", ondelete="CASCADE"), primary_key=True
     )
     position: Mapped[int] = mapped_column(Integer, default=0)
 

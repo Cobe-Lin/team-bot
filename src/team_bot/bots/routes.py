@@ -19,14 +19,14 @@ from team_bot.bots.service import (
     fork_bot,
     get_smtp,
     set_api_key,
+    set_extensions,
     set_smtp,
-    set_specs,
 )
 from team_bot.danger.rules import RULES_BY_ID, catalog
+from team_bot.extensions.service import can_read_extension, mounted
 from team_bot.instance.settings import get_setting
-from team_bot.models import Bot, BotEnvBinding, EnvVar, Spec, User
-from team_bot.specs.presets import load_presets
-from team_bot.specs.routes import can_read_spec
+from team_bot.models import Bot, BotEnvBinding, EnvVar, Extension, User
+from team_bot.presets import load_presets
 
 router = APIRouter(prefix="/api/bots", tags=["bots"])
 
@@ -75,7 +75,7 @@ class BotIn(BaseModel):
     harness: str = "claude"
     model: str | None = Field(default=None, max_length=64)
     effort: str | None = Field(default=None, max_length=32)
-    spec_ids: list[int] = Field(default_factory=list)
+    extension_ids: list[int] = Field(default_factory=list)
     env_var_ids: list[int] = Field(default_factory=list)
     visibility: Visibility = "private"
     allow_reference: bool = False
@@ -101,7 +101,7 @@ class BotPatch(BaseModel):
     harness: str | None = None
     model: str | None = Field(default=None, max_length=64)
     effort: str | None = Field(default=None, max_length=32)
-    spec_ids: list[int] | None = None
+    extension_ids: list[int] | None = None
     env_var_ids: list[int] | None = None
     visibility: Visibility | None = None
     allow_reference: bool | None = None
@@ -112,12 +112,13 @@ class BotPatch(BaseModel):
     danger_config: DangerConfig | None = None
 
 
-class SpecRef(BaseModel):
-    """A mounted spec as listed on a bot."""
+class ExtensionRef(BaseModel):
+    """A mounted skill or plugin as listed on a bot."""
 
     id: int
+    kind: str
+    name: str
     title: str
-    category: str
 
 
 class SmtpOut(BaseModel):
@@ -153,7 +154,7 @@ class BotOut(BaseModel):
     can_edit: bool
     can_use: bool
     avatar_url: str
-    specs: list[SpecRef]
+    extensions: list[ExtensionRef]
     danger_config: dict
     env_var_ids: list[int] | None = None
     has_api_key: bool | None = None
@@ -171,7 +172,6 @@ def avatar_url(bot: Bot) -> str:
 def bot_out(request: Request, session: Session, bot: Bot, user: User) -> BotOut:
     """Serializes ``bot`` for ``user``."""
     owner = session.get(User, bot.owner_id) if bot.owner_id else None
-    specs = [s for s in (session.get(Spec, sid) for sid in bot.spec_ids) if s]
     is_owner = bot.owner_id == user.id
     out = BotOut(
         id=bot.id,
@@ -190,7 +190,10 @@ def bot_out(request: Request, session: Session, bot: Bot, user: User) -> BotOut:
         can_edit=can_edit_bot(bot, user),
         can_use=can_use_bot(bot, user),
         avatar_url=avatar_url(bot),
-        specs=[SpecRef(id=s.id, title=s.title, category=s.category) for s in specs],
+        extensions=[
+            ExtensionRef(id=e.id, kind=e.kind, name=e.name, title=e.title)
+            for e in mounted(session, bot)
+        ],
         danger_config=bot.danger_config or {},
         created_at=bot.created_at,
         updated_at=bot.updated_at,
@@ -222,7 +225,7 @@ def can_edit_bot(bot: Bot, user: User) -> bool:
 
 # Fields an admin may change on a system bot. Runtime comes from the instance
 # tool settings, and secrets, email and sharing do not apply to shared presets.
-_SYSTEM_FIELDS = {"name", "description", "spec_ids", "danger_config"}
+_SYSTEM_FIELDS = {"name", "description", "extension_ids", "danger_config"}
 
 
 def _get_editable(session: Session, bot_id: int, user: User) -> Bot:
@@ -244,11 +247,11 @@ def _check_harness(request: Request, name: str) -> None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="unknown_harness")
 
 
-def _check_specs(session: Session, spec_ids: list[int], user: User) -> None:
-    for sid in spec_ids:
-        spec = session.get(Spec, sid)
-        if spec is None or not can_read_spec(spec, user):
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="spec_not_found")
+def _check_extensions(session: Session, ids: list[int], user: User) -> None:
+    for eid in ids:
+        ext = session.get(Extension, eid)
+        if ext is None or not can_read_extension(ext, user):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="extension_not_found")
 
 
 def _set_env(session: Session, bot: Bot, ids: list[int], user: User) -> None:
@@ -305,7 +308,7 @@ def list_bots(
 def create_bot(body: BotIn, request: Request, session: SessionDep, user: CurrentUser) -> BotOut:
     """Creates a bot owned by the current user."""
     _check_harness(request, body.harness)
-    _check_specs(session, body.spec_ids, user)
+    _check_extensions(session, body.extension_ids, user)
     bot = Bot(
         owner_id=user.id,
         name=body.name,
@@ -320,7 +323,7 @@ def create_bot(body: BotIn, request: Request, session: SessionDep, user: Current
     )
     session.add(bot)
     session.flush()
-    set_specs(bot, body.spec_ids)
+    set_extensions(bot, body.extension_ids)
     _set_env(session, bot, body.env_var_ids, user)
     set_api_key(request.app.state.cipher, bot, body.api_key)
     if body.smtp:
@@ -331,8 +334,12 @@ def create_bot(body: BotIn, request: Request, session: SessionDep, user: Current
 
 @router.post("/import", response_model=BotOut, status_code=status.HTTP_201_CREATED)
 def import_bot(data: dict, request: Request, session: SessionDep, user: CurrentUser) -> BotOut:
-    """Creates a private bot from an export JSON; specs become private copies."""
-    if data.get("team_bot_export") != 1 or not isinstance(data.get("bot"), dict):
+    """Creates a private bot from an export JSON.
+
+    Skills and plugins listed by name are mounted when the user can already see
+    one with the same kind and name (their own first); files are not imported.
+    """
+    if data.get("team_bot_export") not in (1, 2) or not isinstance(data.get("bot"), dict):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="invalid_export")
     src = data["bot"]
     try:
@@ -348,20 +355,22 @@ def import_bot(data: dict, request: Request, session: SessionDep, user: CurrentU
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="invalid_export") from exc
     if request.app.state.harnesses.get(body.harness) is None:
         body.harness = "claude"
-    specs = []
-    for s in data.get("specs") or []:
-        if not isinstance(s, dict) or not s.get("title") or not s.get("content"):
+    ext_ids = []
+    for e in data.get("extensions") or []:
+        if not isinstance(e, dict) or not e.get("name"):
             continue
-        spec = Spec(
-            owner_id=user.id,
-            title=str(s["title"])[:120],
-            category=str(s.get("category") or "其他")[:40],
-            description=str(s.get("description") or "")[:500],
-            content=str(s["content"])[:100_000],
+        match = session.scalar(
+            select(Extension)
+            .where(
+                Extension.kind == str(e.get("kind") or "skill"),
+                Extension.name == str(e["name"]),
+                or_(Extension.owner_id == user.id, Extension.visibility == "public"),
+            )
+            .order_by(Extension.owner_id.is_(None), Extension.owner_id != user.id)
+            .limit(1)
         )
-        session.add(spec)
-        specs.append(spec)
-    session.flush()
+        if match:
+            ext_ids.append(match.id)
     bot = Bot(
         owner_id=user.id,
         name=body.name,
@@ -373,7 +382,7 @@ def import_bot(data: dict, request: Request, session: SessionDep, user: CurrentU
     )
     session.add(bot)
     session.flush()
-    set_specs(bot, [s.id for s in specs])
+    set_extensions(bot, ext_ids)
     session.commit()
     return bot_out(request, session, bot, user)
 
@@ -397,11 +406,13 @@ def update_bot(
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"system_bot_readonly: {extra}"
             )
-        for spec_id in body.spec_ids or []:
-            spec = session.get(Spec, spec_id)
-            if spec is None or spec.visibility != "public":
-                # Everyone uses system bots, so only public specs may be mounted.
-                raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="spec_not_public")
+        for eid in body.extension_ids or []:
+            ext = session.get(Extension, eid)
+            if ext is None or ext.visibility != "public":
+                # Everyone uses system bots, so only public extensions may be mounted.
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT, detail="extension_not_public"
+                )
     if "harness" in fields and body.harness:
         _check_harness(request, body.harness)
         bot.harness = body.harness
@@ -413,9 +424,9 @@ def update_bot(
             setattr(bot, name, fields[name] or None)
     if "email" in fields:
         bot.email = body.email or None
-    if body.spec_ids is not None:
-        _check_specs(session, body.spec_ids, user)
-        set_specs(bot, body.spec_ids)
+    if body.extension_ids is not None:
+        _check_extensions(session, body.extension_ids, user)
+        set_extensions(bot, body.extension_ids)
     if body.env_var_ids is not None:
         _set_env(session, bot, body.env_var_ids, user)
     if body.api_key is not None:
@@ -438,7 +449,7 @@ def reset_bot(bot_id: int, request: Request, session: SessionDep, user: CurrentU
     if preset is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="preset_not_found")
     apply_bot_preset(bot, *preset)
-    set_specs(bot, [])
+    set_extensions(bot, [])
     bot.danger_config = {}
     session.commit()
     return bot_out(request, session, bot, user)
@@ -458,7 +469,7 @@ def delete_bot(bot_id: int, request: Request, session: SessionDep, user: Current
 def fork(bot_id: int, request: Request, session: SessionDep, user: CurrentUser) -> BotOut:
     """Copies a visible bot into the user's own bots."""
     bot = _get_visible(session, bot_id, user)
-    copy = fork_bot(session, bot, user)
+    copy = fork_bot(session, request.app.state.settings.home, bot, user)
     session.commit()
     return bot_out(request, session, copy, user)
 

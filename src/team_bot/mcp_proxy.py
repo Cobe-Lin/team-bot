@@ -44,29 +44,21 @@ async def draft_bot(
     harness: str = "claude",
     model: str | None = None,
     effort: str | None = None,
-    spec_ids: list[int] | None = None,
+    extension_ids: list[int] | None = None,
 ) -> str:
-    """Proposes a new bot as a draft card; the user confirms before it is created."""
+    """Proposes a new bot as a draft card; the user confirms before it is created.
+
+    ``extension_ids`` are skills/plugins from ``list_extensions`` to mount.
+    """
     args = {"name": name, "description": description, "harness": harness, "model": model}
-    args |= {"effort": effort, "spec_ids": spec_ids or []}
+    args |= {"effort": effort, "extension_ids": extension_ids or []}
     return await _forward("draft_bot", args)
 
 
 @server.tool()
-async def draft_spec(title: str, category: str, content: str, spec_id: int | None = None) -> str:
-    """Proposes a new spec, or an update when ``spec_id`` is given, as a draft card."""
-    args = {"title": title, "category": category, "content": content, "spec_id": spec_id}
-    return await _forward("draft_spec", args)
-
-
-@server.tool()
-async def list_specs() -> str:
-    """Lists specs you can see, with ids, titles and categories."""
-    return await _forward("list_specs", {})
-
-
-if __name__ == "__main__":
-    server.run()
+async def list_extensions() -> str:
+    """Lists skills and plugins the requester can mount on a bot, with their ids."""
+    return await _forward("list_extensions", {})
 
 
 @server.tool()
@@ -99,3 +91,7 @@ async def list_schedules() -> str:
 async def cancel_schedule(schedule_id: int) -> str:
     """Cancels one of your scheduled tasks in this chat; only its assigner may."""
     return await _forward("cancel_schedule", {"schedule_id": schedule_id})
+
+
+if __name__ == "__main__":
+    server.run()

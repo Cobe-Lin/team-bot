@@ -16,7 +16,7 @@ export const NAV: {to: string; label: string; icon: IconName; admin?: boolean}[]
   {to: '/chats', label: '聊天', icon: 'chat'},
   {to: '/projects', label: '项目', icon: 'folder'},
   {to: '/bots', label: 'Bot 市场', icon: 'bot'},
-  {to: '/specs', label: '规范市场', icon: 'spec'},
+  {to: '/skills', label: 'Skill 与插件', icon: 'blocks'},
   {to: '/env', label: '环境变量', icon: 'key'},
   {to: '/admin/users', label: '用户管理', icon: 'users', admin: true},
   {to: '/admin/settings', label: '实例设置', icon: 'settings', admin: true},

@@ -99,6 +99,9 @@ class ClaudeDriver:
             include_partial_messages=True,
             permission_mode="default",
             add_dirs=req.writable_roots,
+            # Skills inside these are discovered by the CLI; the Skill tool
+            # itself still goes through ``can_use_tool``.
+            plugins=[{"type": "local", "path": p} for p in req.plugins],
         )
 
     async def run(

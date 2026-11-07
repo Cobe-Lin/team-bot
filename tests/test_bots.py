@@ -1,6 +1,7 @@
 import base64
 
 import pytest
+from helpers import paste_skill
 
 from team_bot.danger.rules import BUILTIN_RULES, MatchContext, effective_rules, match_rules
 from team_bot.harness.base import classify_tool
@@ -60,14 +61,15 @@ def test_patch_api_key_and_smtp(client, alice):
     assert out["smtp"] is None
 
 
-def test_specs_and_env_validation(client, alice, bob):
-    spec = client.post(
-        "/api/specs", json={"title": "S", "category": "c", "content": "x"}, headers=bob
-    ).json()
+def test_extensions_and_env_validation(client, alice, bob):
+    skill = paste_skill(client, bob)
     resp = client.post(
-        "/api/bots", json={"name": "b", "harness": "fake", "spec_ids": [spec["id"]]}, headers=alice
+        "/api/bots",
+        json={"name": "b", "harness": "fake", "extension_ids": [skill["id"]]},
+        headers=alice,
     )
     assert resp.status_code == 422
+    assert resp.json()["detail"] == "extension_not_found"
     var = client.post("/api/env-vars", json={"name": "K", "value": "v"}, headers=bob).json()
     resp = client.post(
         "/api/bots",
@@ -99,20 +101,18 @@ def test_danger_config_validation(client, alice):
     assert len(client.get("/api/bots/danger-rules", headers=alice).json()) == len(BUILTIN_RULES)
 
 
-def test_market_fork_copies_private_specs(client, alice, bob):
-    spec = client.post(
-        "/api/specs", json={"title": "S", "category": "c", "content": "x"}, headers=alice
-    ).json()
-    bot = make_bot(client, alice, spec_ids=[spec["id"]], visibility="public", api_key="sk")
+def test_market_fork_copies_private_extensions(client, alice, bob):
+    skill = paste_skill(client, alice)
+    bot = make_bot(client, alice, extension_ids=[skill["id"]], visibility="public", api_key="sk")
     market = client.get("/api/bots?scope=market", headers=bob).json()
     assert [b["id"] for b in market if not b["system_kind"]] == [bot["id"]]
-    assert {b["system_kind"] for b in market} == {"bot_creator", "spec_writer", None}
+    assert {b["system_kind"] for b in market} == {"bot_creator", None}
     fork = client.post(f"/api/bots/{bot['id']}/fork", headers=bob)
     assert fork.status_code == 201
     copy = fork.json()
     assert copy["is_owner"] and copy["has_api_key"] is False
     assert copy["forked_from_id"] == bot["id"]
-    assert copy["specs"][0]["id"] != spec["id"]
+    assert copy["extensions"][0]["id"] != skill["id"]
     assert client.get("/api/bots?scope=mine", headers=bob).json()[0]["id"] == copy["id"]
 
 
@@ -128,14 +128,14 @@ def test_usable_scope_respects_allow_reference(client, alice, bob):
 
 
 def test_export_import_roundtrip(client, alice, bob):
-    spec = client.post(
-        "/api/specs", json={"title": "S", "category": "c", "content": "body"}, headers=alice
-    ).json()
-    bot = make_bot(client, alice, spec_ids=[spec["id"]], api_key="sk-secret")
+    skill = paste_skill(client, alice, name="shared", visibility="public")
+    private = paste_skill(client, alice, name="secret")
+    ids = [skill["id"], private["id"]]
+    bot = make_bot(client, alice, extension_ids=ids, api_key="sk-secret")
     data = client.get(f"/api/bots/{bot['id']}/export", headers=alice).json()
     assert "sk-secret" not in str(data)
     imported = client.post("/api/bots/import", json=data, headers=bob).json()
-    assert imported["name"] == "Coder" and imported["specs"][0]["title"] == "S"
+    assert imported["name"] == "Coder" and [e["name"] for e in imported["extensions"]] == ["shared"]
     bad = client.post("/api/bots/import", json={"x": 1}, headers=bob)
     assert bad.status_code == 422
 
@@ -240,10 +240,9 @@ def test_admin_edits_system_bot_and_resets(client, alice, bob):
     assert out.json()["name"] == "造物主"
     bad = client.patch(url, json={"harness": "fake"}, headers=alice)
     assert bad.status_code == 422
-    private = client.post(
-        "/api/specs", json={"title": "P", "category": "c", "content": "x"}, headers=alice
-    ).json()
-    assert client.patch(url, json={"spec_ids": [private["id"]]}, headers=alice).status_code == 422
+    private = paste_skill(client, alice)
+    resp = client.patch(url, json={"extension_ids": [private["id"]]}, headers=alice)
+    assert resp.status_code == 422
     assert client.delete(url, headers=alice).status_code == 403
 
     from team_bot.bots.presets import seed_system_bots

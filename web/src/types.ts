@@ -2,22 +2,62 @@
  * @fileoverview API resource types shared across pages.
  */
 
-/** A spec in the spec market. */
-export interface Spec {
+/** A skill or Claude Code plugin in the extension market. */
+export interface Extension {
   id: number;
   owner_id: number | null;
   owner_name: string | null;
+  kind: 'skill' | 'plugin';
+  /** Slug from SKILL.md or plugin.json; what the agent sees. */
+  name: string;
   title: string;
-  category: string;
   description: string;
-  content: string;
+  category: string;
   visibility: 'private' | 'public';
+  source: 'upload' | 'github' | 'paste' | 'created' | 'preset';
+  source_url: string | null;
   is_preset: boolean;
-  /** Owner, or an admin on a built-in template. */
+  /** Owner, or an admin on a built-in plugin. */
   can_edit: boolean;
   forked_from_id: number | null;
   created_at: string;
   updated_at: string;
+  /** Import notes such as `hooks_removed` or `has_mcp`. */
+  notes: string[];
+}
+
+/** A file inside an extension or a job draft. */
+export interface FileEntry {
+  path: string;
+  size: number;
+}
+
+/** An extension with its file list. */
+export interface ExtensionDetail extends Extension {
+  files: FileEntry[];
+}
+
+/** Text of one file; `content` is null for binary files. */
+export interface FileContent {
+  path: string;
+  content: string | null;
+}
+
+/** A background skill-creator run. */
+export interface SkillJob {
+  id: number;
+  prompt: string;
+  status: 'queued' | 'running' | 'done' | 'failed' | 'accepted';
+  error: string | null;
+  extension_id: number | null;
+  created_at: string;
+  finished_at: string | null;
+}
+
+/** A job with its log and drafted files. */
+export interface SkillJobDetail extends SkillJob {
+  log: string;
+  files: FileEntry[];
 }
 
 /** An environment variable; the value is always masked. */
@@ -87,7 +127,7 @@ export interface Bot {
   can_edit: boolean;
   can_use: boolean;
   avatar_url: string;
-  specs: {id: number; title: string; category: string}[];
+  extensions: {id: number; kind: 'skill' | 'plugin'; name: string; title: string}[];
   danger_config: DangerConfig;
   env_var_ids: number[] | null;
   has_api_key: boolean | null;
@@ -193,10 +233,9 @@ export interface ApprovalMeta {
 
 /** Meta of a draft card posted by a preset bot. */
 export interface DraftMeta {
-  draft_type: 'bot' | 'spec';
+  draft_type: 'bot';
   status: 'pending' | 'confirmed' | 'discarded';
   data: Record<string, unknown>;
-  spec_id?: number;
   result_id?: number;
   decided_by?: string;
 }

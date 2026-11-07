@@ -46,7 +46,7 @@ const draft = {
   meta: {
     draft_type: 'bot',
     status: 'pending',
-    data: {name: 'Reviewer', description: '审查代码', harness: 'claude', model: null, effort: null, spec_ids: []},
+    data: {name: 'Reviewer', description: '审查代码', harness: 'claude', model: null, effort: null, extension_ids: []},
   },
   status: 'done',
   created_at: '2026-11-07T00:00:00Z',
@@ -62,7 +62,7 @@ test('draft cards can be edited and confirmed', async () => {
     'POST /api/drafts/12/confirm': () => [200, draft],
   });
   renderAt('/chats/3');
-  const group = await screen.findByRole('group', {name: 'Bot 创建员 的Bot草稿'});
+  const group = await screen.findByRole('group', {name: 'Bot 创建员 的 Bot 草稿'});
   expect(within(group).getByText('引擎 claude')).toBeInTheDocument();
   const name = within(group).getByLabelText('名称');
   await userEvent.clear(name);
@@ -85,8 +85,8 @@ test('confirmed drafts link to the result', async () => {
     'POST /api/chats/3/read': () => [200, {}],
   });
   renderAt('/chats/3');
-  const group = await screen.findByRole('group', {name: 'Bot 创建员 的Bot草稿'});
-  expect(within(group).getByRole('link', {name: '查看Bot'})).toHaveAttribute('href', '/bots/42');
+  const group = await screen.findByRole('group', {name: 'Bot 创建员 的 Bot 草稿'});
+  expect(within(group).getByRole('link', {name: '查看 Bot'})).toHaveAttribute('href', '/bots/42');
   expect(within(group).getByText('由 Alice 处理')).toBeInTheDocument();
   expect(within(group).queryByRole('button', {name: /确认/})).toBeNull();
 });
