@@ -140,7 +140,7 @@ export function SpecsPage() {
           ))}
         </ul>
       )}
-      <Modal open={viewing !== null} title={viewing?.title ?? ''} onClose={() => setViewing(null)} wide>
+      <Modal open={viewing !== null} title={viewing?.title ?? ''} onClose={() => setViewing(null)} wide maximizable>
         {viewing && <Markdown>{viewing.content}</Markdown>}
       </Modal>
       {editing && (
@@ -195,8 +195,8 @@ function SpecEditor({
   }
 
   return (
-    <Modal open title={initial.id ? '编辑规范' : '新建规范'} onClose={onClose} wide>
-      <form onSubmit={submit}>
+    <Modal open title={initial.id ? '编辑规范' : '新建规范'} onClose={onClose} wide maximizable>
+      <form onSubmit={submit} className="flex h-full flex-col">
         <Notice tone="error">{error}</Notice>
         <TextInput label="标题" required maxLength={120} value={form.title} onChange={set('title')} />
         <div className="grid gap-x-3 sm:grid-cols-2">

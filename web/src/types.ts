@@ -248,3 +248,15 @@ export interface ScheduleProposal {
   instruction: string;
   next_run_at: string | null;
 }
+
+/**
+ * Builds select options for a harness's models, labelled with the full name
+ * and id. Keeps the current value selectable even if the catalog dropped it.
+ */
+export function modelOptions(models: {id: string; label: string}[], current = ''): {value: string; label: string}[] {
+  const opts = models
+    .filter((m) => m.id !== 'default')
+    .map((m) => ({value: m.id, label: m.label && m.label !== m.id ? `${m.label}（${m.id}）` : m.id}));
+  if (current && !opts.some((o) => o.value === current)) opts.unshift({value: current, label: current});
+  return [{value: '', label: '默认'}, ...opts];
+}

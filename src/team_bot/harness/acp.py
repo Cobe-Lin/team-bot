@@ -1,14 +1,17 @@
 """Driver for agents speaking the Agent Client Protocol (ACP) over stdio.
 
-ACP agents include ``gemini --experimental-acp``, ``qwen --acp`` and
-``opencode acp``. The bot's system prompt is prepended to the first prompt of
-a session, since ACP has no system-prompt field.
+ACP agents include ``gemini --experimental-acp``, ``qwen --acp``,
+``opencode acp``, ``kimi acp`` (Kimi Code), ``deepseek serve --acp``
+(DeepSeek-TUI) and ``zcode-acp-server`` (community bridge for Zhipu ZCode).
+The bot's system prompt is prepended to the first prompt of a session, since
+ACP has no system-prompt field.
 """
 
 import asyncio
 import contextlib
 import logging
 import shlex
+import shutil
 from collections.abc import AsyncIterator
 
 from team_bot import __version__
@@ -48,6 +51,9 @@ KNOWN_AGENTS = [
     ("gemini", "Gemini CLI", "gemini --experimental-acp"),
     ("qwen", "Qwen Code", "qwen --acp"),
     ("opencode", "OpenCode", "opencode acp"),
+    ("kimi", "Kimi Code", "kimi acp"),
+    ("deepseek", "DeepSeek TUI", "deepseek serve --acp"),
+    ("zcode", "ZCode", "zcode-acp-server", "zcode --version"),
 ]
 
 
@@ -82,17 +88,22 @@ class AcpDriver:
         name: Registry name.
         label: Display name.
         command: Command line launching the agent in ACP mode.
+        version_cmd: Command printing the agent version; defaults to
+            ``<executable> --version``. Bridges use the wrapped CLI's.
     """
 
-    def __init__(self, name: str, label: str, command: str) -> None:
+    def __init__(self, name: str, label: str, command: str, version_cmd: str | None = None) -> None:
         """Creates a driver for ``command``."""
         self.name = name
         self.label = label
         self.argv = shlex.split(command)
+        self.version_argv = shlex.split(version_cmd) if version_cmd else [self.argv[0], "--version"]
 
     async def detect(self) -> DriverStatus:
-        """Reports whether the agent executable is installed."""
-        return await probe_cli(self.argv[0], "--version")
+        """Reports whether the agent (and the CLI it wraps) is installed."""
+        if self.version_argv[0] != self.argv[0] and shutil.which(self.argv[0]) is None:
+            return DriverStatus(False, detail=f"`{self.argv[0]}` not found on PATH")
+        return await probe_cli(*self.version_argv)
 
     async def catalog(self) -> Catalog:
         """ACP has no portable model list; the agent's own default is used."""

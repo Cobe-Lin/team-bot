@@ -37,11 +37,12 @@ from team_bot.harness.base import (
 )
 from team_bot.harness.probe import probe_cli
 
+# Full model ids, so bots pin an exact model instead of a moving alias.
 _MODELS = [
-    Option("default", "默认"),
-    Option("opus", "Opus"),
-    Option("sonnet", "Sonnet"),
-    Option("haiku", "Haiku"),
+    Option("claude-opus-5-5", "Claude Opus 5.5"),
+    Option("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+    Option("claude-haiku-5-5", "Claude Haiku 5.5"),
+    Option("claude-fable-5-1", "Claude Fable 5.1"),
 ]
 _EFFORTS = [Option(e, e) for e in ("low", "medium", "high", "xhigh", "max")]
 
@@ -70,8 +71,8 @@ class ClaudeDriver:
         return await probe_cli("claude", "--version")
 
     async def catalog(self) -> Catalog:
-        """Returns the model aliases and efforts Claude Code accepts."""
-        return Catalog(_MODELS, _EFFORTS, default_model="default", default_effort="high")
+        """Returns the models and efforts Claude Code accepts."""
+        return Catalog(_MODELS, _EFFORTS, default_model=None, default_effort="high")
 
     def _options(self, req: TurnRequest, approver: Approver) -> ClaudeAgentOptions:
         async def can_use_tool(

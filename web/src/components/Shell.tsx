@@ -117,6 +117,16 @@ function UserBox() {
 }
 
 /** Layout wrapper for authenticated routes. */
+/** Brand mark plus wordmark. */
+export function Logo({className = ''}: {className?: string}) {
+  return (
+    <span className={`inline-flex items-center gap-2 text-base font-semibold text-indigo-600 ${className}`}>
+      <img src="/logo-mark.png" alt="" width={24} height={24} className="h-6 w-6" />
+      team-bot
+    </span>
+  );
+}
+
 export function Shell() {
   const [open, setOpen] = useState(false);
   const location = useLocation();
@@ -125,7 +135,7 @@ export function Shell() {
     <RealtimeProvider>
     <div className="flex h-dvh overflow-hidden">
       <aside className="hidden w-56 shrink-0 flex-col border-r border-slate-200 bg-white md:flex">
-        <p className="px-4 py-4 text-base font-semibold text-indigo-600">team-bot</p>
+        <p className="px-4 py-4"><Logo /></p>
         <nav className="flex-1 overflow-y-auto px-2">
           <NavItems />
         </nav>
@@ -135,7 +145,7 @@ export function Shell() {
         <div className="fixed inset-0 z-40 md:hidden" role="dialog" aria-label="导航">
           <div className="absolute inset-0 bg-slate-900/40" onClick={() => setOpen(false)} />
           <aside className="absolute inset-y-0 left-0 flex w-64 flex-col bg-white shadow-xl">
-            <p className="px-4 py-4 text-base font-semibold text-indigo-600">team-bot</p>
+            <p className="px-4 py-4"><Logo /></p>
             <nav className="flex-1 overflow-y-auto px-2">
               <NavItems onNavigate={() => setOpen(false)} />
             </nav>
@@ -152,7 +162,7 @@ export function Shell() {
           >
             <Icon name="menu" />
           </button>
-          <span className="font-semibold text-indigo-600">team-bot</span>
+          <Logo />
         </header>
         <main className={`min-h-0 flex-1 ${fullBleed ? 'overflow-hidden' : 'overflow-y-auto'}`}>
           {fullBleed ? (

@@ -7,6 +7,7 @@ import type {FormEvent} from 'react';
 import {useAuth} from '../auth';
 import {Button, Card, Loading, Notice, PageHeader, Select, TextInput} from '../components/ui';
 import {useApi} from '../hooks';
+import {modelOptions} from '../types';
 import type {Harness, InstanceSettings} from '../types';
 
 /** Edits instance-wide settings. Secrets are write-only. */
@@ -98,7 +99,7 @@ export function AdminSettingsPage() {
             label="模型"
             value={form.tool_model}
             onChange={(e) => setForm({...form, tool_model: e.target.value})}
-            options={[{value: '', label: '默认'}, ...(harness?.models ?? []).map((m) => ({value: m.id, label: m.label}))]}
+            options={modelOptions(harness?.models ?? [], form.tool_model)}
           />
         </Card>
         <Button type="submit" variant="primary">

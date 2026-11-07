@@ -2,7 +2,7 @@
  * @fileoverview Shared UI primitives: buttons, form controls, cards, badges,
  * modal, page header and empty/loading states. Indigo accent on slate.
  */
-import {useEffect, useId, useRef} from 'react';
+import {useEffect, useId, useRef, useState} from 'react';
 
 import {Icon} from './icons';
 import type {
@@ -70,7 +70,7 @@ export function TextArea({label, hint, ...props}: {label: string; hint?: ReactNo
   const id = useId();
   return (
     <Labeled label={label} hint={hint} id={id}>
-      <textarea id={id} {...props} className={`${CONTROL} font-mono`} />
+      <textarea id={id} {...props} className={`${CONTROL} font-mono in-data-maximized:min-h-[calc(100dvh-26rem)]`} />
     </Labeled>
   );
 }
@@ -196,39 +196,64 @@ export function Modal({
   onClose,
   children,
   wide = false,
+  maximizable = false,
 }: {
   open: boolean;
   title: string;
   onClose(): void;
   children: ReactNode;
   wide?: boolean;
+  /** Shows a button that toggles a full-viewport layout. */
+  maximizable?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const [maximized, setMaximized] = useState(false);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     if (open && !el.open) el.showModal?.() ?? el.setAttribute('open', '');
     if (!open && el.open) el.close?.() ?? el.removeAttribute('open');
+    if (!open) setMaximized(false);
   }, [open]);
   if (!open) return null;
+  const size = maximized
+    ? 'flex h-dvh max-h-none w-screen max-w-none flex-col rounded-none border-0'
+    : `m-auto w-[calc(100%-2rem)] rounded-2xl border ${wide ? 'max-w-3xl' : 'max-w-lg'}`;
+  const iconBtn = 'cursor-pointer rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-700';
   return (
     <dialog
       ref={ref}
       aria-label={title}
+      data-maximized={maximized || undefined}
       onCancel={(e) => {
         e.preventDefault();
         onClose();
       }}
       onClick={(e) => e.target === ref.current && onClose()}
-      className={`m-auto w-[calc(100%-2rem)] rounded-2xl border border-slate-200 bg-white p-0 shadow-xl backdrop:bg-slate-900/40 ${wide ? 'max-w-3xl' : 'max-w-lg'}`}
+      className={`border-slate-200 bg-white p-0 shadow-xl backdrop:bg-slate-900/40 ${size}`}
     >
-      <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3">
-        <h2 className="font-semibold">{title}</h2>
-        <button type="button" onClick={onClose} aria-label="关闭" className="cursor-pointer rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700">
-          <Icon name="close" />
-        </button>
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-100 px-5 py-3">
+        <h2 className="min-w-0 truncate font-semibold">{title}</h2>
+        <div className="flex shrink-0 items-center gap-1">
+          {maximizable && (
+            <button
+              type="button"
+              onClick={() => setMaximized(!maximized)}
+              aria-label={maximized ? '还原' : '最大化'}
+              title={maximized ? '还原' : '最大化'}
+              className={iconBtn}
+            >
+              <Icon name={maximized ? 'minimize' : 'maximize'} />
+            </button>
+          )}
+          <button type="button" onClick={onClose} aria-label="关闭" title="关闭" className={iconBtn}>
+            <Icon name="close" />
+          </button>
+        </div>
       </div>
-      <div className="max-h-[75dvh] overflow-y-auto px-5 py-4">{children}</div>
+      <div className={maximized ? 'min-h-0 flex-1 overflow-y-auto px-5 py-4 sm:px-8' : 'max-h-[75dvh] overflow-y-auto px-5 py-4'}>
+        {maximized ? <div className="mx-auto h-full max-w-5xl">{children}</div> : children}
+      </div>
     </dialog>
   );
 }

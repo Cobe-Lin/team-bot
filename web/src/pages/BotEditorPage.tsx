@@ -12,6 +12,7 @@ import {Icon} from '../components/icons';
 import {Markdown} from '../components/Markdown';
 import {Badge, Button, Card, Loading, Notice, PageHeader, Select, TextArea, TextInput, Toggle} from '../components/ui';
 import {useApi} from '../hooks';
+import {modelOptions} from '../types';
 import type {Bot, DangerConfig, EnvVar, Harness, Spec} from '../types';
 import {BotAvatar} from './BotsPage';
 
@@ -399,7 +400,7 @@ export function BotEditorPage() {
               label="模型"
               value={form.model}
               onChange={(e) => set('model', e.target.value)}
-              options={[{value: '', label: '默认'}, ...(harness?.models ?? []).map((m) => ({value: m.id, label: m.label}))]}
+              options={modelOptions(harness?.models ?? [], form.model)}
             />
             <Select
               label="推理强度"

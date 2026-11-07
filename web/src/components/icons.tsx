@@ -15,6 +15,8 @@ const PATHS = {
   clock: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z M12 6v6l4 2',
   shield: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z',
   close: 'M18 6 6 18 M6 6l12 12',
+  maximize: 'M15 3h6v6 M9 21H3v-6 M21 3l-7 7 M3 21l7-7',
+  minimize: 'M4 14h6v6 M20 10h-6V4 M14 10l7-7 M3 21l7-7',
   menu: 'M3 12h18 M3 6h18 M3 18h18',
   send: 'M22 2 11 13 M22 2l-7 20-4-9-9-4z',
   stop: 'M6 6h12v12H6z',

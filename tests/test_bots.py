@@ -205,3 +205,21 @@ def test_danger_rules_match(tmp_path):
     assert (
         len(match_rules(classify_tool("Bash", {"command": "kubectl delete pod"}), custom, ctx)) == 1
     )
+
+
+def test_known_acp_agents_include_kimi_deepseek_zcode():
+    from team_bot.harness.acp import known_acp_drivers
+
+    drivers = {d.name: d for d in known_acp_drivers()}
+    assert drivers["kimi"].argv == ["kimi", "acp"]
+    assert drivers["deepseek"].argv == ["deepseek", "serve", "--acp"]
+    assert drivers["zcode"].argv == ["zcode-acp-server"]
+    assert drivers["zcode"].version_argv == ["zcode", "--version"]
+
+
+async def test_bridge_detect_requires_bridge_binary(monkeypatch):
+    from team_bot.harness import acp
+
+    monkeypatch.setattr(acp.shutil, "which", lambda b: None if b == "zcode-acp-server" else b)
+    status = await acp.AcpDriver("zcode", "ZCode", "zcode-acp-server", "zcode --version").detect()
+    assert status.available is False and "zcode-acp-server" in status.detail
