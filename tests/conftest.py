@@ -22,7 +22,12 @@ class FakeMailer:
 
 @pytest.fixture
 def settings(tmp_path):
-    s = Settings(home=tmp_path, web_dist=tmp_path / "none", public_url="http://bot.test")
+    s = Settings(
+        home=tmp_path,
+        projects_root=tmp_path / "projects",
+        web_dist=tmp_path / "none",
+        public_url="http://bot.test",
+    )
     migrate.upgrade(s.resolved_database_url)
     return s
 
@@ -59,3 +64,14 @@ def alice(client, mailer):
 @pytest.fixture
 def bob(client, mailer, alice):
     return signup(client, mailer, "bob@x.com", "Bob")
+
+
+@pytest.fixture
+def fake(client):
+    """Installs a FakeDriver as the only harness."""
+    from team_bot.harness.fake import FakeDriver
+    from team_bot.harness.registry import HarnessRegistry
+
+    driver = FakeDriver()
+    client.app.state.harnesses = HarnessRegistry([driver])
+    return driver

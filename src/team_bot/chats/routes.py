@@ -27,10 +27,21 @@ from team_bot.bots.service import can_use_bot
 from team_bot.chats.service import (
     bot_members,
     get_membership,
+    member_user_ids,
     message_dict,
     post_message,
 )
-from team_bot.models import Attachment, Bot, Chat, ChatMember, Message, Project, User
+from team_bot.models import (
+    Attachment,
+    Bot,
+    Chat,
+    ChatMember,
+    EnvVar,
+    Message,
+    Project,
+    Repo,
+    User,
+)
 from team_bot.projects.access import get_accessible_project
 
 router = APIRouter(prefix="/api/chats", tags=["chats"])
@@ -40,11 +51,34 @@ MAX_UPLOAD = 50 * 1024 * 1024
 
 
 class ChatIn(BaseModel):
-    """Creates (or reopens) a DM with a bot."""
+    """Creates (or reopens) a DM with a bot, or creates a project group chat."""
 
-    kind: Literal["dm"] = "dm"
-    bot_id: int
+    kind: Literal["dm", "group"] = "dm"
+    bot_id: int | None = None
     project_id: int | None = None
+    title: str = Field(default="", max_length=120)
+    bot_ids: list[int] = Field(default_factory=list, max_length=20)
+    emails: list[str] = Field(default_factory=list, max_length=50)
+
+
+class ChatPatch(BaseModel):
+    """Renames a group."""
+
+    title: str = Field(min_length=1, max_length=120)
+
+
+class MemberIn(BaseModel):
+    """Adds a bot (by id) or a human (by email) to a group."""
+
+    bot_id: int | None = None
+    email: str | None = Field(default=None, max_length=320)
+
+
+class BindingIn(BaseModel):
+    """A bot's repos and project-level env vars in this group."""
+
+    repo_ids: list[int] = Field(default_factory=list, max_length=50)
+    env_var_ids: list[int] = Field(default_factory=list, max_length=100)
 
 
 class MessageIn(BaseModel):
@@ -203,8 +237,10 @@ def list_chats(session: SessionDep, user: CurrentUser) -> list[ChatOut]:
 
 @router.post("", status_code=status.HTTP_201_CREATED)
 def create_chat(body: ChatIn, request: Request, session: SessionDep, user: CurrentUser):
-    """Opens a DM with a bot, reusing an existing one for the same project."""
-    bot = session.get(Bot, body.bot_id)
+    """Opens a DM with a bot (reusing one for the same project) or creates a group."""
+    if body.kind == "group":
+        return _create_group(body, request, session, user)
+    bot = session.get(Bot, body.bot_id) if body.bot_id else None
     if bot is None or not can_use_bot(bot, user):
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="bot_not_found")
     if body.project_id is not None:
@@ -235,6 +271,190 @@ def create_chat(body: ChatIn, request: Request, session: SessionDep, user: Curre
         )
         session.commit()
     return chat_detail(request, session, chat, get_membership(session, chat.id, user.id))
+
+
+def _usable_bot(session: Session, bot_id: int, user: User) -> Bot:
+    bot = session.get(Bot, bot_id)
+    if bot is None or not can_use_bot(bot, user):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="bot_not_found")
+    return bot
+
+
+def _user_by_email(session: Session, email: str) -> User:
+    found = session.scalar(select(User).where(func.lower(User.email) == email.strip().lower()))
+    if found is None or not found.is_verified:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="user_not_found")
+    return found
+
+
+def _create_group(body: ChatIn, request: Request, session: Session, user: User) -> ChatDetail:
+    if body.project_id is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="project_required")
+    project = get_accessible_project(session, body.project_id, user)
+    bots = [_usable_bot(session, bid, user) for bid in dict.fromkeys(body.bot_ids)]
+    humans = [_user_by_email(session, e) for e in dict.fromkeys(body.emails)]
+    title = body.title.strip() or project.name
+    chat = Chat(kind="group", title=title, project_id=project.id, created_by=user.id)
+    session.add(chat)
+    session.flush()
+    session.add(ChatMember(chat_id=chat.id, user_id=user.id))
+    for human in {h.id: h for h in humans if h.id != user.id}.values():
+        session.add(ChatMember(chat_id=chat.id, user_id=human.id, added_by=user.id))
+    for bot in bots:
+        session.add(ChatMember(chat_id=chat.id, bot_id=bot.id, added_by=user.id))
+    session.commit()
+    post_message(
+        session,
+        request.app.state.hub,
+        chat,
+        kind="system",
+        content=f"{user.display_name} 创建了群聊「{title}」",
+    )
+    return chat_detail(request, session, chat, get_membership(session, chat.id, user.id))
+
+
+def _require_group(chat: Chat) -> None:
+    if chat.kind != "group":
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="not_a_group")
+
+
+def _notify_changed(session: Session, hub, chat: Chat, extra: list[int] = ()) -> None:
+    ids = sorted({*member_user_ids(session, chat.id), *extra})
+    hub.publish(ids, {"type": "chat.updated", "chat_id": chat.id})
+
+
+@router.patch("/{chat_id}")
+def rename_chat(
+    chat_id: int, body: ChatPatch, request: Request, session: SessionDep, user: CurrentUser
+) -> ChatDetail:
+    """Renames a group (any human member)."""
+    chat, membership = get_member_chat(session, chat_id, user)
+    _require_group(chat)
+    chat.title = body.title.strip()
+    session.commit()
+    _notify_changed(session, request.app.state.hub, chat)
+    return chat_detail(request, session, chat, membership)
+
+
+@router.post("/{chat_id}/members", status_code=status.HTTP_201_CREATED)
+def add_member(
+    chat_id: int, body: MemberIn, request: Request, session: SessionDep, user: CurrentUser
+) -> ChatDetail:
+    """Adds a bot the user may use, or a registered human, to a group."""
+    chat, membership = get_member_chat(session, chat_id, user)
+    _require_group(chat)
+    hub = request.app.state.hub
+    if body.bot_id is not None:
+        bot = _usable_bot(session, body.bot_id, user)
+        exists = select(ChatMember).where(
+            ChatMember.chat_id == chat.id, ChatMember.bot_id == bot.id
+        )
+        name = bot.name
+        member = ChatMember(chat_id=chat.id, bot_id=bot.id, added_by=user.id)
+    elif body.email:
+        human = _user_by_email(session, body.email)
+        exists = select(ChatMember).where(
+            ChatMember.chat_id == chat.id, ChatMember.user_id == human.id
+        )
+        name = human.display_name
+        member = ChatMember(chat_id=chat.id, user_id=human.id, added_by=user.id)
+    else:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="member_required")
+    if session.scalar(exists) is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="already_member")
+    latest = session.scalar(select(func.max(Message.id)).where(Message.chat_id == chat.id))
+    member.last_seen_message_id = latest or 0
+    session.add(member)
+    session.commit()
+    post_message(
+        session, hub, chat, kind="system", content=f"{user.display_name} 邀请 {name} 加入了群聊"
+    )
+    _notify_changed(session, hub, chat)
+    return chat_detail(request, session, chat, membership)
+
+
+def _bot_member(session: Session, chat: Chat, member_id: int) -> ChatMember:
+    member = session.get(ChatMember, member_id)
+    if member is None or member.chat_id != chat.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="member_not_found")
+    return member
+
+
+@router.put("/{chat_id}/members/{member_id}/binding")
+def bind_member(
+    chat_id: int,
+    member_id: int,
+    body: BindingIn,
+    request: Request,
+    session: SessionDep,
+    user: CurrentUser,
+) -> ChatDetail:
+    """Sets which repos a bot works in and which project env vars it receives.
+
+    Repos must belong to the group's project. Env vars must be project-scoped
+    to this project and owned by the editor; vars someone else bound earlier
+    may be kept but not added by another user.
+    """
+    chat, membership = get_member_chat(session, chat_id, user)
+    _require_group(chat)
+    member = _bot_member(session, chat, member_id)
+    if member.bot_id is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="not_a_bot")
+    repo_ids = list(dict.fromkeys(body.repo_ids))
+    valid_repos = set(
+        session.scalars(
+            select(Repo.id).where(Repo.id.in_(repo_ids), Repo.project_id == chat.project_id)
+        )
+    )
+    if len(valid_repos) != len(repo_ids):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="repo_not_found")
+    env_ids = list(dict.fromkeys(body.env_var_ids))
+    previous = set(member.env_var_ids or [])
+    added = [i for i in env_ids if i not in previous]
+    own = set(
+        session.scalars(
+            select(EnvVar.id).where(
+                EnvVar.id.in_(added),
+                EnvVar.owner_id == user.id,
+                EnvVar.project_id == chat.project_id,
+            )
+        )
+    )
+    if len(own) != len(added):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="env_var_not_found")
+    member.repo_ids = repo_ids
+    member.env_var_ids = env_ids
+    session.commit()
+    _notify_changed(session, request.app.state.hub, chat)
+    return chat_detail(request, session, chat, membership)
+
+
+@router.delete("/{chat_id}/members/{member_id}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_member(
+    chat_id: int, member_id: int, request: Request, session: SessionDep, user: CurrentUser
+) -> None:
+    """Removes a member: yourself, a bot you added, or anyone if you created the group."""
+    chat, membership = get_member_chat(session, chat_id, user)
+    _require_group(chat)
+    member = _bot_member(session, chat, member_id)
+    allowed = member.id == membership.id or chat.created_by == user.id or member.added_by == user.id
+    if not allowed:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="not_owner")
+    hub = request.app.state.hub
+    if member.bot_id:
+        request.app.state.runner.interrupt(chat.id, member.bot_id)
+        name = session.get(Bot, member.bot_id).name
+    else:
+        name = session.get(User, member.user_id).display_name
+    removed_user = member.user_id
+    leaving = member.id == membership.id
+    session.delete(member)
+    session.commit()
+    if removed_user is not None:
+        hub.publish([removed_user], {"type": "chat.removed", "chat_id": chat.id})
+    text = f"{name} 退出了群聊" if leaving else f"{user.display_name} 将 {name} 移出了群聊"
+    post_message(session, hub, chat, kind="system", content=text)
+    _notify_changed(session, hub, chat)
 
 
 @router.get("/{chat_id}")

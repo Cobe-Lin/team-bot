@@ -54,6 +54,18 @@ const ERROR_MESSAGES: Record<string, string> = {
   file_too_large: '文件超过大小限制',
   attachment_not_found: '附件不存在',
   project_not_found: '项目不存在或无权访问',
+  project_exists: '同名项目已存在',
+  repo_exists: '该 repo 已在项目中',
+  repo_not_found: 'repo 不存在',
+  invalid_name: '名称只能包含字母、数字、点、下划线和连字符',
+  path_not_found: '目录不存在',
+  path_not_allowed: '只能使用项目目录内的路径',
+  project_required: '群聊必须绑定项目',
+  not_a_group: '只有群聊支持该操作',
+  not_a_bot: '只能为 bot 配置',
+  member_not_found: '成员不存在',
+  member_required: '请选择 bot 或填写邮箱',
+  already_member: '已经是群成员',
 };
 
 /** Error raised for non-2xx API responses. */

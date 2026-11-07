@@ -35,10 +35,12 @@ export interface EnvVar {
 export interface Project {
   id: number;
   owner_id: number;
+  owner_name: string;
   name: string;
   description: string;
   path: string;
   is_owner: boolean;
+  danger_config: Record<string, unknown>;
   repos: Repo[];
   created_at: string;
 }
@@ -46,9 +48,9 @@ export interface Project {
 /** A local repository attached to a project. */
 export interface Repo {
   id: number;
-  project_id: number;
   name: string;
   path: string;
+  is_git: boolean;
 }
 
 /** A danger rule from the built-in catalog. */

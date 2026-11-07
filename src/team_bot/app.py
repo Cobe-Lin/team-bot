@@ -27,6 +27,7 @@ from team_bot.harness.registry import default_registry
 from team_bot.harness.routes import router as harness_router
 from team_bot.instance.settings import router as instance_router
 from team_bot.mailer import Mailer, mailer_from_settings
+from team_bot.projects.routes import router as projects_router
 from team_bot.specs.presets import seed_spec_presets
 from team_bot.specs.routes import router as specs_router
 
@@ -80,6 +81,7 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
         env_router,
         harness_router,
         bots_router,
+        projects_router,
         chats_router,
         ws_router,
     )

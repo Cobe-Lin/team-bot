@@ -11,9 +11,10 @@ import {AdminSettingsPage} from './pages/AdminSettingsPage';
 import {AdminUsersPage} from './pages/AdminUsersPage';
 import {BotEditorPage} from './pages/BotEditorPage';
 import {BotsPage} from './pages/BotsPage';
-import {ChatsPage} from './pages/ChatsPage';
 import {EnvVarsPage} from './pages/EnvVarsPage';
+import {ChatsRoute} from './pages/GroupChat';
 import {LoginPage} from './pages/LoginPage';
+import {ProjectsPage} from './pages/ProjectsPage';
 import {RegisterPage} from './pages/RegisterPage';
 import {SpecsPage} from './pages/SpecsPage';
 import {VerifyEmailPage} from './pages/VerifyEmailPage';
@@ -58,8 +59,9 @@ export function AppRoutes() {
       <Route element={<RequireAuth />}>
         <Route element={<Shell />}>
           <Route index element={<Navigate to="/chats" replace />} />
-          <Route path="/chats" element={<ChatsPage />} />
-          <Route path="/chats/:id" element={<ChatsPage />} />
+          <Route path="/chats" element={<ChatsRoute />} />
+          <Route path="/chats/:id" element={<ChatsRoute />} />
+          <Route path="/projects" element={<ProjectsPage />} />
           <Route path="/status" element={<Home />} />
           <Route path="/bots" element={<BotsPage />} />
           <Route path="/bots/new" element={<BotEditorPage />} />
