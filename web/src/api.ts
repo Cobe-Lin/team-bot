@@ -49,6 +49,11 @@ const ERROR_MESSAGES: Record<string, string> = {
   invalid_image: '图片格式不支持或超过 2 MB',
   image_api_not_configured: '管理员尚未配置图像生成接口',
   image_generation_failed: '图像生成失败，请稍后再试',
+  chat_not_found: '会话不存在',
+  empty_message: '消息不能为空',
+  file_too_large: '文件超过大小限制',
+  attachment_not_found: '附件不存在',
+  project_not_found: '项目不存在或无权访问',
 };
 
 /** Error raised for non-2xx API responses. */

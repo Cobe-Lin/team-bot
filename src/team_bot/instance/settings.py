@@ -41,9 +41,7 @@ KEYS = {
 DEFAULTS = {"tool_harness": "claude"}
 
 
-def get_setting(
-    session: Session, cipher: Cipher, settings: Settings, name: str
-) -> str | None:
+def get_setting(session: Session, cipher: Cipher, settings: Settings, name: str) -> str | None:
     """Reads a setting: database value, else environment, else default.
 
     Args:

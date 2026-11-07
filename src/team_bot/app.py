@@ -1,5 +1,6 @@
 """FastAPI application factory."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
@@ -14,6 +15,10 @@ from team_bot.auth.routes import router as auth_router
 from team_bot.auth.security import TokenService, load_secret_key
 from team_bot.bots.avatar import generate_image
 from team_bot.bots.routes import router as bots_router
+from team_bot.chats.hub import Hub
+from team_bot.chats.routes import router as chats_router
+from team_bot.chats.routes import ws_router
+from team_bot.chats.runner import ChatRunner
 from team_bot.config import Settings, get_settings
 from team_bot.crypto import Cipher, load_master_key
 from team_bot.db import make_engine, make_session_factory
@@ -28,10 +33,14 @@ from team_bot.specs.routes import router as specs_router
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Seeds built-in data on startup."""
+    """Seeds built-in data and binds realtime services to the server loop."""
     with app.state.session_factory() as session:
         seed_spec_presets(session)
+    loop = asyncio.get_running_loop()
+    app.state.hub.bind(loop)
+    app.state.runner.bind(loop)
     yield
+    await app.state.runner.shutdown()
 
 
 def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -> FastAPI:
@@ -61,6 +70,8 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
     app.state.cipher = Cipher(load_master_key(settings.encryption_key, settings.home))
     app.state.harnesses = default_registry(fake=settings.fake_harness)
     app.state.image_generator = generate_image
+    app.state.hub = Hub()
+    app.state.runner = ChatRunner(app.state)
     routers = (
         auth_router,
         admin_router,
@@ -69,6 +80,8 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
         env_router,
         harness_router,
         bots_router,
+        chats_router,
+        ws_router,
     )
     for router in routers:
         app.include_router(router)

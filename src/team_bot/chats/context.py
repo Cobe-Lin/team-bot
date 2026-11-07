@@ -1,0 +1,138 @@
+"""Builds the harness turn for a bot member: cwd, persona, env and resume."""
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from team_bot.bots.service import get_api_key
+from team_bot.crypto import Cipher
+from team_bot.envvars.service import decrypt_value
+from team_bot.models import Bot, Chat, ChatMember, EnvVar, Project, Repo, Spec
+
+API_KEY_ENV = {
+    "claude": "ANTHROPIC_API_KEY",
+    "codex": "OPENAI_API_KEY",
+    "gemini": "GEMINI_API_KEY",
+}
+"""Environment variable each harness reads its API key from."""
+
+
+@dataclass
+class TurnContext:
+    """Static inputs of a turn, resolved from the database.
+
+    Attributes:
+        cwd: Working directory for the agent.
+        writable_roots: Extra writable directories (multi-repo groups).
+        system_prompt: Persona, specs and chat information.
+        env: Non-sensitive environment variables plus the API key override.
+        secret_names: Sensitive variables reachable through ``get_secret``.
+        resume: Native session to continue, if still valid.
+        driver_key: ``harness:cwd`` identifying the session's validity.
+    """
+
+    cwd: str
+    writable_roots: list[str] = field(default_factory=list)
+    system_prompt: str = ""
+    env: dict[str, str] = field(default_factory=dict)
+    secret_names: list[str] = field(default_factory=list)
+    resume: str | None = None
+    driver_key: str = ""
+
+
+def resolve_cwd(home: Path, chat: Chat, project: Project | None, repos: list[Repo]) -> tuple:
+    """Returns ``(cwd, writable_roots)`` following the design's directory rules.
+
+    * DM without project: a private scratch workspace per chat.
+    * Project root when no repo (or several repos) are bound; several repos are
+      added as writable roots.
+    * The repo itself when exactly one is bound.
+    """
+    if project is None:
+        path = home / "workspaces" / f"chat-{chat.id}"
+        path.mkdir(parents=True, exist_ok=True)
+        return str(path), []
+    if len(repos) == 1:
+        return repos[0].path, []
+    Path(project.path).mkdir(parents=True, exist_ok=True)
+    return project.path, [r.path for r in repos]
+
+
+def _env_vars(session: Session, bot: Bot, member: ChatMember) -> list[EnvVar]:
+    ids = list(dict.fromkeys([*bot.env_var_ids, *(member.env_var_ids or [])]))
+    if not ids:
+        return []
+    return list(session.scalars(select(EnvVar).where(EnvVar.id.in_(ids))))
+
+
+def build_context(
+    session: Session, cipher: Cipher, home: Path, chat: Chat, member: ChatMember
+) -> TurnContext:
+    """Resolves everything static about a bot's next turn in ``chat``."""
+    bot = session.get(Bot, member.bot_id)
+    project = session.get(Project, chat.project_id) if chat.project_id else None
+    repos: list[Repo] = []
+    if project and member.repo_ids:
+        repos = list(
+            session.scalars(
+                select(Repo).where(Repo.id.in_(member.repo_ids), Repo.project_id == project.id)
+            )
+        )
+    cwd, roots = resolve_cwd(home, chat, project, repos)
+
+    env: dict[str, str] = {}
+    secrets: list[str] = []
+    for var in _env_vars(session, bot, member):
+        if var.sensitive:
+            secrets.append(var.name)
+        else:
+            env[var.name] = decrypt_value(cipher, var)
+    key = get_api_key(cipher, bot)
+    if key and bot.harness in API_KEY_ENV:
+        env[API_KEY_ENV[bot.harness]] = key
+
+    driver_key = f"{bot.harness}:{cwd}"
+    resume = member.driver_session if member.driver_key == driver_key else None
+    return TurnContext(
+        cwd=cwd,
+        writable_roots=roots,
+        system_prompt=system_prompt(session, bot, chat, project, repos, secrets),
+        env=env,
+        secret_names=sorted(secrets),
+        resume=resume,
+        driver_key=driver_key,
+    )
+
+
+def system_prompt(
+    session: Session,
+    bot: Bot,
+    chat: Chat,
+    project: Project | None,
+    repos: list[Repo],
+    secrets: list[str],
+) -> str:
+    """Composes the persona prompt appended to the CLI's own system prompt."""
+    parts = [f"你是「{bot.name}」，一个在 team-bot 平台上与人协作的 Bot。"]
+    if bot.description.strip():
+        parts.append(f"## 你的角色与职责\n{bot.description.strip()}")
+    specs = [session.get(Spec, sid) for sid in bot.spec_ids]
+    for spec in filter(None, specs):
+        parts.append(f"## 规范：{spec.title}\n{spec.content.strip()}")
+    if chat.kind == "group":
+        info = f"你在群聊「{chat.title}」中。消息以「发送者: 内容」格式给出；只回复与你相关的内容。"
+    else:
+        info = "你在与用户私聊。"
+    if project:
+        info += f"\n所属项目：{project.name}（{project.path}）"
+    if repos:
+        info += "\n可操作的仓库：" + "、".join(f"{r.name}（{r.path}）" for r in repos)
+    parts.append(f"## 会话信息\n{info}")
+    if secrets:
+        parts.append(
+            "## 敏感变量\n以下变量不在环境中，需要时调用 team-bot MCP 的 get_secret 工具"
+            "（需人工审批）：" + "、".join(secrets)
+        )
+    return "\n\n".join(parts)

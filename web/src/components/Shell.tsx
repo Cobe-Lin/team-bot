@@ -6,10 +6,12 @@ import {useState} from 'react';
 import {NavLink, Outlet, useLocation} from 'react-router';
 
 import {useAuth} from '../auth';
+import {RealtimeProvider} from '../realtime';
 import {Icon, type IconName} from './icons';
 
 /** Navigation entries; `admin` ones are hidden from regular users. */
 export const NAV: {to: string; label: string; icon: IconName; admin?: boolean}[] = [
+  {to: '/chats', label: '聊天', icon: 'chat'},
   {to: '/bots', label: 'Bot 市场', icon: 'bot'},
   {to: '/specs', label: '规范市场', icon: 'spec'},
   {to: '/env', label: '环境变量', icon: 'key'},
@@ -62,6 +64,7 @@ export function Shell() {
   const location = useLocation();
   const fullBleed = location.pathname.startsWith('/chats');
   return (
+    <RealtimeProvider>
     <div className="flex h-dvh overflow-hidden">
       <aside className="hidden w-56 shrink-0 flex-col border-r border-slate-200 bg-white md:flex">
         <p className="px-4 py-4 text-base font-semibold text-indigo-600">team-bot</p>
@@ -104,5 +107,6 @@ export function Shell() {
         </main>
       </div>
     </div>
+    </RealtimeProvider>
   );
 }

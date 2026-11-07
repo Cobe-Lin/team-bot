@@ -112,3 +112,65 @@ export interface InstanceSettings {
   tool_harness: string | null;
   tool_model: string | null;
 }
+
+/** A chat in the conversation list. */
+export interface Chat {
+  id: number;
+  kind: 'dm' | 'group';
+  title: string;
+  project_id: number | null;
+  project_name: string | null;
+  created_by: number | null;
+  updated_at: string;
+  avatar_url: string | null;
+  last_message: string;
+  unread: number;
+}
+
+/** A user or bot in a chat. */
+export interface ChatMember {
+  id: number;
+  user_id: number | null;
+  bot_id: number | null;
+  name: string;
+  avatar_url: string | null;
+  harness: string | null;
+  added_by: number | null;
+  repo_ids: number[];
+  env_var_ids: number[];
+}
+
+/** A chat with members and which bots are working. */
+export interface ChatDetail extends Chat {
+  members: ChatMember[];
+  busy_bot_ids: number[];
+}
+
+/** A tool call shown under a bot reply. */
+export interface ToolCall {
+  id: string;
+  name: string;
+  summary: string;
+  ok: boolean | null;
+}
+
+/** A chat message. */
+export interface ChatMessage {
+  id: number;
+  chat_id: number;
+  user_id: number | null;
+  bot_id: number | null;
+  sender_name: string;
+  kind: 'text' | 'system' | 'card';
+  content: string;
+  meta: {
+    attachments?: {id: number; filename: string; size: number; content_type: string}[];
+    mentions?: number[];
+    tools?: ToolCall[];
+    error?: string;
+    card?: Record<string, unknown>;
+    [key: string]: unknown;
+  };
+  status: 'done' | 'streaming' | 'error' | 'interrupted';
+  created_at: string;
+}

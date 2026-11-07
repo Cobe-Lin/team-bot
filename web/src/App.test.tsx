@@ -16,8 +16,7 @@ test('redirects to login when no session can be restored', async () => {
 
 test('restores session from refresh cookie and shows home', async () => {
   mockApi({'POST /api/auth/refresh': () => [200, tokenFor(alice)], 'GET /api/health': health});
-  renderAt('/');
-  expect(await screen.findByText('你好，Alice')).toBeInTheDocument();
+  renderAt('/status');
   expect(await screen.findByText(/v9\.9\.9/)).toBeInTheDocument();
   expect(screen.getByRole('link', {name: '用户管理'})).toBeInTheDocument();
 });
@@ -32,7 +31,7 @@ test('login with valid credentials lands on home', async () => {
   await userEvent.type(await screen.findByLabelText('邮箱'), 'alice@x.com');
   await userEvent.type(screen.getByLabelText('密码'), 'password1');
   await userEvent.click(screen.getByRole('button', {name: '登录'}));
-  expect(await screen.findByText('你好，Alice')).toBeInTheDocument();
+  expect(await screen.findByRole('heading', {name: '聊天'})).toBeInTheDocument();
   const loginCall = api.mock.calls.find(([url]) => url === '/api/auth/login');
   expect(JSON.parse(String(loginCall![1]!.body))).toEqual({
     email: 'alice@x.com',
@@ -131,7 +130,7 @@ test('non-admin is redirected away from admin pages', async () => {
     'GET /api/health': health,
   });
   renderAt('/admin/users');
-  expect(await screen.findByText('你好，Alice')).toBeInTheDocument();
+  expect(await screen.findByRole('heading', {name: '聊天'})).toBeInTheDocument();
   expect(screen.queryByText('用户管理')).not.toBeInTheDocument();
 });
 

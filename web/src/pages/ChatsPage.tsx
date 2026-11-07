@@ -1,0 +1,689 @@
+/**
+ * @fileoverview Chats: conversation list plus the active conversation, with
+ * streaming bot replies, tool activity, attachments and interrupts.
+ */
+import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import type {KeyboardEvent, ReactNode} from 'react';
+import {Link, useNavigate, useParams} from 'react-router';
+
+import {useAuth} from '../auth';
+import {Icon} from '../components/icons';
+import {Markdown} from '../components/Markdown';
+import {Button, EmptyState, Loading, Modal, Notice} from '../components/ui';
+import {useApi} from '../hooks';
+import {useRealtime, type RealtimeEvent} from '../realtime';
+import type {Bot, Chat, ChatDetail, ChatMessage} from '../types';
+import {BotAvatar} from './BotsPage';
+
+/** Formats a timestamp as a short local time or date. */
+function shortTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const today = new Date().toDateString() === d.toDateString();
+  return today
+    ? d.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})
+    : d.toLocaleDateString([], {month: 'numeric', day: 'numeric'});
+}
+
+/** Placeholder avatar for chats without one (groups, humans). */
+export function InitialAvatar({name, size = 40}: {name: string; size?: number}) {
+  return (
+    <span
+      aria-hidden
+      className="flex shrink-0 items-center justify-center rounded-full bg-indigo-100 font-medium text-indigo-700"
+      style={{width: size, height: size, fontSize: size * 0.4}}
+    >
+      {name.slice(0, 1).toUpperCase()}
+    </span>
+  );
+}
+
+function ChatAvatar({chat, size = 40}: {chat: Pick<Chat, 'avatar_url' | 'title'>; size?: number}) {
+  return chat.avatar_url ? (
+    <BotAvatar bot={{avatar_url: chat.avatar_url, name: chat.title}} size={size} />
+  ) : (
+    <InitialAvatar name={chat.title || '#'} size={size} />
+  );
+}
+
+/** Picker that opens a DM with a usable bot. */
+function NewDmModal({open, onClose}: {open: boolean; onClose(): void}) {
+  const {authed} = useAuth();
+  const navigate = useNavigate();
+  const bots = useApi<Bot[]>(open ? '/api/bots?scope=usable' : null);
+  const [error, setError] = useState<string | null>(null);
+
+  const start = async (bot: Bot) => {
+    try {
+      const chat = await authed<ChatDetail>('/api/chats', {body: {bot_id: bot.id}});
+      onClose();
+      navigate(`/chats/${chat.id}`);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  return (
+    <Modal open={open} title="和 Bot 私聊" onClose={onClose}>
+      <Notice tone="error">{error ?? bots.error}</Notice>
+      {!bots.data ? (
+        <Loading />
+      ) : bots.data.length === 0 ? (
+        <EmptyState title="还没有可用的 Bot">
+          去 <Link to="/bots/new" className="text-indigo-600 underline" onClick={onClose}>创建一个</Link>，或在市场里 Fork。
+        </EmptyState>
+      ) : (
+        <ul className="-mx-2 max-h-[60vh] overflow-y-auto">
+          {bots.data.map((b) => (
+            <li key={b.id}>
+              <button
+                type="button"
+                onClick={() => start(b)}
+                className="flex w-full cursor-pointer items-center gap-3 rounded-lg px-2 py-2 text-left hover:bg-slate-50"
+              >
+                <BotAvatar bot={b} size={36} />
+                <span className="min-w-0">
+                  <span className="block truncate text-sm font-medium">{b.name}</span>
+                  <span className="block truncate text-xs text-slate-500">{b.description || b.harness}</span>
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Modal>
+  );
+}
+
+/** Conversation list with unread counts; refreshes on realtime activity. */
+function ChatList({activeId, extraActions}: {activeId: number | null; extraActions?: ReactNode}) {
+  const chats = useApi<Chat[]>('/api/chats');
+  const [picking, setPicking] = useState(false);
+  const {reload} = chats;
+  useRealtime((e) => {
+    if (e.type === 'message.created' || e.type === 'chat.updated' || e.type === 'chat.removed') reload();
+  });
+  useEffect(() => {
+    if (activeId !== null) reload();
+  }, [activeId, reload]);
+
+  return (
+    <div className="flex h-full flex-col">
+      <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
+        <h1 className="text-base font-semibold">聊天</h1>
+        <div className="flex items-center gap-1">
+          {extraActions}
+          <Button size="sm" variant="primary" onClick={() => setPicking(true)}>
+            <Icon name="plus" size={16} />
+            私聊
+          </Button>
+        </div>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <Notice tone="error">{chats.error}</Notice>
+        {!chats.data ? (
+          <Loading />
+        ) : chats.data.length === 0 ? (
+          <div className="p-4">
+            <EmptyState title="还没有会话">点右上角「私聊」开始和 Bot 对话。</EmptyState>
+          </div>
+        ) : (
+          <ul>
+            {chats.data.map((c) => (
+              <li key={c.id}>
+                <Link
+                  to={`/chats/${c.id}`}
+                  className={`flex cursor-pointer items-center gap-3 px-4 py-3 transition-colors ${
+                    c.id === activeId ? 'bg-indigo-50' : 'hover:bg-slate-50'
+                  }`}
+                >
+                  <ChatAvatar chat={c} />
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-baseline justify-between gap-2">
+                      <span className="truncate text-sm font-medium text-slate-900">
+                        {c.title}
+                        {c.kind === 'group' && c.project_name && (
+                          <span className="ml-1.5 text-xs font-normal text-slate-500">{c.project_name}</span>
+                        )}
+                      </span>
+                      <span className="shrink-0 text-xs text-slate-500">{shortTime(c.updated_at)}</span>
+                    </span>
+                    <span className="flex items-center justify-between gap-2">
+                      <span className="truncate text-xs text-slate-500">{c.last_message || ' '}</span>
+                      {c.unread > 0 && c.id !== activeId && (
+                        <span className="shrink-0 rounded-full bg-indigo-600 px-1.5 text-[11px] font-medium leading-4 text-white">
+                          {c.unread > 99 ? '99+' : c.unread}
+                        </span>
+                      )}
+                    </span>
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <NewDmModal open={picking} onClose={() => setPicking(false)} />
+    </div>
+  );
+}
+
+function ToolChips({tools}: {tools: NonNullable<ChatMessage['meta']['tools']>}) {
+  if (tools.length === 0) return null;
+  return (
+    <ul className="mb-1.5 flex flex-col gap-1">
+      {tools.map((t) => (
+        <li
+          key={t.id}
+          className="flex min-w-0 items-center gap-1.5 rounded-md bg-slate-50 px-2 py-1 font-mono text-xs text-slate-600"
+          title={t.summary}
+        >
+          <Icon
+            name={t.ok === null ? 'terminal' : t.ok ? 'check' : 'close'}
+            size={14}
+            className={t.ok === false ? 'shrink-0 text-red-600' : t.ok ? 'shrink-0 text-emerald-600' : 'shrink-0 text-slate-500'}
+          />
+          <span className="shrink-0 font-semibold">{t.name}</span>
+          <span className="truncate">{t.summary}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Attachments({msg, token}: {msg: ChatMessage; token: string | null}) {
+  const files = msg.meta.attachments ?? [];
+  if (files.length === 0) return null;
+  return (
+    <ul className="mt-1.5 flex flex-wrap gap-1.5">
+      {files.map((f) => {
+        const href = `/api/chats/${msg.chat_id}/attachments/${f.id}?token=${encodeURIComponent(token ?? '')}`;
+        return (
+          <li key={f.id}>
+            {f.content_type.startsWith('image/') ? (
+              <a href={href} target="_blank" rel="noreferrer" className="block cursor-pointer">
+                <img src={href} alt={f.filename} className="max-h-48 max-w-full rounded-lg border border-slate-200" />
+              </a>
+            ) : (
+              <a
+                href={href}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 hover:bg-slate-50"
+              >
+                <Icon name="clip" size={14} />
+                {f.filename}
+              </a>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** Renders one message; `renderCard` handles approval/draft cards. */
+export function MessageItem({
+  msg,
+  mine,
+  avatar,
+  renderCard,
+}: {
+  msg: ChatMessage;
+  mine: boolean;
+  avatar?: string | null;
+  renderCard?(msg: ChatMessage): ReactNode;
+}) {
+  const {token} = useAuth();
+  if (msg.kind === 'system') {
+    return <p className="py-1 text-center text-xs text-slate-500">{msg.content}</p>;
+  }
+  if (msg.kind === 'card' && renderCard) {
+    return <div className="py-1">{renderCard(msg)}</div>;
+  }
+  const streaming = msg.status === 'streaming';
+  return (
+    <div className={`flex gap-2.5 py-1.5 ${mine ? 'flex-row-reverse' : ''}`}>
+      {!mine &&
+        (avatar ? (
+          <BotAvatar bot={{avatar_url: avatar, name: msg.sender_name}} size={32} />
+        ) : (
+          <InitialAvatar name={msg.sender_name} size={32} />
+        ))}
+      <div className={`flex min-w-0 max-w-[85%] flex-col sm:max-w-[75%] ${mine ? 'items-end' : 'items-start'}`}>
+        {!mine && <span className="mb-0.5 text-xs text-slate-500">{msg.sender_name}</span>}
+        <div
+          className={`min-w-0 max-w-full rounded-2xl px-3.5 py-2 ${
+            mine ? 'rounded-tr-sm bg-indigo-600 text-white' : 'rounded-tl-sm border border-slate-200 bg-white text-slate-900'
+          }`}
+        >
+          {msg.meta.tools && <ToolChips tools={msg.meta.tools} />}
+          {mine ? (
+            <p className="whitespace-pre-wrap break-words text-sm">{msg.content}</p>
+          ) : msg.content ? (
+            <Markdown>{msg.content}</Markdown>
+          ) : streaming ? (
+            <span className="inline-flex gap-1 py-1" aria-label="正在输入">
+              {[0, 1, 2].map((i) => (
+                <span key={i} className="size-1.5 animate-pulse rounded-full bg-slate-400" style={{animationDelay: `${i * 150}ms`}} />
+              ))}
+            </span>
+          ) : null}
+          <Attachments msg={msg} token={token} />
+        </div>
+        {msg.status === 'error' && (
+          <span role="alert" className="mt-1 text-xs text-red-700">
+            出错了：{msg.meta.error ?? '未知错误'}
+          </span>
+        )}
+        {msg.status === 'interrupted' && <span className="mt-1 text-xs text-slate-500">已中断</span>}
+      </div>
+    </div>
+  );
+}
+
+type Pending = {id: number; filename: string};
+
+/** Message input with attachments, Enter-to-send and a stop button. */
+export function Composer({
+  chatId,
+  busy,
+  onSent,
+  onStop,
+  placeholder = '输入消息，Enter 发送，Shift+Enter 换行',
+  mentions = [],
+  inputRef,
+  value: controlled,
+  onChange,
+}: {
+  chatId: number;
+  busy: boolean;
+  onSent(msg: ChatMessage): void;
+  onStop(): void;
+  placeholder?: string;
+  mentions?: number[];
+  inputRef?: React.RefObject<HTMLTextAreaElement | null>;
+  value?: string;
+  onChange?(v: string): void;
+}) {
+  const {authed} = useAuth();
+  const [own, setOwn] = useState('');
+  const text = controlled ?? own;
+  const setText = onChange ?? setOwn;
+  const [files, setFiles] = useState<Pending[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const localRef = useRef<HTMLTextAreaElement>(null);
+  const area = inputRef ?? localRef;
+
+  useLayoutEffect(() => {
+    const el = area.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  }, [text, area]);
+
+  const upload = async (list: FileList | null) => {
+    if (!list?.length) return;
+    setUploading(true);
+    setError(null);
+    try {
+      for (const file of Array.from(list)) {
+        const form = new FormData();
+        form.append('file', file);
+        const att = await authed<Pending>(`/api/chats/${chatId}/attachments`, {body: form});
+        setFiles((fs) => [...fs, att]);
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setUploading(false);
+      if (fileInput.current) fileInput.current.value = '';
+    }
+  };
+
+  const send = async () => {
+    if ((!text.trim() && files.length === 0) || uploading) return;
+    setError(null);
+    try {
+      const msg = await authed<ChatMessage>(`/api/chats/${chatId}/messages`, {
+        body: {content: text, attachment_ids: files.map((f) => f.id), mentions},
+      });
+      setText('');
+      setFiles([]);
+      onSent(msg);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      void send();
+    }
+  };
+
+  return (
+    <div className="border-t border-slate-200 bg-white px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+      {error && (
+        <p role="alert" className="mb-1 text-xs text-red-700">
+          {error}
+        </p>
+      )}
+      {files.length > 0 && (
+        <ul className="mb-1.5 flex flex-wrap gap-1.5">
+          {files.map((f) => (
+            <li key={f.id} className="inline-flex items-center gap-1 rounded-md bg-slate-100 py-0.5 pr-1 pl-2 text-xs text-slate-700">
+              {f.filename}
+              <button
+                type="button"
+                aria-label={`移除 ${f.filename}`}
+                onClick={() => setFiles((fs) => fs.filter((x) => x.id !== f.id))}
+                className="cursor-pointer rounded p-0.5 hover:bg-slate-200"
+              >
+                <Icon name="close" size={12} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="flex items-end gap-1.5">
+        <input ref={fileInput} type="file" multiple hidden onChange={(e) => upload(e.target.files)} />
+        <button
+          type="button"
+          aria-label="添加附件"
+          disabled={uploading}
+          onClick={() => fileInput.current?.click()}
+          className="mb-0.5 cursor-pointer rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:cursor-wait"
+        >
+          <Icon name="clip" />
+        </button>
+        <textarea
+          ref={area}
+          rows={1}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={onKey}
+          placeholder={placeholder}
+          aria-label="消息"
+          className="max-h-[200px] min-h-[40px] flex-1 resize-none rounded-xl border border-slate-300 px-3 py-2 text-base outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 sm:text-sm"
+        />
+        {busy && (
+          <button
+            type="button"
+            aria-label="停止"
+            onClick={onStop}
+            className="mb-0.5 cursor-pointer rounded-lg border border-slate-300 p-2 text-slate-700 hover:bg-slate-50"
+          >
+            <Icon name="stop" />
+          </button>
+        )}
+        <button
+          type="button"
+          aria-label="发送"
+          onClick={send}
+          disabled={(!text.trim() && files.length === 0) || uploading}
+          className="mb-0.5 cursor-pointer rounded-lg bg-indigo-600 p-2 text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <Icon name="send" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Keeps a chat's messages and busy bots in sync with the server.
+ * @return Messages, busy bot ids, and helpers to page and append.
+ */
+export function useChatStream(chatId: number, initialBusy: number[]) {
+  const {authed} = useAuth();
+  const [messages, setMessages] = useState<ChatMessage[] | null>(null);
+  const [busy, setBusy] = useState<number[]>(initialBusy);
+  const [hasMore, setHasMore] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => setBusy(initialBusy), [initialBusy]);
+
+  useEffect(() => {
+    let live = true;
+    setMessages(null);
+    authed<ChatMessage[]>(`/api/chats/${chatId}/messages?limit=50`).then(
+      (rows) => {
+        if (!live) return;
+        setMessages(rows);
+        setHasMore(rows.length === 50);
+      },
+      (e: Error) => live && setError(e.message),
+    );
+    authed(`/api/chats/${chatId}/read`, {method: 'POST'}).catch(() => undefined);
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatId]);
+
+  const upsert = useCallback((msg: ChatMessage) => {
+    setMessages((ms) => {
+      if (!ms) return ms;
+      const i = ms.findIndex((m) => m.id === msg.id);
+      if (i === -1) return [...ms, msg].sort((a, b) => a.id - b.id);
+      const next = ms.slice();
+      next[i] = msg;
+      return next;
+    });
+  }, []);
+
+  const readTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useRealtime((e: RealtimeEvent) => {
+    if (e.chat_id !== chatId && (e.message as ChatMessage | undefined)?.chat_id !== chatId) return;
+    if (e.type === 'message.created' || e.type === 'message.updated') {
+      upsert(e.message as ChatMessage);
+      clearTimeout(readTimer.current);
+      readTimer.current = setTimeout(() => {
+        authed(`/api/chats/${chatId}/read`, {method: 'POST'}).catch(() => undefined);
+      }, 800);
+    } else if (e.type === 'message.delta') {
+      setMessages((ms) =>
+        ms?.map((m) => (m.id === e.message_id ? {...m, content: m.content + String(e.text)} : m)) ?? ms,
+      );
+    } else if (e.type === 'bot.status') {
+      const id = Number(e.bot_id);
+      setBusy((b) => (e.state === 'running' ? [...new Set([...b, id])] : b.filter((x) => x !== id)));
+    }
+  });
+  useEffect(() => () => clearTimeout(readTimer.current), []);
+
+  const loadOlder = async () => {
+    if (!messages?.length) return;
+    const rows = await authed<ChatMessage[]>(`/api/chats/${chatId}/messages?limit=50&before=${messages[0].id}`);
+    setHasMore(rows.length === 50);
+    setMessages((ms) => [...rows, ...(ms ?? [])]);
+  };
+
+  return {messages, busy, hasMore, error, upsert, loadOlder};
+}
+
+/** Scrollable message list that sticks to the bottom while the user is there. */
+export function MessageList({
+  messages,
+  hasMore,
+  onLoadOlder,
+  avatars,
+  renderCard,
+}: {
+  messages: ChatMessage[];
+  hasMore: boolean;
+  onLoadOlder(): void;
+  avatars: Map<number, string | null>;
+  renderCard?(msg: ChatMessage): ReactNode;
+}) {
+  const {user} = useAuth();
+  const box = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  const last = messages[messages.length - 1];
+
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, [messages.length, last?.content, last?.status]);
+
+  return (
+    <div
+      ref={box}
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+      }}
+      className="min-h-0 flex-1 overflow-y-auto bg-slate-50 px-3 py-3 sm:px-5"
+    >
+      {hasMore && (
+        <div className="mb-2 text-center">
+          <Button size="sm" variant="ghost" onClick={onLoadOlder}>
+            加载更早的消息
+          </Button>
+        </div>
+      )}
+      {messages.length === 0 && <p className="py-10 text-center text-sm text-slate-500">打个招呼吧</p>}
+      {messages.map((m) => (
+        <MessageItem
+          key={m.id}
+          msg={m}
+          mine={m.user_id !== null && m.user_id === user?.id}
+          avatar={m.bot_id ? avatars.get(m.bot_id) : null}
+          renderCard={renderCard}
+        />
+      ))}
+    </div>
+  );
+}
+
+/** Header shared by DM and group views. */
+export function ChatHeader({chat, busy, actions}: {chat: ChatDetail; busy: number[]; actions?: ReactNode}) {
+  const working = chat.members.filter((m) => m.bot_id !== null && busy.includes(m.bot_id));
+  return (
+    <div className="flex items-center gap-2 border-b border-slate-200 bg-white px-2 py-2 sm:px-4">
+      <Link to="/chats" aria-label="返回会话列表" className="cursor-pointer rounded-md p-2 text-slate-600 hover:bg-slate-100 md:hidden">
+        <Icon name="back" />
+      </Link>
+      <ChatAvatar chat={chat} size={36} />
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-sm font-semibold">{chat.title}</p>
+        <p className="truncate text-xs text-slate-500">
+          {working.length > 0
+            ? `${working.map((m) => m.name).join('、')} 正在工作…`
+            : chat.kind === 'group'
+              ? `${chat.members.length} 位成员${chat.project_name ? ` · ${chat.project_name}` : ''}`
+              : chat.project_name
+                ? `项目 ${chat.project_name}`
+                : '私聊'}
+        </p>
+      </div>
+      {actions}
+    </div>
+  );
+}
+
+/** A direct conversation with one bot. */
+function DmView({chat}: {chat: ChatDetail}) {
+  const {authed} = useAuth();
+  const navigate = useNavigate();
+  const stream = useChatStream(chat.id, chat.busy_bot_ids);
+  const avatars = useMemo(() => new Map(chat.members.filter((m) => m.bot_id).map((m) => [m.bot_id!, m.avatar_url])), [chat]);
+  const [confirm, setConfirm] = useState(false);
+
+  const remove = async () => {
+    await authed(`/api/chats/${chat.id}`, {method: 'DELETE'});
+    navigate('/chats');
+  };
+
+  return (
+    <div className="flex h-full flex-col">
+      <ChatHeader
+        chat={chat}
+        busy={stream.busy}
+        actions={
+          <Button size="sm" variant="ghost" onClick={() => setConfirm(true)} aria-label="删除会话">
+            <Icon name="close" size={16} />
+          </Button>
+        }
+      />
+      <Notice tone="error">{stream.error}</Notice>
+      {stream.messages ? (
+        <MessageList messages={stream.messages} hasMore={stream.hasMore} onLoadOlder={stream.loadOlder} avatars={avatars} />
+      ) : (
+        <div className="flex-1">
+          <Loading />
+        </div>
+      )}
+      <Composer
+        chatId={chat.id}
+        busy={stream.busy.length > 0}
+        onSent={stream.upsert}
+        onStop={() => authed(`/api/chats/${chat.id}/interrupt`, {body: {}}).catch(() => undefined)}
+      />
+      <Modal open={confirm} title="删除会话" onClose={() => setConfirm(false)}>
+        <p className="text-sm text-slate-600">删除后聊天记录无法恢复。</p>
+        <div className="mt-4 flex justify-end gap-2">
+          <Button onClick={() => setConfirm(false)}>取消</Button>
+          <Button variant="danger" onClick={remove}>
+            删除
+          </Button>
+        </div>
+      </Modal>
+    </div>
+  );
+}
+
+/** Loads and renders the conversation for the `:id` route param. */
+function ChatPane({chatId, renderGroup}: {chatId: number; renderGroup?(chat: ChatDetail, reload: () => void): ReactNode}) {
+  const chat = useApi<ChatDetail>(`/api/chats/${chatId}`);
+  const {reload} = chat;
+  useRealtime((e) => {
+    if (e.type === 'chat.updated' && e.chat_id === chatId) reload();
+  });
+  if (chat.error) {
+    return (
+      <div className="p-6">
+        <Notice tone="error">{chat.error}</Notice>
+      </div>
+    );
+  }
+  if (!chat.data || chat.data.id !== chatId) return <Loading />;
+  if (chat.data.kind === 'group' && renderGroup) return <>{renderGroup(chat.data, reload)}</>;
+  return <DmView key={chat.data.id} chat={chat.data} />;
+}
+
+/**
+ * Two-pane chats page; on phones the list and the conversation are separate screens.
+ * @param renderGroup Renders group chats (supplied by the groups module).
+ * @param listActions Extra buttons beside "私聊" in the list header.
+ */
+export function ChatsPage({
+  renderGroup,
+  listActions,
+}: {
+  renderGroup?(chat: ChatDetail, reload: () => void): ReactNode;
+  listActions?: ReactNode;
+}) {
+  const {id} = useParams();
+  const chatId = id ? Number(id) : null;
+  return (
+    <div className="flex h-full">
+      <section
+        className={`w-full shrink-0 border-r border-slate-200 bg-white md:w-80 ${chatId !== null ? 'hidden md:block' : ''}`}
+      >
+        <ChatList activeId={chatId} extraActions={listActions} />
+      </section>
+      <section className={`min-w-0 flex-1 ${chatId === null ? 'hidden md:block' : ''}`}>
+        {chatId === null ? (
+          <div className="flex h-full items-center justify-center p-6 text-sm text-slate-500">选择一个会话开始聊天</div>
+        ) : (
+          <ChatPane chatId={chatId} renderGroup={renderGroup} />
+        )}
+      </section>
+    </div>
+  );
+}

@@ -34,7 +34,8 @@ def mailer():
 
 @pytest.fixture
 def client(settings, mailer):
-    return TestClient(create_app(settings, mailer=mailer))
+    with TestClient(create_app(settings, mailer=mailer)) as c:
+        yield c
 
 
 def signup(client, mailer, email: str, name: str | None = None) -> dict[str, str]:

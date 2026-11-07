@@ -1,0 +1,82 @@
+"""Chat queries and serialization shared by routes and the runner."""
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from team_bot.models import Bot, Chat, ChatMember, Message, User
+
+
+def member_user_ids(session: Session, chat_id: int) -> list[int]:
+    """Returns the ids of human members."""
+    return list(
+        session.scalars(
+            select(ChatMember.user_id).where(
+                ChatMember.chat_id == chat_id, ChatMember.user_id.is_not(None)
+            )
+        )
+    )
+
+
+def bot_members(session: Session, chat_id: int) -> list[ChatMember]:
+    """Returns the bot members of a chat."""
+    return list(
+        session.scalars(
+            select(ChatMember).where(ChatMember.chat_id == chat_id, ChatMember.bot_id.is_not(None))
+        )
+    )
+
+
+def get_membership(session: Session, chat_id: int, user_id: int) -> ChatMember | None:
+    """Returns the user's membership row, if any."""
+    return session.scalar(
+        select(ChatMember).where(ChatMember.chat_id == chat_id, ChatMember.user_id == user_id)
+    )
+
+
+def sender_name(session: Session, msg: Message) -> str:
+    """Display name of a message's sender."""
+    if msg.bot_id:
+        bot = session.get(Bot, msg.bot_id)
+        return bot.name if bot else "已删除的 Bot"
+    if msg.user_id:
+        user = session.get(User, msg.user_id)
+        return user.display_name if user else "已删除的用户"
+    return "系统"
+
+
+def message_dict(session: Session, msg: Message) -> dict:
+    """Serializes a message for the API and WebSocket."""
+    return {
+        "id": msg.id,
+        "chat_id": msg.chat_id,
+        "user_id": msg.user_id,
+        "bot_id": msg.bot_id,
+        "sender_name": sender_name(session, msg),
+        "kind": msg.kind,
+        "content": msg.content,
+        "meta": msg.meta or {},
+        "status": msg.status,
+        "created_at": msg.created_at,
+    }
+
+
+def post_message(session: Session, hub, chat: Chat, **fields) -> Message:
+    """Persists a message, bumps the chat and broadcasts ``message.created``."""
+    msg = Message(chat_id=chat.id, **fields)
+    session.add(msg)
+    session.flush()
+    chat.updated_at = msg.created_at
+    session.commit()
+    hub.publish(
+        member_user_ids(session, chat.id),
+        {"type": "message.created", "message": message_dict(session, msg)},
+    )
+    return msg
+
+
+def broadcast_update(session: Session, hub, msg: Message) -> None:
+    """Broadcasts ``message.updated`` with the full message."""
+    hub.publish(
+        member_user_ids(session, msg.chat_id),
+        {"type": "message.updated", "message": message_dict(session, msg)},
+    )
