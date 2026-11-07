@@ -1,0 +1,167 @@
+"""Driver for Claude Code via the Claude Agent SDK."""
+
+import asyncio
+import contextlib
+from collections.abc import AsyncIterator
+
+from claude_agent_sdk import (
+    AssistantMessage,
+    ClaudeAgentOptions,
+    ClaudeSDKClient,
+    PermissionResultAllow,
+    PermissionResultDeny,
+    ResultMessage,
+    StreamEvent,
+    SystemMessage,
+    ToolPermissionContext,
+    ToolResultBlock,
+    ToolUseBlock,
+    UserMessage,
+)
+
+from team_bot.harness.base import (
+    Approver,
+    Catalog,
+    DriverStatus,
+    Event,
+    Option,
+    SessionId,
+    TextDelta,
+    ToolFinished,
+    ToolStarted,
+    TurnControl,
+    TurnDone,
+    TurnError,
+    TurnRequest,
+    classify_tool,
+)
+from team_bot.harness.probe import probe_cli
+
+_MODELS = [
+    Option("default", "默认"),
+    Option("opus", "Opus"),
+    Option("sonnet", "Sonnet"),
+    Option("haiku", "Haiku"),
+]
+_EFFORTS = [Option(e, e) for e in ("low", "medium", "high", "xhigh", "max")]
+
+
+def _result_text(content: object) -> str:
+    """Flattens a tool result's content into text."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(str(c.get("text", "")) for c in content if isinstance(c, dict))
+    return ""
+
+
+class ClaudeDriver:
+    """Runs turns through the ``claude`` CLI.
+
+    The user's own Claude settings files are not loaded (``setting_sources`` is
+    left empty), so their allow-rules cannot bypass team-bot's approval gate.
+    """
+
+    name = "claude"
+    label = "Claude Code"
+
+    async def detect(self) -> DriverStatus:
+        """Reports whether ``claude`` is installed."""
+        return await probe_cli("claude", "--version")
+
+    async def catalog(self) -> Catalog:
+        """Returns the model aliases and efforts Claude Code accepts."""
+        return Catalog(_MODELS, _EFFORTS, default_model="default", default_effort="high")
+
+    def _options(self, req: TurnRequest, approver: Approver) -> ClaudeAgentOptions:
+        async def can_use_tool(
+            tool: str, tool_input: dict, _ctx: ToolPermissionContext
+        ) -> PermissionResultAllow | PermissionResultDeny:
+            if tool.startswith("mcp__team-bot__"):
+                return PermissionResultAllow()
+            if await approver(classify_tool(tool, tool_input)):
+                return PermissionResultAllow()
+            return PermissionResultDeny(message="Denied by team-bot approval policy.")
+
+        return ClaudeAgentOptions(
+            cwd=req.cwd,
+            system_prompt={"type": "preset", "preset": "claude_code", "append": req.system_prompt},
+            model=None if req.model in (None, "default") else req.model,
+            effort=req.effort,
+            resume=req.resume,
+            env=req.env,
+            mcp_servers={
+                s.name: {"type": "stdio", "command": s.command, "args": s.args, "env": s.env}
+                for s in req.mcp
+            },
+            can_use_tool=can_use_tool,
+            include_partial_messages=True,
+            permission_mode="default",
+            add_dirs=req.writable_roots,
+        )
+
+    async def run(
+        self, req: TurnRequest, approver: Approver, control: TurnControl
+    ) -> AsyncIterator[Event]:
+        """Runs one turn, streaming events."""
+        text: list[str] = []
+        streamed = False
+        try:
+            async with ClaudeSDKClient(self._options(req, approver)) as client:
+                watcher = asyncio.create_task(_interrupt_on(control, client))
+                try:
+                    await client.query(req.prompt)
+                    async for msg in client.receive_response():
+                        if isinstance(msg, SystemMessage) and msg.subtype == "init":
+                            if sid := msg.data.get("session_id"):
+                                yield SessionId(sid)
+                        elif isinstance(msg, StreamEvent):
+                            ev = msg.event
+                            delta = ev.get("delta") or {}
+                            if (
+                                ev.get("type") == "content_block_delta"
+                                and delta.get("type") == "text_delta"
+                                and msg.parent_tool_use_id is None
+                            ):
+                                streamed = True
+                                text.append(delta["text"])
+                                yield TextDelta(delta["text"])
+                        elif isinstance(msg, AssistantMessage):
+                            for block in msg.content:
+                                if isinstance(block, ToolUseBlock):
+                                    req_ = classify_tool(block.name, block.input)
+                                    yield ToolStarted(
+                                        block.id, block.name, req_.summary, block.input
+                                    )
+                                elif not streamed and hasattr(block, "text"):
+                                    text.append(block.text)
+                                    yield TextDelta(block.text)
+                        elif isinstance(msg, UserMessage) and isinstance(msg.content, list):
+                            for block in msg.content:
+                                if isinstance(block, ToolResultBlock):
+                                    yield ToolFinished(
+                                        block.tool_use_id,
+                                        not block.is_error,
+                                        _result_text(block.content)[:4000],
+                                    )
+                        elif isinstance(msg, ResultMessage):
+                            yield SessionId(msg.session_id)
+                            if control.interrupted.is_set():
+                                yield TurnError("interrupted", interrupted=True)
+                            elif msg.is_error:
+                                yield TurnError(msg.result or msg.subtype or "claude error")
+                            else:
+                                yield TurnDone(msg.result or "".join(text))
+                            return
+                finally:
+                    watcher.cancel()
+        except Exception as exc:  # noqa: BLE001 - surfaced to the chat as an error
+            yield TurnError(f"claude: {exc}", interrupted=control.interrupted.is_set())
+            return
+        yield TurnError("claude exited without a result", interrupted=control.interrupted.is_set())
+
+
+async def _interrupt_on(control: TurnControl, client: ClaudeSDKClient) -> None:
+    await control.interrupted.wait()
+    with contextlib.suppress(Exception):
+        await client.interrupt()

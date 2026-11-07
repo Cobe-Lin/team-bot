@@ -44,6 +44,7 @@ class Settings(BaseSettings):
             or the admin settings page.
         image_model: Image model name.
         login_rate_limit: Failed logins allowed per email+IP per 15 minutes.
+        fake_harness: Registers the scripted ``fake`` driver (tests, UI work).
     """
 
     model_config = SettingsConfigDict(env_prefix="TEAM_BOT_", env_file=".env", extra="ignore")
@@ -70,6 +71,7 @@ class Settings(BaseSettings):
     image_api_key: str | None = None
     image_model: str | None = None
     login_rate_limit: int = 10
+    fake_harness: bool = False
 
     @property
     def resolved_database_url(self) -> str:
