@@ -1,0 +1,32 @@
+web/src/index.css
+  s_91539652c6fb69::t_b728bafdf296a8 74-105
+  s_91539652c6fb69::t_b438e62d7f03a4 71-73,106
+web/src/components/Shell.tsx
+  s_91539652c6fb69::t_0c0fc901a58d86 119,122-124
+web/src/components/AuthCard.tsx
+  s_91539652c6fb69::t_9d2248260dbead 8-11,15-18,20-27,43
+  s_91539652c6fb69::t_0a73b2ae843345 19
+  s_91539652c6fb69::t_4c02f253be0ba1 14
+web/src/components/BrandMark.tsx
+  s_91539652c6fb69::t_0c0fc901a58d86 2,5,8-23
+web/index.html
+  s_91539652c6fb69::t_f23405f8fdeaf3 11
+web/public/manifest.webmanifest
+  s_91539652c6fb69::t_dadfbd85f160b6 2-3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b639da272640036b1185bf2695b89b664d722334",
+  "prompts": {},
+  "sessions": {
+    "s_91539652c6fb69": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "99f5fd49-9ce6-44ab-aa2a-b86b213b575b",
+        "model": "unknown"
+      },
+      "human_author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
