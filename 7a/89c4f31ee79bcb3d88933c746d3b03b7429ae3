@@ -1,0 +1,69 @@
+web/src/pages/BotEditorPage.tsx
+  s_91539652c6fb69::t_02c97761920539 10,15
+  s_91539652c6fb69::t_2b5e2e07c8bc30 499-502
+web/src/components/Approvals.tsx
+  s_91539652c6fb69::t_d5eac7825126f1 1-244
+src/team_bot/chats/runner.py
+  s_91539652c6fb69::t_9cd9ba9c1b186f 9,47,59,86,90-93,195,200
+src/team_bot/danger/routes.py
+  s_91539652c6fb69::t_bf7bc8d8ed5f30 1-162
+src/team_bot/tools/__init__.py
+  s_91539652c6fb69::t_d33374ac1fd6b3 1
+src/team_bot/app.py
+  s_91539652c6fb69::t_9cd9ba9c1b186f 24-25,35,43,80-82,93
+src/team_bot/migrations/versions/0007_approvals_bypass_and_audit.py
+  s_91539652c6fb69::t_a4f1ac2f86d148 1-129
+src/team_bot/models/__init__.py
+  s_91539652c6fb69::t_a4f1ac2f86d148 3,13-15
+web/src/components/Shell.tsx
+  s_91539652c6fb69::t_3152dabf2379f6 21
+web/src/App.tsx
+  s_91539652c6fb69::t_3152dabf2379f6 9,75
+web/src/types.ts
+  s_91539652c6fb69::t_3152dabf2379f6 166,179-212
+tests/test_danger.py
+  s_91539652c6fb69::t_dd2baae159236d 1-79,83-105,109-116,120-171,175-192
+  s_91539652c6fb69::t_a016c7a2db6e17 80-82,106-108,117-119,172-174
+web/src/pages/ProjectsPage.tsx
+  s_91539652c6fb69::t_ae317e1c6c20c4 142-151,156-185
+  s_91539652c6fb69::t_1d36e5c367c8d8 9,20,78-86
+  s_91539652c6fb69::t_facc769df85740 186-188
+web/src/pages/ChatsPage.tsx
+  s_91539652c6fb69::t_7921703374e960 10
+  s_91539652c6fb69::t_3152dabf2379f6 242-243,609-614
+src/team_bot/mcp_proxy.py
+  s_91539652c6fb69::t_ba173d67897a40 1-69
+web/src/pages/GroupChat.tsx
+  s_91539652c6fb69::t_7921703374e960 10
+  s_91539652c6fb69::t_3152dabf2379f6 428-434
+web/src/pages/m8.test.tsx
+  s_91539652c6fb69::t_87ee27f547361a 82
+  s_91539652c6fb69::t_689dfe6b38d135 1-81,83-169
+web/src/api.ts
+  s_91539652c6fb69::t_3152dabf2379f6 69-71
+web/src/components/DangerRules.tsx
+  s_91539652c6fb69::t_1a2ebad3c24a60 1-95
+src/team_bot/models/approval.py
+  s_91539652c6fb69::t_be7ee07262e660 1-87
+src/team_bot/danger/broker.py
+  s_91539652c6fb69::t_5064eafc9f1897 1-162,166-275
+  s_91539652c6fb69::t_9cd9ba9c1b186f 163-165
+src/team_bot/tools/registry.py
+  s_91539652c6fb69::t_415c29d85f77ad 1-91
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7a89c4f31ee79bcb3d88933c746d3b03b7429ae3",
+  "prompts": {},
+  "sessions": {
+    "s_91539652c6fb69": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "99f5fd49-9ce6-44ab-aa2a-b86b213b575b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
