@@ -1,0 +1,204 @@
+import base64
+
+import pytest
+
+from team_bot.danger.rules import BUILTIN_RULES, MatchContext, effective_rules, match_rules
+from team_bot.harness.base import classify_tool
+from team_bot.harness.fake import FakeDriver
+from team_bot.harness.registry import HarnessRegistry
+
+PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+)
+
+
+@pytest.fixture(autouse=True)
+def fake_registry(client):
+    client.app.state.harnesses = HarnessRegistry([FakeDriver()])
+
+
+def make_bot(client, headers, **kw):
+    body = {"name": "Coder", "harness": "fake", **kw}
+    resp = client.post("/api/bots", json=body, headers=headers)
+    assert resp.status_code == 201, resp.text
+    return resp.json()
+
+
+def test_create_and_owner_view(client, alice):
+    bot = make_bot(client, alice, api_key="sk-1", smtp={"host": "smtp.x", "password": "pw"})
+    assert bot["has_api_key"] is True
+    assert bot["smtp"]["has_password"] is True
+    assert "password" not in bot["smtp"]
+    assert bot["avatar_url"].startswith(f"/api/bots/{bot['id']}/avatar")
+
+
+def test_unknown_harness_rejected(client, alice):
+    resp = client.post("/api/bots", json={"name": "x", "harness": "nope"}, headers=alice)
+    assert resp.status_code == 422
+
+
+def test_private_bot_hidden_and_public_view_masks(client, alice, bob):
+    bot = make_bot(client, alice, api_key="sk-1")
+    assert client.get(f"/api/bots/{bot['id']}", headers=bob).status_code == 404
+    client.patch(f"/api/bots/{bot['id']}", json={"visibility": "public"}, headers=alice)
+    other = client.get(f"/api/bots/{bot['id']}", headers=bob).json()
+    assert other["has_api_key"] is None and other["env_var_ids"] is None
+    assert other["can_use"] is False
+    assert (
+        client.patch(f"/api/bots/{bot['id']}", json={"name": "y"}, headers=bob).status_code == 403
+    )
+
+
+def test_patch_api_key_and_smtp(client, alice):
+    bot = make_bot(client, alice, api_key="sk-1", smtp={"host": "h", "password": "pw"})
+    url = f"/api/bots/{bot['id']}"
+    out = client.patch(url, json={"smtp": {"host": "h2"}}, headers=alice).json()
+    assert out["smtp"]["host"] == "h2" and out["smtp"]["has_password"] is True
+    out = client.patch(url, json={"api_key": ""}, headers=alice).json()
+    assert out["has_api_key"] is False
+    out = client.patch(url, json={"smtp_clear": True}, headers=alice).json()
+    assert out["smtp"] is None
+
+
+def test_specs_and_env_validation(client, alice, bob):
+    spec = client.post(
+        "/api/specs", json={"title": "S", "category": "c", "content": "x"}, headers=bob
+    ).json()
+    resp = client.post(
+        "/api/bots", json={"name": "b", "harness": "fake", "spec_ids": [spec["id"]]}, headers=alice
+    )
+    assert resp.status_code == 422
+    var = client.post("/api/env-vars", json={"name": "K", "value": "v"}, headers=bob).json()
+    resp = client.post(
+        "/api/bots",
+        json={"name": "b", "harness": "fake", "env_var_ids": [var["id"]]},
+        headers=alice,
+    )
+    assert resp.status_code == 422
+    mine = client.post("/api/env-vars", json={"name": "K", "value": "v"}, headers=alice).json()
+    bot = make_bot(client, alice, env_var_ids=[mine["id"]])
+    assert bot["env_var_ids"] == [mine["id"]]
+
+
+def test_danger_config_validation(client, alice):
+    resp = client.post(
+        "/api/bots",
+        json={"name": "b", "harness": "fake", "danger_config": {"disabled": ["bogus"]}},
+        headers=alice,
+    )
+    assert resp.status_code == 422
+    bot = make_bot(
+        client,
+        alice,
+        danger_config={
+            "disabled": ["git_push"],
+            "extra": [{"label": "k8s", "kind": "shell", "pattern": "kubectl"}],
+        },
+    )
+    assert bot["danger_config"]["disabled"] == ["git_push"]
+    assert len(client.get("/api/bots/danger-rules", headers=alice).json()) == len(BUILTIN_RULES)
+
+
+def test_market_fork_copies_private_specs(client, alice, bob):
+    spec = client.post(
+        "/api/specs", json={"title": "S", "category": "c", "content": "x"}, headers=alice
+    ).json()
+    bot = make_bot(client, alice, spec_ids=[spec["id"]], visibility="public", api_key="sk")
+    market = client.get("/api/bots?scope=market", headers=bob).json()
+    assert [b["id"] for b in market] == [bot["id"]]
+    fork = client.post(f"/api/bots/{bot['id']}/fork", headers=bob)
+    assert fork.status_code == 201
+    copy = fork.json()
+    assert copy["is_owner"] and copy["has_api_key"] is False
+    assert copy["forked_from_id"] == bot["id"]
+    assert copy["specs"][0]["id"] != spec["id"]
+    assert client.get("/api/bots?scope=mine", headers=bob).json()[0]["id"] == copy["id"]
+
+
+def test_usable_scope_respects_allow_reference(client, alice, bob):
+    bot = make_bot(client, alice, visibility="public")
+    assert client.get("/api/bots?scope=usable", headers=bob).json() == []
+    client.patch(f"/api/bots/{bot['id']}", json={"allow_reference": True}, headers=alice)
+    assert [b["id"] for b in client.get("/api/bots?scope=usable", headers=bob).json()] == [
+        bot["id"]
+    ]
+
+
+def test_export_import_roundtrip(client, alice, bob):
+    spec = client.post(
+        "/api/specs", json={"title": "S", "category": "c", "content": "body"}, headers=alice
+    ).json()
+    bot = make_bot(client, alice, spec_ids=[spec["id"]], api_key="sk-secret")
+    data = client.get(f"/api/bots/{bot['id']}/export", headers=alice).json()
+    assert "sk-secret" not in str(data)
+    imported = client.post("/api/bots/import", json=data, headers=bob).json()
+    assert imported["name"] == "Coder" and imported["specs"][0]["title"] == "S"
+    bad = client.post("/api/bots/import", json={"x": 1}, headers=bob)
+    assert bad.status_code == 422
+
+
+def test_avatar_identicon_upload_and_generate(client, alice):
+    bot = make_bot(client, alice)
+    url = f"/api/bots/{bot['id']}/avatar"
+    resp = client.get(url)
+    assert resp.headers["content-type"].startswith("image/svg")
+    up = client.post(url, files={"file": ("a.png", PNG, "image/png")}, headers=alice)
+    assert up.status_code == 200 and up.json()["avatar_url"].endswith("v=1")
+    assert client.get(url).content == PNG
+    bad = client.post(url, files={"file": ("a.txt", b"hello", "text/plain")}, headers=alice)
+    assert bad.status_code == 422
+
+    gen = client.post(f"{url}/generate", json={}, headers=alice)
+    assert gen.status_code == 400 and gen.json()["detail"] == "image_api_not_configured"
+    client.put(
+        "/api/admin/settings",
+        json={"image_api_base": "http://img.test/v1", "image_api_key": "k"},
+        headers=alice,
+    )
+    calls = []
+
+    async def fake_gen(base, key, model, prompt):
+        calls.append((base, key, prompt))
+        return PNG
+
+    client.app.state.image_generator = fake_gen
+    gen = client.post(f"{url}/generate", json={"hint": "cat"}, headers=alice)
+    assert gen.status_code == 200, gen.text
+    assert calls[0][:2] == ("http://img.test/v1", "k") and "Coder" in calls[0][2]
+
+
+def test_delete(client, alice):
+    bot = make_bot(client, alice)
+    assert client.delete(f"/api/bots/{bot['id']}", headers=alice).status_code == 204
+    assert client.get(f"/api/bots/{bot['id']}", headers=alice).status_code == 404
+
+
+def test_instance_settings_admin_only(client, alice, bob):
+    assert client.get("/api/admin/settings", headers=bob).status_code == 403
+    out = client.put("/api/admin/settings", json={"image_api_key": "secret"}, headers=alice).json()
+    assert out["image_api_key_set"] is True and "secret" not in str(out)
+    assert client.get("/api/admin/settings/features", headers=bob).json() == {"ai_avatar": False}
+    client.put("/api/admin/settings", json={"image_api_base": "http://x"}, headers=alice)
+    assert client.get("/api/admin/settings/features", headers=bob).json() == {"ai_avatar": True}
+    out = client.put("/api/admin/settings", json={"image_api_key": ""}, headers=alice).json()
+    assert out["image_api_key_set"] is False
+
+
+def test_danger_rules_match(tmp_path):
+    ctx = MatchContext(writable_roots=[str(tmp_path)])
+    rules = effective_rules({})
+    hit = lambda tool, inp: [r.id for r in match_rules(classify_tool(tool, inp), rules, ctx)]  # noqa: E731
+    assert hit("Bash", {"command": "rm -rf build"}) == ["delete_files"]
+    assert hit("Bash", {"command": "git push origin main"}) == ["git_push"]
+    assert hit("Bash", {"command": "ls -la"}) == []
+    assert hit("Write", {"file_path": str(tmp_path / "a.txt")}) == []
+    assert hit("Write", {"file_path": "/etc/passwd"}) == ["write_outside_repo"]
+    custom = effective_rules(
+        {"disabled": ["git_push"], "extra": [{"label": "k", "kind": "shell", "pattern": "kubectl"}]}
+    )
+    assert [
+        r.id for r in match_rules(classify_tool("Bash", {"command": "git push"}), custom, ctx)
+    ] == []
+    assert (
+        len(match_rules(classify_tool("Bash", {"command": "kubectl delete pod"}), custom, ctx)) == 1
+    )

@@ -12,12 +12,15 @@ from team_bot import __version__
 from team_bot.auth.routes import admin_router
 from team_bot.auth.routes import router as auth_router
 from team_bot.auth.security import TokenService, load_secret_key
+from team_bot.bots.avatar import generate_image
+from team_bot.bots.routes import router as bots_router
 from team_bot.config import Settings, get_settings
 from team_bot.crypto import Cipher, load_master_key
 from team_bot.db import make_engine, make_session_factory
 from team_bot.envvars.routes import router as env_router
 from team_bot.harness.registry import default_registry
 from team_bot.harness.routes import router as harness_router
+from team_bot.instance.settings import router as instance_router
 from team_bot.mailer import Mailer, mailer_from_settings
 from team_bot.specs.presets import seed_spec_presets
 from team_bot.specs.routes import router as specs_router
@@ -57,7 +60,17 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
     app.state.mailer = mailer or mailer_from_settings(settings)
     app.state.cipher = Cipher(load_master_key(settings.encryption_key, settings.home))
     app.state.harnesses = default_registry(fake=settings.fake_harness)
-    for router in (auth_router, admin_router, specs_router, env_router, harness_router):
+    app.state.image_generator = generate_image
+    routers = (
+        auth_router,
+        admin_router,
+        instance_router,
+        specs_router,
+        env_router,
+        harness_router,
+        bots_router,
+    )
+    for router in routers:
         app.include_router(router)
 
     @app.get("/api/health")

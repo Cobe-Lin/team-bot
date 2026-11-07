@@ -1,0 +1,96 @@
+"""Bots: configured agent personas that join chats."""
+
+from datetime import datetime
+
+from sqlalchemy import JSON, Boolean, ForeignKey, Integer, LargeBinary, String, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from team_bot.db import Base, UtcDateTime, utcnow
+
+
+class Bot(Base):
+    """A bot in the bot market.
+
+    Attributes:
+        owner_id: Creator; ``None`` for system bots.
+        description: Persona and duties; the core of the system prompt.
+        harness: Driver name, e.g. ``claude`` or ``codex``.
+        model: Model id from the driver catalog; ``None`` for the CLI default.
+        effort: Reasoning effort; ``None`` for the CLI default.
+        encrypted_api_key: Optional API key override injected into the CLI env.
+        email: Bot's own sender address, if any.
+        encrypted_smtp: Optional own SMTP config (encrypted JSON).
+        visibility: ``private`` or ``public``.
+        allow_reference: Whether others may add this bot to chats as-is.
+        forked_from_id: Bot this one was copied from.
+        system_kind: Key of a preset system bot (``bot_creator``, ...).
+        danger_config: ``{"disabled": [rule ids], "extra": [rules]}`` overrides.
+        avatar_file: Avatar filename under ``home/avatars``.
+        avatar_version: Bumped on avatar changes for cache busting.
+    """
+
+    __tablename__ = "bots"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, default=None
+    )
+    name: Mapped[str] = mapped_column(String(64))
+    description: Mapped[str] = mapped_column(Text, default="")
+    harness: Mapped[str] = mapped_column(String(32), default="claude")
+    model: Mapped[str | None] = mapped_column(String(64), default=None)
+    effort: Mapped[str | None] = mapped_column(String(32), default=None)
+    encrypted_api_key: Mapped[bytes | None] = mapped_column(LargeBinary, default=None)
+    email: Mapped[str | None] = mapped_column(String(254), default=None)
+    encrypted_smtp: Mapped[bytes | None] = mapped_column(LargeBinary, default=None)
+    visibility: Mapped[str] = mapped_column(String(16), default="private")
+    allow_reference: Mapped[bool] = mapped_column(Boolean, default=False)
+    forked_from_id: Mapped[int | None] = mapped_column(
+        ForeignKey("bots.id", ondelete="SET NULL"), default=None
+    )
+    system_kind: Mapped[str | None] = mapped_column(String(32), unique=True, default=None)
+    danger_config: Mapped[dict] = mapped_column(JSON, default=dict)
+    avatar_file: Mapped[str | None] = mapped_column(String(128), default=None)
+    avatar_version: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow, onupdate=utcnow)
+
+    specs: Mapped[list["BotSpec"]] = relationship(
+        cascade="all, delete-orphan", order_by="BotSpec.position", lazy="selectin"
+    )
+    env_bindings: Mapped[list["BotEnvBinding"]] = relationship(
+        cascade="all, delete-orphan", lazy="selectin"
+    )
+
+    @property
+    def spec_ids(self) -> list[int]:
+        """Mounted spec ids in order."""
+        return [s.spec_id for s in self.specs]
+
+    @property
+    def env_var_ids(self) -> list[int]:
+        """Bound user-scope env var ids."""
+        return [b.env_var_id for b in self.env_bindings]
+
+
+class BotSpec(Base):
+    """A spec mounted on a bot."""
+
+    __tablename__ = "bot_specs"
+
+    bot_id: Mapped[int] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"), primary_key=True)
+    spec_id: Mapped[int] = mapped_column(
+        ForeignKey("specs.id", ondelete="CASCADE"), primary_key=True
+    )
+    position: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class BotEnvBinding(Base):
+    """A user-scope env var bound to a bot (applies in every chat)."""
+
+    __tablename__ = "bot_env_bindings"
+
+    bot_id: Mapped[int] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"), primary_key=True)
+    env_var_id: Mapped[int] = mapped_column(
+        ForeignKey("env_vars.id", ondelete="CASCADE"), primary_key=True
+    )

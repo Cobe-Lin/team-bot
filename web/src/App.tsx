@@ -7,7 +7,10 @@ import {BrowserRouter, Navigate, Outlet, Route, Routes, useLocation} from 'react
 import {fetchHealth, type Health} from './api';
 import {AuthProvider, useAuth} from './auth';
 import {Shell} from './components/Shell';
+import {AdminSettingsPage} from './pages/AdminSettingsPage';
 import {AdminUsersPage} from './pages/AdminUsersPage';
+import {BotEditorPage} from './pages/BotEditorPage';
+import {BotsPage} from './pages/BotsPage';
 import {EnvVarsPage} from './pages/EnvVarsPage';
 import {LoginPage} from './pages/LoginPage';
 import {RegisterPage} from './pages/RegisterPage';
@@ -54,10 +57,14 @@ export function AppRoutes() {
       <Route element={<RequireAuth />}>
         <Route element={<Shell />}>
           <Route index element={<Home />} />
+          <Route path="/bots" element={<BotsPage />} />
+          <Route path="/bots/new" element={<BotEditorPage />} />
+          <Route path="/bots/:id" element={<BotEditorPage key="edit" />} />
           <Route path="/specs" element={<SpecsPage />} />
           <Route path="/env" element={<EnvVarsPage />} />
           <Route element={<RequireAuth admin />}>
             <Route path="/admin/users" element={<AdminUsersPage />} />
+            <Route path="/admin/settings" element={<AdminSettingsPage />} />
           </Route>
         </Route>
       </Route>

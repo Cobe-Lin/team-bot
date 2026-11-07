@@ -1,0 +1,110 @@
+/**
+ * @fileoverview Instance settings for admins: image generation and the tool bot.
+ */
+import {useEffect, useState} from 'react';
+import type {FormEvent} from 'react';
+
+import {useAuth} from '../auth';
+import {Button, Card, Loading, Notice, PageHeader, Select, TextInput} from '../components/ui';
+import {useApi} from '../hooks';
+import type {Harness, InstanceSettings} from '../types';
+
+/** Edits instance-wide settings. Secrets are write-only. */
+export function AdminSettingsPage() {
+  const {authed} = useAuth();
+  const settings = useApi<InstanceSettings>('/api/admin/settings');
+  const harnesses = useApi<Harness[]>('/api/harnesses');
+  const [form, setForm] = useState({image_api_base: '', image_model: '', tool_harness: '', tool_model: ''});
+  const [key, setKey] = useState('');
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const s = settings.data;
+    if (!s) return;
+    setForm({
+      image_api_base: s.image_api_base ?? '',
+      image_model: s.image_model ?? '',
+      tool_harness: s.tool_harness ?? '',
+      tool_model: s.tool_model ?? '',
+    });
+  }, [settings.data]);
+
+  async function save(body: Record<string, string>) {
+    setError(null);
+    setMessage(null);
+    try {
+      settings.setData(await authed<InstanceSettings>('/api/admin/settings', {method: 'PUT', body}));
+      setKey('');
+      setMessage('已保存');
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  function onSubmit(e: FormEvent) {
+    e.preventDefault();
+    void save(key ? {...form, image_api_key: key} : form);
+  }
+
+  if (!settings.data) return <Loading />;
+  const harness = harnesses.data?.find((h) => h.name === form.tool_harness);
+  return (
+    <section>
+      <PageHeader title="实例设置" subtitle="这些设置对所有用户生效，优先于环境变量。" />
+      <Notice tone="error">{error ?? settings.error}</Notice>
+      <Notice tone="info">{message}</Notice>
+      <form onSubmit={onSubmit} className="space-y-4">
+        <Card className="p-5">
+          <h2 className="mb-1 font-medium">头像生成</h2>
+          <p className="mb-4 text-sm text-slate-500">OpenAI 兼容的 images 接口。未配置时 bot 使用自动生成的几何头像。</p>
+          <TextInput
+            label="接口地址"
+            placeholder="https://example.com/v1"
+            value={form.image_api_base}
+            onChange={(e) => setForm({...form, image_api_base: e.target.value})}
+          />
+          <TextInput
+            label="API Key"
+            type="password"
+            autoComplete="off"
+            placeholder={settings.data.image_api_key_set ? '已设置（留空保持不变）' : '未设置'}
+            value={key}
+            onChange={(e) => setKey(e.target.value)}
+          />
+          {settings.data.image_api_key_set && (
+            <Button size="sm" variant="danger" onClick={() => void save({image_api_key: ''})}>
+              清除 Key
+            </Button>
+          )}
+          <div className="mt-4">
+            <TextInput label="模型" value={form.image_model} onChange={(e) => setForm({...form, image_model: e.target.value})} />
+          </div>
+        </Card>
+        <Card className="p-5">
+          <h2 className="mb-1 font-medium">工具 Bot</h2>
+          <p className="mb-4 text-sm text-slate-500">用于把自然语言转换成定时任务等后台小任务。</p>
+          <Select
+            label="运行时"
+            value={form.tool_harness}
+            onChange={(e) => setForm({...form, tool_harness: e.target.value, tool_model: ''})}
+            options={(harnesses.data ?? []).map((h) => ({
+              value: h.name,
+              label: h.available ? h.label : `${h.label}（不可用）`,
+              disabled: !h.available,
+            }))}
+          />
+          <Select
+            label="模型"
+            value={form.tool_model}
+            onChange={(e) => setForm({...form, tool_model: e.target.value})}
+            options={[{value: '', label: '默认'}, ...(harness?.models ?? []).map((m) => ({value: m.id, label: m.label}))]}
+          />
+        </Card>
+        <Button type="submit" variant="primary">
+          保存
+        </Button>
+      </form>
+    </section>
+  );
+}

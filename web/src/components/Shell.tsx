@@ -6,12 +6,15 @@ import {useState} from 'react';
 import {NavLink, Outlet, useLocation} from 'react-router';
 
 import {useAuth} from '../auth';
+import {Icon, type IconName} from './icons';
 
 /** Navigation entries; `admin` ones are hidden from regular users. */
-export const NAV: {to: string; label: string; icon: string; admin?: boolean}[] = [
-  {to: '/specs', label: '规范市场', icon: '📐'},
-  {to: '/env', label: '环境变量', icon: '🔐'},
-  {to: '/admin/users', label: '用户管理', icon: '👥', admin: true},
+export const NAV: {to: string; label: string; icon: IconName; admin?: boolean}[] = [
+  {to: '/bots', label: 'Bot 市场', icon: 'bot'},
+  {to: '/specs', label: '规范市场', icon: 'spec'},
+  {to: '/env', label: '环境变量', icon: 'key'},
+  {to: '/admin/users', label: '用户管理', icon: 'users', admin: true},
+  {to: '/admin/settings', label: '实例设置', icon: 'settings', admin: true},
 ];
 
 function NavItems({onNavigate}: {onNavigate?(): void}) {
@@ -29,7 +32,7 @@ function NavItems({onNavigate}: {onNavigate?(): void}) {
               }`
             }
           >
-            <span aria-hidden className="w-5 text-center">{n.icon}</span>
+            <Icon name={n.icon} />
             {n.label}
           </NavLink>
         </li>
@@ -86,7 +89,7 @@ export function Shell() {
             aria-label="打开导航"
             className="cursor-pointer rounded-md p-2 text-slate-600 hover:bg-slate-100"
           >
-            ☰
+            <Icon name="menu" />
           </button>
           <span className="font-semibold text-indigo-600">team-bot</span>
         </header>

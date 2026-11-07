@@ -14,6 +14,8 @@ export interface AuthState {
   login(email: string, password: string): Promise<void>;
   register(email: string, password: string, displayName: string): Promise<RegisterResponse>;
   logout(): Promise<void>;
+  /** Current access token, for WebSocket connections. */
+  token: string | null;
   /** Calls an authenticated endpoint, refreshing the token once on 401. */
   authed<T>(path: string, options?: {method?: string; body?: unknown}): Promise<T>;
 }
@@ -48,6 +50,7 @@ export function AuthProvider({children}: {children: ReactNode}) {
   const value = useMemo<AuthState>(
     () => ({
       user,
+      token,
       async login(email, password) {
         accept(await request<TokenResponse>('/api/auth/login', {body: {email, password}}));
       },

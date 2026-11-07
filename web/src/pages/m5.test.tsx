@@ -1,0 +1,108 @@
+import {screen, waitFor} from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import {afterEach, expect, test, vi} from 'vitest';
+
+import {alice, mockApi, renderAt, tokenFor} from '../test-utils';
+
+afterEach(() => vi.unstubAllGlobals());
+
+const bot = {
+  id: 7,
+  owner_id: 2,
+  owner_name: 'Bob',
+  name: '前端小王',
+  description: '写 React',
+  harness: 'claude',
+  model: null,
+  effort: null,
+  visibility: 'public',
+  allow_reference: false,
+  forked_from_id: null,
+  system_kind: null,
+  is_owner: false,
+  can_use: false,
+  avatar_url: '/api/bots/7/avatar?v=0',
+  specs: [],
+  danger_config: {},
+  env_var_ids: null,
+  has_api_key: null,
+  email: null,
+  smtp: null,
+  created_at: '',
+  updated_at: '',
+};
+
+const harnesses = [
+  {name: 'claude', label: 'Claude Code', available: true, version: '2.1', detail: null, models: [{id: 'opus', label: 'Opus'}], efforts: [], default_model: null, default_effort: null},
+  {name: 'gemini', label: 'Gemini CLI', available: false, version: null, detail: null, models: [], efforts: [], default_model: null, default_effort: null},
+];
+
+const common = {
+  'POST /api/auth/refresh': () => [200, tokenFor(alice)] as [number, unknown],
+  'GET /api/harnesses': () => [200, harnesses] as [number, unknown],
+  'GET /api/specs?scope=all': () => [200, []] as [number, unknown],
+  'GET /api/env-vars': () => [200, []] as [number, unknown],
+  'GET /api/bots/danger-rules': () => [200, [{id: 'git_push', label: 'git push', description: '推送代码'}]] as [number, unknown],
+  'GET /api/admin/settings/features': () => [200, {ai_avatar: false}] as [number, unknown],
+};
+
+test('bot market lists and forks a public bot', async () => {
+  const api = mockApi({
+    ...common,
+    'GET /api/bots?scope=market': () => [200, [bot]],
+    'POST /api/bots/7/fork': () => [201, {...bot, id: 8, is_owner: true, owner_id: 1}],
+    'GET /api/bots/8': () => [200, {...bot, id: 8, is_owner: true, owner_id: 1, env_var_ids: [], has_api_key: false}],
+  });
+  renderAt('/bots');
+  expect(await screen.findByText('写 React')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', {name: 'Fork'}));
+  await waitFor(() => expect(api.mock.calls.some(([u]) => u === '/api/bots/7/fork')).toBe(true));
+  expect(await screen.findByRole('heading', {name: /编辑/})).toBeInTheDocument();
+});
+
+test('creating a bot posts the form and disables unavailable harnesses', async () => {
+  let posted: Record<string, unknown> = {};
+  mockApi({
+    ...common,
+    'POST /api/bots': (body) => {
+      posted = body as Record<string, unknown>;
+      return [201, {...bot, id: 9, is_owner: true}];
+    },
+    'GET /api/bots/9': () => [200, {...bot, id: 9, is_owner: true, env_var_ids: [], has_api_key: false}],
+  });
+  renderAt('/bots/new');
+  await screen.findByRole('option', {name: /Claude Code/});
+  expect(screen.getByRole('option', {name: /Gemini CLI（未安装）/})).toBeDisabled();
+  await userEvent.type(screen.getByLabelText('名称'), '小李');
+  await userEvent.click(screen.getByRole('checkbox', {name: /git push/}));
+  await userEvent.click(screen.getByRole('button', {name: '创建'}));
+  await waitFor(() => expect(posted.name).toBe('小李'));
+  expect(posted.danger_config).toEqual({disabled: ['git_push'], extra: []});
+  expect(posted).not.toHaveProperty('api_key');
+});
+
+test('allow_reference shows a credential warning', async () => {
+  mockApi(common);
+  renderAt('/bots/new');
+  await userEvent.click(await screen.findByRole('checkbox', {name: /公开到 Bot 市场/}));
+  await userEvent.click(screen.getByRole('checkbox', {name: /允许他人直接引用/}));
+  expect(screen.getByText(/可能产生费用或泄露凭据/)).toBeInTheDocument();
+});
+
+test('admin settings saves without echoing the key', async () => {
+  let put: Record<string, unknown> = {};
+  mockApi({
+    ...common,
+    'GET /api/admin/settings': () => [200, {image_api_base: null, image_api_key_set: false, image_model: null, tool_harness: 'claude', tool_model: null}],
+    'PUT /api/admin/settings': (body) => {
+      put = body as Record<string, unknown>;
+      return [200, {image_api_base: 'http://x', image_api_key_set: true, image_model: null, tool_harness: 'claude', tool_model: null}];
+    },
+  });
+  renderAt('/admin/settings');
+  await userEvent.type(await screen.findByLabelText('接口地址'), 'http://x');
+  await userEvent.type(screen.getByLabelText('API Key'), 'secret');
+  await userEvent.click(screen.getByRole('button', {name: '保存'}));
+  await waitFor(() => expect(put.image_api_key).toBe('secret'));
+  expect(await screen.findByPlaceholderText('已设置（留空保持不变）')).toHaveValue('');
+});

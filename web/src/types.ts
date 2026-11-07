@@ -50,3 +50,65 @@ export interface Repo {
   name: string;
   path: string;
 }
+
+/** A danger rule from the built-in catalog. */
+export interface DangerRule {
+  id: string;
+  label: string;
+  description: string;
+}
+
+/** Per-bot danger overrides. */
+export interface DangerConfig {
+  disabled?: string[];
+  extra?: {label: string; kind: 'shell' | 'path' | 'mcp'; pattern: string}[];
+}
+
+/** A bot; owner-only fields are `null` for other viewers. */
+export interface Bot {
+  id: number;
+  owner_id: number | null;
+  owner_name: string | null;
+  name: string;
+  description: string;
+  harness: string;
+  model: string | null;
+  effort: string | null;
+  visibility: 'private' | 'public';
+  allow_reference: boolean;
+  forked_from_id: number | null;
+  system_kind: string | null;
+  is_owner: boolean;
+  can_use: boolean;
+  avatar_url: string;
+  specs: {id: number; title: string; category: string}[];
+  danger_config: DangerConfig;
+  env_var_ids: number[] | null;
+  has_api_key: boolean | null;
+  email: string | null;
+  smtp: {host: string; port: number; user: string | null; starttls: boolean; ssl: boolean; has_password: boolean} | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** A harness driver with its availability and model catalog. */
+export interface Harness {
+  name: string;
+  label: string;
+  available: boolean;
+  version: string | null;
+  detail: string | null;
+  models: {id: string; label: string}[];
+  efforts: {id: string; label: string}[];
+  default_model: string | null;
+  default_effort: string | null;
+}
+
+/** Instance-wide admin settings. */
+export interface InstanceSettings {
+  image_api_base: string | null;
+  image_api_key_set: boolean;
+  image_model: string | null;
+  tool_harness: string | null;
+  tool_model: string | null;
+}

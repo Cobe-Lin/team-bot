@@ -1,0 +1,491 @@
+"""Bot market API."""
+
+from datetime import datetime
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, HTTPException, Query, Request, UploadFile, status
+from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel, EmailStr, Field, field_validator
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session
+
+from team_bot.auth.deps import CurrentUser, SessionDep
+from team_bot.bots import avatar as avatars
+from team_bot.bots.service import (
+    can_use_bot,
+    can_view_bot,
+    export_bot,
+    fork_bot,
+    get_smtp,
+    set_api_key,
+    set_smtp,
+    set_specs,
+)
+from team_bot.danger.rules import RULES_BY_ID, catalog
+from team_bot.instance.settings import get_setting
+from team_bot.models import Bot, BotEnvBinding, EnvVar, Spec, User
+from team_bot.specs.routes import can_read_spec
+
+router = APIRouter(prefix="/api/bots", tags=["bots"])
+
+Visibility = Literal["private", "public"]
+
+
+class ExtraRule(BaseModel):
+    """A bot-specific danger rule."""
+
+    label: str = Field(default="", max_length=60)
+    kind: Literal["shell", "path", "mcp"]
+    pattern: str = Field(min_length=1, max_length=300)
+
+
+class DangerConfig(BaseModel):
+    """Per-bot danger overrides."""
+
+    disabled: list[str] = Field(default_factory=list)
+    extra: list[ExtraRule] = Field(default_factory=list, max_length=50)
+
+    @field_validator("disabled")
+    @classmethod
+    def _known(cls, v: list[str]) -> list[str]:
+        unknown = [r for r in v if r not in RULES_BY_ID]
+        if unknown:
+            raise ValueError(f"unknown rules: {unknown}")
+        return sorted(set(v))
+
+
+class SmtpIn(BaseModel):
+    """Bot SMTP settings. Omit ``password`` to keep the stored one."""
+
+    host: str = Field(min_length=1, max_length=255)
+    port: int = Field(default=587, ge=1, le=65535)
+    user: str | None = Field(default=None, max_length=255)
+    password: str | None = Field(default=None, max_length=500)
+    starttls: bool = True
+    ssl: bool = False
+
+
+class BotIn(BaseModel):
+    """Create request."""
+
+    name: str = Field(min_length=1, max_length=64)
+    description: str = Field(default="", max_length=20_000)
+    harness: str = "claude"
+    model: str | None = Field(default=None, max_length=64)
+    effort: str | None = Field(default=None, max_length=32)
+    spec_ids: list[int] = Field(default_factory=list)
+    env_var_ids: list[int] = Field(default_factory=list)
+    visibility: Visibility = "private"
+    allow_reference: bool = False
+    email: EmailStr | None = None
+    api_key: str | None = Field(default=None, max_length=500)
+    smtp: SmtpIn | None = None
+    danger_config: DangerConfig = Field(default_factory=DangerConfig)
+
+    @field_validator("name")
+    @classmethod
+    def _strip(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("must not be blank")
+        return v
+
+
+class BotPatch(BaseModel):
+    """Partial update. ``api_key=""`` clears it; ``smtp_clear`` removes SMTP."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=64)
+    description: str | None = Field(default=None, max_length=20_000)
+    harness: str | None = None
+    model: str | None = Field(default=None, max_length=64)
+    effort: str | None = Field(default=None, max_length=32)
+    spec_ids: list[int] | None = None
+    env_var_ids: list[int] | None = None
+    visibility: Visibility | None = None
+    allow_reference: bool | None = None
+    email: EmailStr | Literal[""] | None = None
+    api_key: str | None = Field(default=None, max_length=500)
+    smtp: SmtpIn | None = None
+    smtp_clear: bool = False
+    danger_config: DangerConfig | None = None
+
+
+class SpecRef(BaseModel):
+    """A mounted spec as listed on a bot."""
+
+    id: int
+    title: str
+    category: str
+
+
+class SmtpOut(BaseModel):
+    """SMTP settings without the password."""
+
+    host: str
+    port: int
+    user: str | None
+    starttls: bool
+    ssl: bool
+    has_password: bool
+
+
+class BotOut(BaseModel):
+    """A bot as seen by the requesting user.
+
+    Owner-only fields are ``None`` for others.
+    """
+
+    id: int
+    owner_id: int | None
+    owner_name: str | None
+    name: str
+    description: str
+    harness: str
+    model: str | None
+    effort: str | None
+    visibility: str
+    allow_reference: bool
+    forked_from_id: int | None
+    system_kind: str | None
+    is_owner: bool
+    can_use: bool
+    avatar_url: str
+    specs: list[SpecRef]
+    danger_config: dict
+    env_var_ids: list[int] | None = None
+    has_api_key: bool | None = None
+    email: str | None = None
+    smtp: SmtpOut | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+def avatar_url(bot: Bot) -> str:
+    """Returns the cache-busted avatar URL."""
+    return f"/api/bots/{bot.id}/avatar?v={bot.avatar_version}"
+
+
+def bot_out(request: Request, session: Session, bot: Bot, user: User) -> BotOut:
+    """Serializes ``bot`` for ``user``."""
+    owner = session.get(User, bot.owner_id) if bot.owner_id else None
+    specs = [s for s in (session.get(Spec, sid) for sid in bot.spec_ids) if s]
+    is_owner = bot.owner_id == user.id
+    out = BotOut(
+        id=bot.id,
+        owner_id=bot.owner_id,
+        owner_name=owner.display_name if owner else None,
+        name=bot.name,
+        description=bot.description,
+        harness=bot.harness,
+        model=bot.model,
+        effort=bot.effort,
+        visibility=bot.visibility,
+        allow_reference=bot.allow_reference,
+        forked_from_id=bot.forked_from_id,
+        system_kind=bot.system_kind,
+        is_owner=is_owner,
+        can_use=can_use_bot(bot, user),
+        avatar_url=avatar_url(bot),
+        specs=[SpecRef(id=s.id, title=s.title, category=s.category) for s in specs],
+        danger_config=bot.danger_config or {},
+        created_at=bot.created_at,
+        updated_at=bot.updated_at,
+    )
+    if is_owner:
+        smtp = get_smtp(request.app.state.cipher, bot)
+        out.env_var_ids = bot.env_var_ids
+        out.has_api_key = bot.encrypted_api_key is not None
+        out.email = bot.email
+        if smtp:
+            out.smtp = SmtpOut(
+                **{k: smtp.get(k) for k in ("host", "port", "user", "starttls", "ssl")},
+                has_password=bool(smtp.get("password")),
+            )
+    return out
+
+
+def _get_visible(session: Session, bot_id: int, user: User) -> Bot:
+    bot = session.get(Bot, bot_id)
+    if bot is None or not can_view_bot(bot, user):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="bot_not_found")
+    return bot
+
+
+def _get_owned(session: Session, bot_id: int, user: User) -> Bot:
+    bot = _get_visible(session, bot_id, user)
+    if bot.owner_id != user.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="not_owner")
+    return bot
+
+
+def _check_harness(request: Request, name: str) -> None:
+    if request.app.state.harnesses.get(name) is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="unknown_harness")
+
+
+def _check_specs(session: Session, spec_ids: list[int], user: User) -> None:
+    for sid in spec_ids:
+        spec = session.get(Spec, sid)
+        if spec is None or not can_read_spec(spec, user):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="spec_not_found")
+
+
+def _set_env(session: Session, bot: Bot, ids: list[int], user: User) -> None:
+    for vid in ids:
+        var = session.get(EnvVar, vid)
+        if var is None or var.owner_id != user.id or var.project_id is not None:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="env_var_not_found")
+    bot.env_bindings = [BotEnvBinding(env_var_id=v) for v in dict.fromkeys(ids)]
+
+
+def _apply_smtp(request: Request, bot: Bot, smtp: SmtpIn) -> None:
+    cipher = request.app.state.cipher
+    data = smtp.model_dump()
+    if data["password"] is None:
+        data["password"] = (get_smtp(cipher, bot) or {}).get("password")
+    set_smtp(cipher, bot, data)
+
+
+@router.get("/danger-rules")
+def danger_rules(_: CurrentUser) -> list[dict]:
+    """Lists the built-in danger rules."""
+    return catalog()
+
+
+@router.get("", response_model=list[BotOut])
+def list_bots(
+    request: Request,
+    session: SessionDep,
+    user: CurrentUser,
+    scope: Annotated[Literal["all", "mine", "market", "usable"], Query()] = "all",
+    q: str | None = None,
+) -> list[BotOut]:
+    """Lists bots: ``mine``, the public ``market``, ``usable`` in chats, or ``all``."""
+    stmt = select(Bot)
+    mine = Bot.owner_id == user.id
+    public = Bot.visibility == "public"
+    system = Bot.system_kind.is_not(None)
+    if scope == "mine":
+        stmt = stmt.where(mine)
+    elif scope == "market":
+        stmt = stmt.where(or_(public, system))
+    elif scope == "usable":
+        stmt = stmt.where(or_(mine, system, public & Bot.allow_reference))
+    else:
+        stmt = stmt.where(or_(mine, public, system))
+    if q:
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(or_(Bot.name.ilike(like), Bot.description.ilike(like)))
+    stmt = stmt.order_by(Bot.system_kind.is_(None), Bot.updated_at.desc())
+    return [bot_out(request, session, b, user) for b in session.scalars(stmt)]
+
+
+@router.post("", response_model=BotOut, status_code=status.HTTP_201_CREATED)
+def create_bot(body: BotIn, request: Request, session: SessionDep, user: CurrentUser) -> BotOut:
+    """Creates a bot owned by the current user."""
+    _check_harness(request, body.harness)
+    _check_specs(session, body.spec_ids, user)
+    bot = Bot(
+        owner_id=user.id,
+        name=body.name,
+        description=body.description,
+        harness=body.harness,
+        model=body.model or None,
+        effort=body.effort or None,
+        visibility=body.visibility,
+        allow_reference=body.allow_reference,
+        email=body.email,
+        danger_config=body.danger_config.model_dump(),
+    )
+    session.add(bot)
+    session.flush()
+    set_specs(bot, body.spec_ids)
+    _set_env(session, bot, body.env_var_ids, user)
+    set_api_key(request.app.state.cipher, bot, body.api_key)
+    if body.smtp:
+        _apply_smtp(request, bot, body.smtp)
+    session.commit()
+    return bot_out(request, session, bot, user)
+
+
+@router.post("/import", response_model=BotOut, status_code=status.HTTP_201_CREATED)
+def import_bot(data: dict, request: Request, session: SessionDep, user: CurrentUser) -> BotOut:
+    """Creates a private bot from an export JSON; specs become private copies."""
+    if data.get("team_bot_export") != 1 or not isinstance(data.get("bot"), dict):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="invalid_export")
+    src = data["bot"]
+    try:
+        body = BotIn(
+            name=src.get("name", ""),
+            description=src.get("description", ""),
+            harness=src.get("harness", "claude"),
+            model=src.get("model"),
+            effort=src.get("effort"),
+            danger_config=src.get("danger_config") or {},
+        )
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="invalid_export") from exc
+    if request.app.state.harnesses.get(body.harness) is None:
+        body.harness = "claude"
+    specs = []
+    for s in data.get("specs") or []:
+        if not isinstance(s, dict) or not s.get("title") or not s.get("content"):
+            continue
+        spec = Spec(
+            owner_id=user.id,
+            title=str(s["title"])[:120],
+            category=str(s.get("category") or "其他")[:40],
+            description=str(s.get("description") or "")[:500],
+            content=str(s["content"])[:100_000],
+        )
+        session.add(spec)
+        specs.append(spec)
+    session.flush()
+    bot = Bot(
+        owner_id=user.id,
+        name=body.name,
+        description=body.description,
+        harness=body.harness,
+        model=body.model,
+        effort=body.effort,
+        danger_config=body.danger_config.model_dump(),
+    )
+    session.add(bot)
+    session.flush()
+    set_specs(bot, [s.id for s in specs])
+    session.commit()
+    return bot_out(request, session, bot, user)
+
+
+@router.get("/{bot_id}", response_model=BotOut)
+def get_bot(bot_id: int, request: Request, session: SessionDep, user: CurrentUser) -> BotOut:
+    """Returns one bot."""
+    return bot_out(request, session, _get_visible(session, bot_id, user), user)
+
+
+@router.patch("/{bot_id}", response_model=BotOut)
+def update_bot(
+    bot_id: int, body: BotPatch, request: Request, session: SessionDep, user: CurrentUser
+) -> BotOut:
+    """Updates a bot the user owns."""
+    bot = _get_owned(session, bot_id, user)
+    fields = body.model_dump(exclude_unset=True)
+    if "harness" in fields and body.harness:
+        _check_harness(request, body.harness)
+        bot.harness = body.harness
+    for name in ("name", "description", "visibility", "allow_reference"):
+        if fields.get(name) is not None:
+            setattr(bot, name, fields[name].strip() if name == "name" else fields[name])
+    for name in ("model", "effort"):
+        if name in fields:
+            setattr(bot, name, fields[name] or None)
+    if "email" in fields:
+        bot.email = body.email or None
+    if body.spec_ids is not None:
+        _check_specs(session, body.spec_ids, user)
+        set_specs(bot, body.spec_ids)
+    if body.env_var_ids is not None:
+        _set_env(session, bot, body.env_var_ids, user)
+    if body.api_key is not None:
+        set_api_key(request.app.state.cipher, bot, body.api_key.strip() or None)
+    if body.smtp_clear:
+        set_smtp(request.app.state.cipher, bot, None)
+    elif body.smtp:
+        _apply_smtp(request, bot, body.smtp)
+    if body.danger_config is not None:
+        bot.danger_config = body.danger_config.model_dump()
+    session.commit()
+    return bot_out(request, session, bot, user)
+
+
+@router.delete("/{bot_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_bot(bot_id: int, request: Request, session: SessionDep, user: CurrentUser) -> None:
+    """Deletes a bot the user owns."""
+    bot = _get_owned(session, bot_id, user)
+    if bot.avatar_file:
+        (request.app.state.settings.home / "avatars" / bot.avatar_file).unlink(missing_ok=True)
+    session.delete(bot)
+    session.commit()
+
+
+@router.post("/{bot_id}/fork", response_model=BotOut, status_code=status.HTTP_201_CREATED)
+def fork(bot_id: int, request: Request, session: SessionDep, user: CurrentUser) -> BotOut:
+    """Copies a visible bot into the user's own bots."""
+    bot = _get_visible(session, bot_id, user)
+    copy = fork_bot(session, bot, user)
+    session.commit()
+    return bot_out(request, session, copy, user)
+
+
+@router.get("/{bot_id}/export")
+def export(bot_id: int, session: SessionDep, user: CurrentUser) -> dict:
+    """Exports a visible bot as JSON (no secrets, no env vars)."""
+    return export_bot(session, _get_visible(session, bot_id, user))
+
+
+@router.get("/{bot_id}/avatar", include_in_schema=False)
+def get_avatar(bot_id: int, request: Request, session: SessionDep) -> Response:
+    """Serves the avatar image (public, so ``<img>`` tags work)."""
+    bot = session.get(Bot, bot_id)
+    if bot is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    headers = {"Cache-Control": "public, max-age=86400"}
+    if bot.avatar_file:
+        path = request.app.state.settings.home / "avatars" / bot.avatar_file
+        if path.is_file():
+            return FileResponse(path, headers=headers)
+    return Response(
+        avatars.identicon_svg(f"bot-{bot.id}-{bot.name}"),
+        media_type="image/svg+xml",
+        headers=headers,
+    )
+
+
+def _store_avatar(request: Request, session: Session, bot: Bot, data: bytes, ext: str) -> None:
+    bot.avatar_file = avatars.save_avatar(request.app.state.settings.home, bot.id, data, ext)
+    bot.avatar_version += 1
+    session.commit()
+
+
+@router.post("/{bot_id}/avatar", response_model=BotOut)
+async def upload_avatar(
+    bot_id: int, file: UploadFile, request: Request, session: SessionDep, user: CurrentUser
+) -> BotOut:
+    """Replaces the avatar with an uploaded image (≤ 2 MB)."""
+    bot = _get_owned(session, bot_id, user)
+    data = await file.read(avatars.MAX_UPLOAD + 1)
+    ext = avatars.sniff_ext(data)
+    if len(data) > avatars.MAX_UPLOAD or ext is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="invalid_image")
+    _store_avatar(request, session, bot, data, ext)
+    return bot_out(request, session, bot, user)
+
+
+class GenerateIn(BaseModel):
+    """Optional extra guidance for the avatar prompt."""
+
+    hint: str = Field(default="", max_length=300)
+
+
+@router.post("/{bot_id}/avatar/generate", response_model=BotOut)
+async def generate_avatar(
+    bot_id: int, body: GenerateIn, request: Request, session: SessionDep, user: CurrentUser
+) -> BotOut:
+    """Generates an avatar with the configured images API."""
+    bot = _get_owned(session, bot_id, user)
+    cipher, settings = request.app.state.cipher, request.app.state.settings
+    base = get_setting(session, cipher, settings, "image_api_base")
+    key = get_setting(session, cipher, settings, "image_api_key")
+    if not base or not key:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="image_api_not_configured")
+    model = get_setting(session, cipher, settings, "image_model")
+    prompt = avatars.avatar_prompt(bot.name, f"{bot.description} {body.hint}".strip())
+    try:
+        data = await request.app.state.image_generator(base, key, model, prompt)
+    except Exception as exc:  # noqa: BLE001 - reported to the user
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail="image_generation_failed") from exc
+    ext = avatars.sniff_ext(data)
+    if ext is None:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail="image_generation_failed")
+    _store_avatar(request, session, bot, data, ext)
+    return bot_out(request, session, bot, user)

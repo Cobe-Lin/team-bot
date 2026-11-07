@@ -40,6 +40,15 @@ const ERROR_MESSAGES: Record<string, string> = {
   not_authenticated: '登录已失效，请重新登录',
   admin_required: '需要管理员权限',
   user_not_found: '用户不存在',
+  not_owner: '只有所有者可以修改',
+  bot_not_found: 'Bot 不存在或不可见',
+  spec_not_found: '规范不存在或不可用',
+  env_var_not_found: '环境变量不存在',
+  unknown_harness: '未知的运行时',
+  invalid_export: '导入文件格式不正确',
+  invalid_image: '图片格式不支持或超过 2 MB',
+  image_api_not_configured: '管理员尚未配置图像生成接口',
+  image_generation_failed: '图像生成失败，请稍后再试',
 };
 
 /** Error raised for non-2xx API responses. */
@@ -69,12 +78,13 @@ export async function request<T>(
   options: {method?: string; body?: unknown; token?: string | null} = {},
 ): Promise<T> {
   const headers: Record<string, string> = {};
-  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+  const form = options.body instanceof FormData;
+  if (options.body !== undefined && !form) headers['Content-Type'] = 'application/json';
   if (options.token) headers['Authorization'] = `Bearer ${options.token}`;
   const resp = await fetch(path, {
     method: options.method ?? (options.body === undefined ? 'GET' : 'POST'),
     headers,
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    body: options.body === undefined ? undefined : form ? (options.body as FormData) : JSON.stringify(options.body),
     credentials: 'same-origin',
   });
   const text = await resp.text();
