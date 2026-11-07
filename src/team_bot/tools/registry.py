@@ -11,14 +11,16 @@ import re
 import sys
 from collections.abc import Awaitable, Callable
 
-from sqlalchemy import select
+from pydantic import ValidationError
+from sqlalchemy import or_, select
 
 from team_bot.bots.service import get_smtp
+from team_bot.chats.service import post_message
 from team_bot.danger.broker import TEAM_BOT_MCP, audit
 from team_bot.envvars.service import decrypt_value
 from team_bot.harness.base import McpServerSpec, ToolRequest
 from team_bot.mailer import Mail, Mailer, SmtpMailer
-from team_bot.models import Bot, ChatMember, EnvVar
+from team_bot.models import Bot, Chat, ChatMember, EnvVar, Spec
 
 
 class ToolError(Exception):
@@ -146,3 +148,69 @@ async def send_email(state, run, args: dict) -> str:
         audit(session, "email.sent", bot_id=run.bot_id, chat_id=run.chat_id, to=to, subject=subject)
         session.commit()
     return f"已发送邮件给 {', '.join(to)}"
+
+
+_DRAFT_REPLY = "已生成草稿卡片，等待用户在卡片上确认"
+
+
+def _post_draft(state, run, draft_type: str, data: dict, spec_id: int | None = None) -> None:
+    meta = {"draft_type": draft_type, "status": "pending", "data": data}
+    if spec_id is not None:
+        meta["spec_id"] = spec_id
+    title = data.get("name") or data.get("title") or ""
+    with state.session_factory() as session:
+        chat = session.get(Chat, run.chat_id)
+        post_message(
+            session, state.hub, chat, kind="draft", bot_id=run.bot_id, content=title, meta=meta
+        )
+
+
+@tool("draft_bot")
+async def draft_bot(state, run, args: dict) -> str:
+    """Posts a bot draft card; the bot is created when a human confirms it."""
+    from team_bot.drafts.routes import BotDraft
+
+    try:
+        draft = BotDraft.model_validate(args)
+    except ValidationError as exc:
+        raise ToolError(f"草稿字段无效：{exc.errors()[0]['msg']}") from exc
+    if state.harnesses.get(draft.harness) is None:
+        raise ToolError(f"不支持的 harness：{draft.harness}")
+    _post_draft(state, run, "bot", draft.model_dump())
+    return _DRAFT_REPLY
+
+
+@tool("draft_spec")
+async def draft_spec(state, run, args: dict) -> str:
+    """Posts a spec draft card, for a new spec or an update of ``spec_id``."""
+    from team_bot.drafts.routes import SpecDraft
+
+    spec_id = args.get("spec_id")
+    try:
+        draft = SpecDraft.model_validate({k: v for k, v in args.items() if k != "spec_id"})
+    except ValidationError as exc:
+        raise ToolError(f"草稿字段无效：{exc.errors()[0]['msg']}") from exc
+    if spec_id is not None:
+        with state.session_factory() as session:
+            spec = session.get(Spec, int(spec_id))
+            if spec is None or spec.preset_key or spec.owner_id != run.trigger_user_id:
+                raise ToolError("只能修改发起人自己的规范，请改为新建")
+    _post_draft(state, run, "spec", draft.model_dump(), int(spec_id) if spec_id else None)
+    return _DRAFT_REPLY
+
+
+@tool("list_specs")
+async def list_specs(state, run, args: dict) -> str:
+    """Lists specs readable by the human who started the turn."""
+    with state.session_factory() as session:
+        visible = Spec.visibility == "public"
+        if run.trigger_user_id is not None:
+            visible = or_(visible, Spec.owner_id == run.trigger_user_id)
+        specs = session.scalars(select(Spec).where(visible).order_by(Spec.id))
+        lines = [
+            f"- id={s.id} [{s.category}] {s.title}"
+            + (f"：{s.description}" if s.description else "")
+            + ("（发起人自己的）" if s.owner_id == run.trigger_user_id else "")
+            for s in specs
+        ]
+    return "\n".join(lines) if lines else "暂无可用规范"

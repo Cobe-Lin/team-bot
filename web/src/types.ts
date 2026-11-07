@@ -187,6 +187,16 @@ export interface ApprovalMeta {
   decided_by: string | null;
 }
 
+/** Meta of a draft card posted by a preset bot. */
+export interface DraftMeta {
+  draft_type: 'bot' | 'spec';
+  status: 'pending' | 'confirmed' | 'discarded';
+  data: Record<string, unknown>;
+  spec_id?: number;
+  result_id?: number;
+  decided_by?: string;
+}
+
 /** An active bypass grant in a chat. */
 export interface BypassGrant {
   id: number;

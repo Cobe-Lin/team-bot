@@ -14,6 +14,7 @@ from team_bot.auth.routes import admin_router
 from team_bot.auth.routes import router as auth_router
 from team_bot.auth.security import TokenService, load_secret_key
 from team_bot.bots.avatar import generate_image
+from team_bot.bots.presets import seed_system_bots
 from team_bot.bots.routes import router as bots_router
 from team_bot.chats.hub import Hub
 from team_bot.chats.routes import router as chats_router
@@ -24,6 +25,7 @@ from team_bot.crypto import Cipher, load_master_key
 from team_bot.danger.broker import Broker
 from team_bot.danger.routes import router as danger_router
 from team_bot.db import make_engine, make_session_factory
+from team_bot.drafts.routes import router as drafts_router
 from team_bot.envvars.routes import router as env_router
 from team_bot.harness.registry import default_registry
 from team_bot.harness.routes import router as harness_router
@@ -42,6 +44,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Seeds built-in data and binds realtime services to the server loop."""
     with app.state.session_factory() as session:
         seed_spec_presets(session)
+        seed_system_bots(session)
         app.state.broker.cancel_stale(session)
     loop = asyncio.get_running_loop()
     app.state.hub.bind(loop)
@@ -97,6 +100,7 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
         chats_router,
         danger_router,
         schedules_router,
+        drafts_router,
         ws_router,
     )
     for router in routers:

@@ -105,7 +105,8 @@ def test_market_fork_copies_private_specs(client, alice, bob):
     ).json()
     bot = make_bot(client, alice, spec_ids=[spec["id"]], visibility="public", api_key="sk")
     market = client.get("/api/bots?scope=market", headers=bob).json()
-    assert [b["id"] for b in market] == [bot["id"]]
+    assert [b["id"] for b in market if not b["system_kind"]] == [bot["id"]]
+    assert {b["system_kind"] for b in market} == {"bot_creator", "spec_writer", None}
     fork = client.post(f"/api/bots/{bot['id']}/fork", headers=bob)
     assert fork.status_code == 201
     copy = fork.json()
@@ -116,12 +117,14 @@ def test_market_fork_copies_private_specs(client, alice, bob):
 
 
 def test_usable_scope_respects_allow_reference(client, alice, bob):
+    def usable():
+        bots = client.get("/api/bots?scope=usable", headers=bob).json()
+        return [b["id"] for b in bots if not b["system_kind"]]
+
     bot = make_bot(client, alice, visibility="public")
-    assert client.get("/api/bots?scope=usable", headers=bob).json() == []
+    assert usable() == []
     client.patch(f"/api/bots/{bot['id']}", json={"allow_reference": True}, headers=alice)
-    assert [b["id"] for b in client.get("/api/bots?scope=usable", headers=bob).json()] == [
-        bot["id"]
-    ]
+    assert usable() == [bot["id"]]
 
 
 def test_export_import_roundtrip(client, alice, bob):

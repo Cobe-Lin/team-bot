@@ -1,0 +1,92 @@
+import {screen, waitFor, within} from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import {afterEach, beforeEach, expect, test, vi} from 'vitest';
+
+import {alice, mockApi, renderAt, tokenFor} from '../test-utils';
+
+class FakeSocket {
+  static OPEN = 1;
+  onopen: (() => void) | null = null;
+  onmessage: ((e: {data: string}) => void) | null = null;
+  onclose: ((e: {code: number}) => void) | null = null;
+  readyState = 1;
+  send() {}
+  close() {}
+}
+
+beforeEach(() => vi.stubGlobal('WebSocket', FakeSocket));
+afterEach(() => vi.unstubAllGlobals());
+
+const dm = {
+  id: 3,
+  kind: 'dm',
+  title: 'Coder',
+  project_id: null,
+  project_name: null,
+  created_by: 1,
+  updated_at: '2026-11-07T00:00:00Z',
+  avatar_url: null,
+  last_message: null,
+  unread: 0,
+  members: [
+    {id: 1, user_id: 1, bot_id: null, name: 'Alice', avatar_url: null, added_by: null, repo_ids: [], env_var_ids: []},
+    {id: 2, user_id: null, bot_id: 7, name: 'Coder', avatar_url: null, added_by: 1, repo_ids: [], env_var_ids: []},
+  ],
+  busy_bot_ids: [7],
+};
+
+const draft = {
+  id: 12,
+  chat_id: 3,
+  user_id: null,
+  bot_id: 7,
+  sender_name: 'Bot 创建员',
+  kind: 'draft',
+  content: 'Reviewer',
+  meta: {
+    draft_type: 'bot',
+    status: 'pending',
+    data: {name: 'Reviewer', description: '审查代码', harness: 'claude', model: null, effort: null, spec_ids: []},
+  },
+  status: 'done',
+  created_at: '2026-11-07T00:00:00Z',
+};
+
+test('draft cards can be edited and confirmed', async () => {
+  const api = mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/chats': () => [200, [dm]],
+    'GET /api/chats/3': () => [200, dm],
+    'GET /api/chats/3/messages?limit=50': () => [200, [draft]],
+    'POST /api/chats/3/read': () => [200, {}],
+    'POST /api/drafts/12/confirm': () => [200, draft],
+  });
+  renderAt('/chats/3');
+  const group = await screen.findByRole('group', {name: 'Bot 创建员 的Bot草稿'});
+  expect(within(group).getByText('引擎 claude')).toBeInTheDocument();
+  const name = within(group).getByLabelText('名称');
+  await userEvent.clear(name);
+  await userEvent.type(name, 'Critic');
+  await userEvent.selectOptions(within(group).getByLabelText('可见范围'), 'public');
+  await userEvent.click(within(group).getByRole('button', {name: /确认创建/}));
+  await waitFor(() => {
+    const call = api.mock.calls.find(([u]) => u === '/api/drafts/12/confirm');
+    expect(JSON.parse(String(call![1]!.body))).toEqual({data: {name: 'Critic', description: '审查代码'}, visibility: 'public'});
+  });
+});
+
+test('confirmed drafts link to the result', async () => {
+  const done = {...draft, meta: {...draft.meta, status: 'confirmed', result_id: 42, decided_by: 'Alice'}};
+  mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/chats': () => [200, [dm]],
+    'GET /api/chats/3': () => [200, dm],
+    'GET /api/chats/3/messages?limit=50': () => [200, [done]],
+    'POST /api/chats/3/read': () => [200, {}],
+  });
+  renderAt('/chats/3');
+  const group = await screen.findByRole('group', {name: 'Bot 创建员 的Bot草稿'});
+  expect(within(group).getByRole('link', {name: '查看Bot'})).toHaveAttribute('href', '/bots/42');
+  expect(within(group).getByText('由 Alice 处理')).toBeInTheDocument();
+  expect(within(group).queryByRole('button', {name: /确认/})).toBeNull();
+});

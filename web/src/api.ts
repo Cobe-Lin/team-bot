@@ -72,6 +72,9 @@ const ERROR_MESSAGES: Record<string, string> = {
   schedule_not_found: '定时任务不存在',
   invalid_cron: 'cron 表达式或时区无效',
   bot_not_in_chat: '该 Bot 不在目标群聊中',
+  draft_not_found: '草稿不存在',
+  draft_not_pending: '这份草稿已经处理过了',
+  invalid_draft: '草稿内容不完整，请检查后再确认',
   schedule_parse_failed: '没能理解这段描述，请换个说法或直接填写 cron',
 };
 
