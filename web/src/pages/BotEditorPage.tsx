@@ -7,6 +7,7 @@ import type {FormEvent, ReactNode} from 'react';
 import {Link, useNavigate, useParams} from 'react-router';
 
 import {useAuth} from '../auth';
+import {BotSchedules} from '../components/BotSchedules';
 import {DangerRulesEditor} from '../components/DangerRules';
 import {Icon} from '../components/icons';
 import {Markdown} from '../components/Markdown';
@@ -273,6 +274,9 @@ function ReadOnlyBot({bot}: {bot: Bot}) {
         </div>
         <Markdown>{bot.description || '暂无描述'}</Markdown>
       </Card>
+      <div className="mt-4">
+        <BotSchedules botId={bot.id} botName={bot.name} />
+      </div>
     </section>
   );
 }
@@ -392,6 +396,11 @@ export function BotEditorPage() {
       />
       <Notice tone="error">{error}</Notice>
       <Notice tone="info">{message}</Notice>
+      {bot && (
+        <div className="mb-4">
+          <BotSchedules botId={bot.id} botName={bot.name} />
+        </div>
+      )}
       <form onSubmit={onSubmit} className="space-y-4">
         <Section title="基本信息">
           {bot && <AvatarEditor bot={bot} onChange={setBot} />}

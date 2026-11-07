@@ -254,9 +254,7 @@ export function MessageItem({
       <div className={`flex min-w-0 max-w-[85%] flex-col sm:max-w-[75%] ${mine ? 'items-end' : 'items-start'}`}>
         {!mine && <span className="mb-0.5 text-xs text-slate-500">{msg.sender_name}</span>}
         <div
-          className={`min-w-0 max-w-full rounded-2xl px-3.5 py-2 ${
-            mine ? 'rounded-tr-sm bg-indigo-600 text-white' : 'rounded-tl-sm border border-slate-200 bg-white text-slate-900'
-          }`}
+          className={`min-w-0 max-w-full text-slate-900 ${mine ? 'rounded-3xl rounded-br-md bg-slate-100 px-4 py-2.5' : 'py-0.5'}`}
         >
           {msg.meta.tools && <ToolChips tools={msg.meta.tools} />}
           {mine ? (
@@ -367,7 +365,8 @@ export function Composer({
   };
 
   return (
-    <div className="border-t border-slate-200 bg-white px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+    <div className="px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+      <div className="mx-auto max-w-3xl rounded-3xl border border-slate-200 bg-white px-2 pt-2 pb-1.5 shadow-sm transition focus-within:border-slate-300">
       {error && (
         <p role="alert" className="mb-1 text-xs text-red-700">
           {error}
@@ -397,7 +396,7 @@ export function Composer({
           aria-label="添加附件"
           disabled={uploading}
           onClick={() => fileInput.current?.click()}
-          className="mb-0.5 cursor-pointer rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:cursor-wait"
+          className="cursor-pointer rounded-full p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:cursor-wait"
         >
           <Icon name="clip" />
         </button>
@@ -409,14 +408,14 @@ export function Composer({
           onKeyDown={onKey}
           placeholder={placeholder}
           aria-label="消息"
-          className="max-h-[200px] min-h-[40px] flex-1 resize-none rounded-xl border border-slate-300 px-3 py-2 text-base outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 sm:text-sm"
+          className="max-h-[200px] min-h-[40px] flex-1 resize-none bg-transparent px-1 py-2 text-base outline-none placeholder:text-slate-400 sm:text-sm"
         />
         {busy && (
           <button
             type="button"
             aria-label="停止"
             onClick={onStop}
-            className="mb-0.5 cursor-pointer rounded-lg border border-slate-300 p-2 text-slate-700 hover:bg-slate-50"
+            className="cursor-pointer rounded-full border border-slate-300 p-2 text-slate-700 hover:bg-slate-100"
           >
             <Icon name="stop" />
           </button>
@@ -426,10 +425,11 @@ export function Composer({
           aria-label="发送"
           onClick={send}
           disabled={(!text.trim() && files.length === 0) || uploading}
-          className="mb-0.5 cursor-pointer rounded-lg bg-indigo-600 p-2 text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
+          className="cursor-pointer rounded-full bg-indigo-600 p-2 text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-30"
         >
           <Icon name="send" />
         </button>
+      </div>
       </div>
     </div>
   );

@@ -230,6 +230,12 @@ export interface Schedule {
   id: number;
   bot_id: number;
   bot_name: string;
+  /** Who assigned the task. */
+  owner_id: number;
+  owner_name: string;
+  /** Only the assigner may pause, run, edit or delete it. */
+  can_manage: boolean;
+  /** Where each run's output is posted. */
   chat_id: number;
   chat_kind: 'dm' | 'group';
   chat_title: string;
@@ -243,14 +249,6 @@ export interface Schedule {
   last_status: string | null;
   next_run_at: string | null;
   created_at: string;
-}
-
-/** The tool model's reading of a plain-language schedule. */
-export interface ScheduleProposal {
-  cron: string;
-  timezone: string;
-  instruction: string;
-  next_run_at: string | null;
 }
 
 /**

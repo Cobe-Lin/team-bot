@@ -488,7 +488,7 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
           <aside className="hidden w-72 shrink-0 border-l border-slate-200 lg:block">
             <MembersPanel chat={chat} />
           </aside>
-          <div className="fixed inset-0 z-40 flex justify-end bg-slate-900/30 lg:hidden" onClick={() => setPanel(false)}>
+          <div className="fixed inset-0 z-40 flex justify-end bg-black/50 lg:hidden" onClick={() => setPanel(false)}>
             <div className="h-full w-[min(20rem,100%)]" onClick={(e) => e.stopPropagation()}>
               <MembersPanel chat={chat} onClose={() => setPanel(false)} />
             </div>

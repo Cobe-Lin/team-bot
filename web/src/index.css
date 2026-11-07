@@ -1,5 +1,75 @@
 @import 'tailwindcss';
 
+/*
+ * Monochrome palette in the spirit of Grok: neutral grays, a near-black
+ * accent in light mode and a near-white one in dark mode. Components keep
+ * using `slate-*` / `indigo-*` / `white`; those tokens are remapped here and
+ * flipped under `prefers-color-scheme: dark`, so every page follows the
+ * system theme without per-component `dark:` variants.
+ */
+@theme {
+  --color-white: #ffffff;
+  --color-slate-50: #f7f7f8;
+  --color-slate-100: #efeff1;
+  --color-slate-200: #e4e4e7;
+  --color-slate-300: #d4d4d8;
+  --color-slate-400: #a1a1aa;
+  --color-slate-500: #6b6b74;
+  --color-slate-600: #52525b;
+  --color-slate-700: #3f3f46;
+  --color-slate-800: #27272a;
+  --color-slate-900: #111113;
+  --color-indigo-50: #efeff1;
+  --color-indigo-100: #e4e4e7;
+  --color-indigo-200: #d4d4d8;
+  --color-indigo-300: #a1a1aa;
+  --color-indigo-500: #3f3f46;
+  --color-indigo-600: #111113;
+  --color-indigo-700: #111113;
+}
+
+@layer base {
+  :root {
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --color-white: #18181a;
+      --color-slate-50: #0d0d0e;
+      --color-slate-100: #222225;
+      --color-slate-200: #2c2c30;
+      --color-slate-300: #3c3c41;
+      --color-slate-400: #6e6e76;
+      --color-slate-500: #a1a1aa;
+      --color-slate-600: #b8b8bf;
+      --color-slate-700: #d4d4d8;
+      --color-slate-800: #e4e4e7;
+      --color-slate-900: #f4f4f5;
+      --color-indigo-50: #26262a;
+      --color-indigo-100: #2c2c30;
+      --color-indigo-200: #3c3c41;
+      --color-indigo-300: #52525b;
+      --color-indigo-500: #d4d4d8;
+      --color-indigo-600: #f4f4f5;
+      --color-indigo-700: #f4f4f5;
+      --color-red-50: #2a1416;
+      --color-red-200: #5c2326;
+      --color-red-600: #f87171;
+      --color-red-700: #fca5a5;
+      --color-emerald-50: #0f2a1e;
+      --color-emerald-200: #1d4d36;
+      --color-emerald-600: #34d399;
+      --color-emerald-700: #6ee7b7;
+      --color-emerald-800: #a7f3d0;
+      --color-amber-50: #2b2110;
+      --color-amber-300: #6b5216;
+      --color-amber-600: #fbbf24;
+      --color-amber-800: #fcd34d;
+      --color-amber-900: #fde68a;
+    }
+  }
+}
+
 @layer base {
   html {
     -webkit-tap-highlight-color: transparent;
@@ -33,13 +103,13 @@
   @apply list-decimal pl-5;
 }
 .md a {
-  @apply text-indigo-600 underline;
+  @apply text-slate-900 underline underline-offset-2;
 }
 .md code {
   @apply rounded bg-slate-100 px-1 py-0.5 font-mono text-[0.85em];
 }
 .md pre {
-  @apply overflow-x-auto rounded-lg bg-slate-900 p-3 text-slate-100;
+  @apply overflow-x-auto rounded-xl border border-slate-200 bg-neutral-950 p-3 text-neutral-100;
 }
 .md pre code {
   @apply bg-transparent p-0 text-inherit;

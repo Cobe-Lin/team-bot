@@ -35,6 +35,7 @@ from team_bot.mailer import Mailer, mailer_from_settings
 from team_bot.projects.routes import router as projects_router
 from team_bot.push.routes import router as push_router
 from team_bot.push.service import Pusher
+from team_bot.schedules.routes import bot_router as bot_schedules_router
 from team_bot.schedules.routes import router as schedules_router
 from team_bot.schedules.service import Scheduler
 from team_bot.specs.presets import seed_spec_presets
@@ -106,6 +107,7 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
         chats_router,
         danger_router,
         schedules_router,
+        bot_schedules_router,
         drafts_router,
         push_router,
         ws_router,

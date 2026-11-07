@@ -1,7 +1,9 @@
 """Scheduled tasks and bot email."""
 
+import json
+
 import pytest
-from helpers import last_reply, make_bot, messages, open_dm, pending_card, settle
+from helpers import last_reply, make_bot, messages, open_dm, pending_card, send, settle
 
 from team_bot.models import AuditLog
 from team_bot.schedules import routes as schedule_routes
@@ -179,3 +181,51 @@ def test_send_email_needs_approval_and_is_audited(client, alice, fake, mailer, i
     )
     settle(client)
     assert "收件人地址无效" in last_reply(client, alice, chat["id"])["content"]
+
+
+def mcp(client, headers, chat_id, tool, args):
+    """Has the fake bot call a team-bot MCP tool and returns its reply."""
+    payload = json.dumps(args, ensure_ascii=False)
+    send(client, headers, chat_id, f"!mcp {tool} {payload}")
+    settle(client)
+    return last_reply(client, headers, chat_id)["content"]
+
+
+def test_bot_schedules_itself_from_chat(client, alice, bob, fake, inproc_mcp):
+    bot = make_bot(client, alice, visibility="public")
+    chat = open_dm(client, alice, bot["id"])
+    args = {
+        "cron": "0 9 * * 1-5",
+        "instruction": "汇总昨天的提交",
+        "description": "工作日 9 点汇总",
+    }
+    assert "已创建定时任务" in mcp(client, alice, chat["id"], "create_schedule", args)
+    notice = [m for m in messages(client, alice, chat["id"]) if m["kind"] == "system"][-1]
+    assert "Alice 给 Coder 安排了定时任务「工作日 9 点汇总」" in notice["content"]
+
+    (listed,) = client.get(f"/api/bots/{bot['id']}/schedules", headers=alice).json()
+    assert (listed["owner_name"], listed["can_manage"], listed["chat_kind"]) == (
+        "Alice",
+        True,
+        "dm",
+    )
+    assert (listed["timezone"], listed["chat_id"]) == ("Asia/Shanghai", chat["id"])
+    assert client.app.state.scheduler.job_ids() == [f"schedule:{listed['id']}"]
+    # Bob can see the public bot but is not in Alice's DM.
+    assert client.get(f"/api/bots/{bot['id']}/schedules", headers=bob).json() == []
+
+    bad = mcp(client, alice, chat["id"], "create_schedule", {**args, "cron": "daily"})
+    assert "cron 或时区无效" in bad
+    assert f"id={listed['id']}" in mcp(client, alice, chat["id"], "list_schedules", {})
+    reply = mcp(client, alice, chat["id"], "cancel_schedule", {"schedule_id": listed["id"]})
+    assert "已取消" in reply
+    assert client.get(f"/api/bots/{bot['id']}/schedules", headers=alice).json() == []
+    assert client.app.state.scheduler.job_ids() == []
+
+
+def test_bot_schedules_hidden_for_private_bots(client, alice, bob, fake):
+    bot = make_bot(client, bob)
+    assert client.get(f"/api/bots/{bot['id']}/schedules", headers=alice).status_code == 404
+    create(client, bob, bot_id=bot["id"])
+    (s,) = client.get(f"/api/bots/{bot['id']}/schedules", headers=bob).json()
+    assert s["owner_name"] == "Bob" and s["can_manage"] is True

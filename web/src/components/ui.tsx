@@ -16,7 +16,7 @@ import type {
 type Variant = 'primary' | 'secondary' | 'ghost' | 'danger';
 
 const VARIANTS: Record<Variant, string> = {
-  primary: 'bg-indigo-600 text-white hover:bg-indigo-500 shadow-sm',
+  primary: 'bg-indigo-600 text-white hover:bg-indigo-500',
   secondary: 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50',
   ghost: 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
   danger: 'border border-red-200 bg-white text-red-600 hover:bg-red-50',
@@ -34,13 +34,13 @@ export function Button({
     <button
       type="button"
       {...props}
-      className={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500 disabled:cursor-not-allowed disabled:opacity-50 ${pad} ${VARIANTS[variant]} ${className}`}
+      className={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-full font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500 disabled:cursor-not-allowed disabled:opacity-50 ${pad} ${VARIANTS[variant]} ${className}`}
     />
   );
 }
 
 const CONTROL =
-  'block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 sm:text-sm';
+  'block w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-slate-400 focus:ring-2 focus:ring-slate-200 sm:text-sm';
 
 /** Label + control wrapper with optional hint. */
 function Labeled({label, hint, id, children}: {label: string; hint?: ReactNode; id: string; children: ReactNode}) {
@@ -130,7 +130,7 @@ export function Toggle({
 
 /** White rounded container. */
 export function Card({children, className = ''}: {children: ReactNode; className?: string}) {
-  return <div className={`rounded-xl border border-slate-200 bg-white ${className}`}>{children}</div>;
+  return <div className={`rounded-2xl border border-slate-200 bg-white ${className}`}>{children}</div>;
 }
 
 const TONES = {
@@ -143,7 +143,7 @@ const TONES = {
 
 /** Small pill label. */
 export function Badge({tone = 'slate', children}: {tone?: keyof typeof TONES; children: ReactNode}) {
-  return <span className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-xs font-medium ${TONES[tone]}`}>{children}</span>;
+  return <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${TONES[tone]}`}>{children}</span>;
 }
 
 /** Page title row with optional actions on the right. */
@@ -162,7 +162,7 @@ export function PageHeader({title, subtitle, actions}: {title: string; subtitle?
 /** Centered message for empty lists. */
 export function EmptyState({title, children}: {title: string; children?: ReactNode}) {
   return (
-    <div className="rounded-xl border border-dashed border-slate-300 px-6 py-10 text-center">
+    <div className="rounded-2xl border border-dashed border-slate-300 px-6 py-10 text-center">
       <p className="font-medium text-slate-700">{title}</p>
       {children && <div className="mt-1 text-sm text-slate-500">{children}</div>}
     </div>
@@ -230,7 +230,7 @@ export function Modal({
         onClose();
       }}
       onClick={(e) => e.target === ref.current && onClose()}
-      className={`border-slate-200 bg-white p-0 shadow-xl backdrop:bg-slate-900/40 ${size}`}
+      className={`border-slate-200 bg-white p-0 shadow-xl backdrop:bg-black/50 backdrop:backdrop-blur-sm ${size}`}
     >
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-100 px-5 py-3">
         <h2 className="min-w-0 truncate font-semibold">{title}</h2>

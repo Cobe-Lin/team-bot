@@ -71,7 +71,7 @@ export function ApprovalCard({msg}: {msg: ChatMessage}) {
           </Badge>
         ))}
       </div>
-      <pre className="mt-2 max-h-48 overflow-auto rounded-lg bg-slate-900 px-3 py-2 font-mono text-xs whitespace-pre-wrap text-slate-100">
+      <pre className="mt-2 max-h-48 overflow-auto rounded-lg border border-slate-200 bg-neutral-950 px-3 py-2 font-mono text-xs whitespace-pre-wrap text-neutral-100">
         {meta.summary || msg.content}
       </pre>
       <Notice tone="error">{error}</Notice>

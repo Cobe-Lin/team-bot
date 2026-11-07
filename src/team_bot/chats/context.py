@@ -2,12 +2,14 @@
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from team_bot.bots.service import get_api_key
 from team_bot.crypto import Cipher
+from team_bot.db import utcnow
 from team_bot.envvars.service import decrypt_value
 from team_bot.models import Bot, Chat, ChatMember, EnvVar, Project, Repo, Spec
 
@@ -106,6 +108,9 @@ def build_context(
     )
 
 
+SHANGHAI = ZoneInfo("Asia/Shanghai")
+
+
 def system_prompt(
     session: Session,
     bot: Bot,
@@ -130,6 +135,13 @@ def system_prompt(
     if repos:
         info += "\n可操作的仓库：" + "、".join(f"{r.name}（{r.path}）" for r in repos)
     parts.append(f"## 会话信息\n{info}")
+    parts.append(
+        "## 定时任务\n有人让你在将来某个时间或周期性地做事时，调用 team-bot MCP 的"
+        " create_schedule 工具（cron 五段式，默认 Asia/Shanghai 时区；instruction 要写成"
+        "到时你能独立执行的完整指令），每次运行的结果会发到当前会话。"
+        "查看或取消用 list_schedules / cancel_schedule。"
+        f"\n当前时间：{utcnow().astimezone(SHANGHAI):%Y-%m-%d %H:%M %A}（Asia/Shanghai）"
+    )
     if secrets:
         parts.append(
             "## 敏感变量\n以下变量不在环境中，需要时调用 team-bot MCP 的 get_secret 工具"

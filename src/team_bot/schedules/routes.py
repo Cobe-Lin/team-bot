@@ -5,11 +5,11 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from team_bot.auth.deps import CurrentUser, SessionDep
-from team_bot.bots.service import can_use_bot
+from team_bot.bots.service import can_use_bot, can_view_bot
 from team_bot.chats.service import get_membership, open_dm
 from team_bot.models import Bot, Chat, ChatMember, Schedule, User
 from team_bot.schedules.service import (
@@ -21,6 +21,7 @@ from team_bot.schedules.service import (
 )
 
 router = APIRouter(prefix="/api/schedules", tags=["schedules"])
+bot_router = APIRouter(prefix="/api/bots", tags=["schedules"])
 
 Cron = Annotated[str, Field(min_length=9, max_length=100)]
 Zone = Annotated[str, Field(min_length=1, max_length=64)]
@@ -66,11 +67,18 @@ class ParseOut(BaseModel):
 
 
 class ScheduleOut(BaseModel):
-    """A task as listed to its owner."""
+    """A task as listed to a viewer.
+
+    ``owner_name`` is who assigned it; ``chat_*`` is where each run's output
+    goes. ``can_manage`` is true only for the assigner.
+    """
 
     id: int
     bot_id: int
     bot_name: str
+    owner_id: int
+    owner_name: str
+    can_manage: bool
     chat_id: int
     chat_kind: str
     chat_title: str
@@ -86,14 +94,18 @@ class ScheduleOut(BaseModel):
     created_at: datetime
 
 
-def _out(session: Session, s: Schedule) -> ScheduleOut:
+def _out(session: Session, s: Schedule, viewer: User) -> ScheduleOut:
     bot = session.get(Bot, s.bot_id)
     chat = session.get(Chat, s.chat_id)
+    owner = session.get(User, s.owner_id)
     title = chat.title if chat and chat.kind == "group" else (bot.name if bot else "")
     return ScheduleOut(
         id=s.id,
         bot_id=s.bot_id,
         bot_name=bot.name if bot else "",
+        owner_id=s.owner_id,
+        owner_name=owner.display_name if owner else "",
+        can_manage=s.owner_id == viewer.id,
         chat_id=s.chat_id,
         chat_kind=chat.kind if chat else "dm",
         chat_title=title,
@@ -147,7 +159,7 @@ def list_schedules(session: SessionDep, user: CurrentUser) -> list[ScheduleOut]:
     rows = session.scalars(
         select(Schedule).where(Schedule.owner_id == user.id).order_by(Schedule.id.desc())
     )
-    return [_out(session, s) for s in rows]
+    return [_out(session, s, user) for s in rows]
 
 
 @router.post("/parse")
@@ -181,7 +193,7 @@ def create_schedule(
     session.add(schedule)
     session.commit()
     request.app.state.scheduler.sync(schedule)
-    return _out(session, schedule)
+    return _out(session, schedule, user)
 
 
 @router.patch("/{schedule_id}")
@@ -196,7 +208,7 @@ def update_schedule(
     _validate(schedule.cron, schedule.timezone)
     session.commit()
     request.app.state.scheduler.sync(schedule)
-    return _out(session, schedule)
+    return _out(session, schedule, user)
 
 
 @router.delete("/{schedule_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -219,4 +231,21 @@ def run_now(
     schedule = _owned(session, schedule_id, user)
     run_schedule(request.app.state, schedule.id)
     session.refresh(schedule)
-    return _out(session, schedule)
+    return _out(session, schedule, user)
+
+
+@bot_router.get("/{bot_id}/schedules")
+def bot_schedules(bot_id: int, session: SessionDep, user: CurrentUser) -> list[ScheduleOut]:
+    """Lists a bot's tasks the caller may see, newest first.
+
+    The bot's owner sees every task; others see tasks they assigned or that
+    deliver to a chat they belong to.
+    """
+    bot = session.get(Bot, bot_id)
+    if bot is None or not can_view_bot(bot, user):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "bot_not_found")
+    query = select(Schedule).where(Schedule.bot_id == bot_id).order_by(Schedule.id.desc())
+    if bot.owner_id != user.id:
+        my_chats = select(ChatMember.chat_id).where(ChatMember.user_id == user.id)
+        query = query.where(or_(Schedule.owner_id == user.id, Schedule.chat_id.in_(my_chats)))
+    return [_out(session, s, user) for s in session.scalars(query)]

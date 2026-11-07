@@ -10,6 +10,7 @@ import asyncio
 import re
 import sys
 from collections.abc import Awaitable, Callable
+from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
 from sqlalchemy import or_, select
@@ -214,3 +215,135 @@ async def list_specs(state, run, args: dict) -> str:
             for s in specs
         ]
     return "\n".join(lines) if lines else "暂无可用规范"
+
+
+def _schedule_line(schedule, owner_name: str) -> str:
+    from team_bot.schedules.service import next_run
+
+    upcoming = next_run(schedule.cron, schedule.timezone) if schedule.enabled else None
+    when = (
+        upcoming.astimezone(_zone(schedule.timezone)).strftime("%m-%d %H:%M")
+        if upcoming
+        else "已暂停"
+    )
+    return (
+        f"- id={schedule.id}「{schedule.description or schedule.instruction}」"
+        f" cron={schedule.cron} {schedule.timezone}，下次 {when}，由 {owner_name} 指派"
+    )
+
+
+def _zone(name: str) -> ZoneInfo:
+    return ZoneInfo(name)
+
+
+@tool("create_schedule")
+async def create_schedule(state, run, args: dict) -> str:
+    """Schedules this bot to run an instruction in the current chat on a cron.
+
+    The human who sent the triggering message becomes the assigner.
+    """
+    from team_bot.models import Schedule, User
+    from team_bot.schedules.service import make_trigger, next_run
+
+    if run.trigger_user_id is None:
+        raise ToolError("只能在有人发起的对话中创建定时任务")
+    cron = str(args.get("cron", "")).strip()
+    timezone = str(args.get("timezone") or "Asia/Shanghai").strip()
+    instruction = str(args.get("instruction", "")).strip()
+    description = str(args.get("description", "")).strip()[:2000]
+    if not instruction or len(instruction) > 8000:
+        raise ToolError("缺少指令，或指令过长")
+    try:
+        make_trigger(cron, timezone)
+    except ValueError as exc:
+        raise ToolError(f"cron 或时区无效：{exc}") from exc
+    with state.session_factory() as session:
+        chat = session.get(Chat, run.chat_id)
+        bot = session.get(Bot, run.bot_id)
+        owner = session.get(User, run.trigger_user_id)
+        schedule = Schedule(
+            owner_id=owner.id,
+            bot_id=bot.id,
+            chat_id=chat.id,
+            project_id=chat.project_id,
+            description=description or instruction[:200],
+            cron=cron,
+            timezone=timezone,
+            instruction=instruction,
+        )
+        session.add(schedule)
+        session.commit()
+        state.scheduler.sync(schedule)
+        upcoming = next_run(cron, timezone)
+        when = upcoming.astimezone(_zone(timezone)).strftime("%Y-%m-%d %H:%M") if upcoming else "—"
+        post_message(
+            session,
+            state.hub,
+            chat,
+            kind="system",
+            content=(
+                f"{owner.display_name} 给 {bot.name} 安排了定时任务「{schedule.description}」"
+                f"（{cron}，{timezone}），下次 {when}，结果发到本会话"
+            ),
+            meta={"schedule_id": schedule.id},
+        )
+        audit(
+            session,
+            "schedule.created",
+            actor_id=owner.id,
+            bot_id=bot.id,
+            chat_id=chat.id,
+            schedule_id=schedule.id,
+        )
+        session.commit()
+        return f"已创建定时任务 id={schedule.id}，下次运行 {when}（{timezone}）"
+
+
+@tool("list_schedules")
+async def list_schedules(state, run, args: dict) -> str:
+    """Lists this bot's scheduled tasks that deliver to the current chat."""
+    from team_bot.models import Schedule, User
+
+    with state.session_factory() as session:
+        rows = session.scalars(
+            select(Schedule)
+            .where(Schedule.bot_id == run.bot_id, Schedule.chat_id == run.chat_id)
+            .order_by(Schedule.id)
+        ).all()
+        lines = [
+            _schedule_line(s, getattr(session.get(User, s.owner_id), "display_name", ""))
+            for s in rows
+        ]
+    return "\n".join(lines) if lines else "本会话里你还没有定时任务"
+
+
+@tool("cancel_schedule")
+async def cancel_schedule(state, run, args: dict) -> str:
+    """Deletes one of this bot's tasks in the current chat; only its assigner may."""
+    from team_bot.models import Schedule
+
+    try:
+        schedule_id = int(args.get("schedule_id"))
+    except (TypeError, ValueError) as exc:
+        raise ToolError("schedule_id 无效") from exc
+    with state.session_factory() as session:
+        schedule = session.get(Schedule, schedule_id)
+        if schedule is None or schedule.bot_id != run.bot_id or schedule.chat_id != run.chat_id:
+            raise ToolError("本会话里没有这个定时任务")
+        if schedule.owner_id != run.trigger_user_id:
+            raise ToolError("只有指派这个任务的人才能取消它")
+        label = schedule.description or schedule.instruction
+        session.delete(schedule)
+        chat = session.get(Chat, run.chat_id)
+        post_message(session, state.hub, chat, kind="system", content=f"定时任务「{label}」已取消")
+        audit(
+            session,
+            "schedule.deleted",
+            actor_id=run.trigger_user_id,
+            bot_id=run.bot_id,
+            chat_id=run.chat_id,
+            schedule_id=schedule_id,
+        )
+        session.commit()
+    state.scheduler.remove(schedule_id)
+    return f"已取消定时任务 id={schedule_id}"

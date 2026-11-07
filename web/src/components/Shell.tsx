@@ -14,7 +14,6 @@ import {Icon, type IconName} from './icons';
 export const NAV: {to: string; label: string; icon: IconName; admin?: boolean}[] = [
   {to: '/chats', label: '聊天', icon: 'chat'},
   {to: '/projects', label: '项目', icon: 'folder'},
-  {to: '/schedules', label: '定时任务', icon: 'clock'},
   {to: '/bots', label: 'Bot 市场', icon: 'bot'},
   {to: '/specs', label: '规范市场', icon: 'spec'},
   {to: '/env', label: '环境变量', icon: 'key'},
@@ -33,8 +32,8 @@ function NavItems({onNavigate}: {onNavigate?(): void}) {
             to={n.to}
             onClick={onNavigate}
             className={({isActive}) =>
-              `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
-                isActive ? 'bg-indigo-50 font-medium text-indigo-700' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              `flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm transition-colors ${
+                isActive ? 'bg-slate-100 font-medium text-slate-900' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
               }`
             }
           >
@@ -120,7 +119,7 @@ function UserBox() {
 /** Brand mark plus wordmark. */
 export function Logo({className = ''}: {className?: string}) {
   return (
-    <span className={`inline-flex items-center gap-2 text-base font-semibold text-indigo-600 ${className}`}>
+    <span className={`inline-flex items-center gap-2 text-base font-semibold tracking-tight text-slate-900 ${className}`}>
       <img src="/logo-mark.png" alt="" width={24} height={24} className="h-6 w-6" />
       team-bot
     </span>
@@ -134,7 +133,7 @@ export function Shell() {
   return (
     <RealtimeProvider>
     <div className="flex h-dvh overflow-hidden">
-      <aside className="hidden w-56 shrink-0 flex-col border-r border-slate-200 bg-white md:flex">
+      <aside className="hidden w-56 shrink-0 flex-col border-r border-slate-200 bg-slate-50 md:flex">
         <p className="px-4 py-4"><Logo /></p>
         <nav className="flex-1 overflow-y-auto px-2">
           <NavItems />
@@ -143,7 +142,7 @@ export function Shell() {
       </aside>
       {open && (
         <div className="fixed inset-0 z-40 md:hidden" role="dialog" aria-label="导航">
-          <div className="absolute inset-0 bg-slate-900/40" onClick={() => setOpen(false)} />
+          <div className="absolute inset-0 bg-black/50" onClick={() => setOpen(false)} />
           <aside className="absolute inset-y-0 left-0 flex w-64 flex-col bg-white shadow-xl">
             <p className="px-4 py-4"><Logo /></p>
             <nav className="flex-1 overflow-y-auto px-2">

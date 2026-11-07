@@ -17,7 +17,6 @@ import {ChatsRoute} from './pages/GroupChat';
 import {LoginPage} from './pages/LoginPage';
 import {ProjectsPage} from './pages/ProjectsPage';
 import {RegisterPage} from './pages/RegisterPage';
-import {SchedulesPage} from './pages/SchedulesPage';
 import {SpecsPage} from './pages/SpecsPage';
 import {VerifyEmailPage} from './pages/VerifyEmailPage';
 
@@ -64,7 +63,7 @@ export function AppRoutes() {
           <Route path="/chats" element={<ChatsRoute />} />
           <Route path="/chats/:id" element={<ChatsRoute />} />
           <Route path="/projects" element={<ProjectsPage />} />
-          <Route path="/schedules" element={<SchedulesPage />} />
+          <Route path="/schedules" element={<Navigate to="/bots" replace />} />
           <Route path="/status" element={<Home />} />
           <Route path="/bots" element={<BotsPage />} />
           <Route path="/bots/new" element={<BotEditorPage />} />

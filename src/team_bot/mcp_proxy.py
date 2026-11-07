@@ -67,3 +67,35 @@ async def list_specs() -> str:
 
 if __name__ == "__main__":
     server.run()
+
+
+@server.tool()
+async def create_schedule(
+    cron: str, instruction: str, description: str = "", timezone: str = "Asia/Shanghai"
+) -> str:
+    """Schedules yourself to run ``instruction`` in this chat on a cron.
+
+    Use when someone asks you to do something on a recurring or future time
+    ("每个工作日 9 点…", "明天下午 3 点提醒…"). The requester becomes the
+    assigner, and each run's reply is posted to this chat.
+
+    Args:
+        cron: Five-field crontab (minute hour day month weekday) in ``timezone``.
+        instruction: Full, self-contained prompt you will receive on each run.
+        description: The requester's wording, shown in your schedule list.
+        timezone: IANA zone; keep the default unless the requester says otherwise.
+    """
+    args = {"cron": cron, "instruction": instruction, "description": description}
+    return await _forward("create_schedule", {**args, "timezone": timezone})
+
+
+@server.tool()
+async def list_schedules() -> str:
+    """Lists your scheduled tasks that post to this chat, with their ids."""
+    return await _forward("list_schedules", {})
+
+
+@server.tool()
+async def cancel_schedule(schedule_id: int) -> str:
+    """Cancels one of your scheduled tasks in this chat; only its assigner may."""
+    return await _forward("cancel_schedule", {"schedule_id": schedule_id})
