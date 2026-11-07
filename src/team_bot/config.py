@@ -24,6 +24,18 @@ class Settings(BaseSettings):
         host: Interface the HTTP server binds to.
         port: Port the HTTP server listens on.
         web_dist: Directory of the built frontend; served at ``/`` if present.
+        public_url: Externally reachable base URL, used in emailed links.
+            Defaults to ``http://{host}:{port}``.
+        secret_key: Key signing JWTs. Generated into ``home/secret.key`` if unset.
+        access_token_minutes: Lifetime of access tokens.
+        refresh_token_days: Lifetime of refresh tokens.
+        smtp_host: SMTP server; when unset, emails are printed to the console.
+        smtp_port: SMTP port.
+        smtp_user: SMTP login, if the server requires authentication.
+        smtp_password: SMTP password.
+        smtp_from: Sender address for instance emails.
+        smtp_starttls: Whether to upgrade the connection with STARTTLS.
+        smtp_ssl: Whether to connect over implicit TLS (usually port 465).
     """
 
     model_config = SettingsConfigDict(env_prefix="TEAM_BOT_", env_file=".env", extra="ignore")
@@ -33,6 +45,17 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8765
     web_dist: Path = Path(__file__).resolve().parents[2] / "web" / "dist"
+    public_url: str | None = None
+    secret_key: str | None = None
+    access_token_minutes: int = 30
+    refresh_token_days: int = 30
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_user: str | None = None
+    smtp_password: str | None = None
+    smtp_from: str | None = None
+    smtp_starttls: bool = True
+    smtp_ssl: bool = False
 
     @property
     def resolved_database_url(self) -> str:
@@ -40,6 +63,11 @@ class Settings(BaseSettings):
         if self.database_url:
             return self.database_url
         return f"sqlite:///{self.home / 'team-bot.db'}"
+
+    @property
+    def resolved_public_url(self) -> str:
+        """Returns the public base URL without a trailing slash."""
+        return (self.public_url or f"http://{self.host}:{self.port}").rstrip("/")
 
 
 @lru_cache

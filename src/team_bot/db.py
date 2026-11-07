@@ -1,12 +1,12 @@
 """Database engine, session factory and declarative base."""
 
 from collections.abc import Iterator
-from functools import lru_cache
+from datetime import UTC, datetime
 
-from sqlalchemy import Engine, MetaData, create_engine, event
+from fastapi import Request
+from sqlalchemy import DateTime, Engine, MetaData, create_engine, event
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
-
-from team_bot.config import get_settings
+from sqlalchemy.types import TypeDecorator
 
 # Deterministic constraint names keep Alembic autogenerate stable across backends.
 _NAMING_CONVENTION = {
@@ -22,6 +22,36 @@ class Base(DeclarativeBase):
     """Declarative base for all ORM models."""
 
     metadata = MetaData(naming_convention=_NAMING_CONVENTION)
+
+
+class UtcDateTime(TypeDecorator[datetime]):
+    """Timezone-aware UTC datetime that round-trips through SQLite.
+
+    SQLite drops tzinfo on read; this type re-attaches UTC so comparisons with
+    ``datetime.now(UTC)`` never mix naive and aware values.
+    """
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        """Normalizes aware datetimes to UTC and rejects naive ones."""
+        if value is not None:
+            if value.tzinfo is None:
+                raise ValueError("naive datetime; use datetime.now(UTC)")
+            value = value.astimezone(UTC)
+        return value
+
+    def process_result_value(self, value, dialect):
+        """Re-attaches UTC to values read back without tzinfo."""
+        if value is not None and value.tzinfo is None:
+            value = value.replace(tzinfo=UTC)
+        return value
+
+
+def utcnow() -> datetime:
+    """Returns the current time as an aware UTC datetime."""
+    return datetime.now(UTC)
 
 
 def make_engine(url: str) -> Engine:
@@ -44,24 +74,26 @@ def make_engine(url: str) -> Engine:
     return engine
 
 
-@lru_cache
-def get_engine() -> Engine:
-    """Returns the process-wide engine built from settings."""
-    settings = get_settings()
-    settings.home.mkdir(parents=True, exist_ok=True)
-    return make_engine(settings.resolved_database_url)
+def make_session_factory(engine: Engine) -> sessionmaker[Session]:
+    """Creates the session factory used for requests.
+
+    Args:
+        engine: Engine to bind sessions to.
+
+    Returns:
+        A session factory that keeps objects usable after commit.
+    """
+    return sessionmaker(bind=engine, expire_on_commit=False)
 
 
-@lru_cache
-def _session_factory() -> sessionmaker[Session]:
-    return sessionmaker(bind=get_engine(), expire_on_commit=False)
+def get_session(request: Request) -> Iterator[Session]:
+    """FastAPI dependency yielding a session from the app's factory.
 
-
-def get_session() -> Iterator[Session]:
-    """FastAPI dependency yielding a database session.
+    Args:
+        request: Incoming request; its app carries ``state.session_factory``.
 
     Yields:
         A session that is closed when the request finishes.
     """
-    with _session_factory()() as session:
+    with request.app.state.session_factory() as session:
         yield session

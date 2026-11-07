@@ -46,3 +46,18 @@ def test_cli_version():
     result = CliRunner().invoke(cli_app, ["version"])
     assert result.exit_code == 0
     assert __version__ in result.output
+
+
+def test_cli_verify_user(settings, client, monkeypatch):
+    client.post(
+        "/api/auth/register", json={"email": "a@x.com", "password": "12345678", "display_name": "A"}
+    )
+    client.post(
+        "/api/auth/register", json={"email": "b@x.com", "password": "12345678", "display_name": "B"}
+    )
+    monkeypatch.setattr("team_bot.cli.get_settings", lambda: settings)
+    result = CliRunner().invoke(cli_app, ["verify-user", "B@x.com"])
+    assert result.exit_code == 0, result.output
+    login = {"email": "b@x.com", "password": "12345678"}
+    assert client.post("/api/auth/login", json=login).status_code == 200
+    assert CliRunner().invoke(cli_app, ["verify-user", "ghost@x.com"]).exit_code == 1

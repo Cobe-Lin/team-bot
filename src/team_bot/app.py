@@ -1,24 +1,46 @@
 """FastAPI application factory."""
 
+from datetime import timedelta
+
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from team_bot import __version__
+from team_bot.auth.routes import admin_router
+from team_bot.auth.routes import router as auth_router
+from team_bot.auth.security import TokenService, load_secret_key
 from team_bot.config import Settings, get_settings
+from team_bot.db import make_engine, make_session_factory
+from team_bot.mailer import Mailer, mailer_from_settings
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -> FastAPI:
     """Creates the HTTP application.
+
+    The database schema must already be migrated (``team-bot start`` does it).
 
     Args:
         settings: Optional settings override, mainly for tests.
+        mailer: Optional mailer override; defaults to SMTP or console per settings.
 
     Returns:
         The configured FastAPI app.
     """
     settings = settings or get_settings()
+    settings.home.mkdir(parents=True, exist_ok=True)
     app = FastAPI(title="team-bot", version=__version__)
+    app.state.settings = settings
+    app.state.engine = make_engine(settings.resolved_database_url)
+    app.state.session_factory = make_session_factory(app.state.engine)
+    app.state.tokens = TokenService(
+        load_secret_key(settings.secret_key, settings.home),
+        access_ttl=timedelta(minutes=settings.access_token_minutes),
+        refresh_ttl=timedelta(days=settings.refresh_token_days),
+    )
+    app.state.mailer = mailer or mailer_from_settings(settings)
+    app.include_router(auth_router)
+    app.include_router(admin_router)
 
     @app.get("/api/health")
     def health() -> dict[str, str]:

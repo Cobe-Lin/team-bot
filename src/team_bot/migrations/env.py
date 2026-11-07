@@ -2,6 +2,7 @@
 
 from alembic import context
 
+import team_bot.models  # noqa: F401  (registers tables)
 from team_bot.db import Base, make_engine
 
 config = context.config

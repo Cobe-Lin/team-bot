@@ -2,9 +2,13 @@
 
 import typer
 import uvicorn
+from sqlalchemy import select
 
 from team_bot import __version__, migrate
+from team_bot.auth import service
 from team_bot.config import get_settings
+from team_bot.db import make_engine, make_session_factory
+from team_bot.models import User
 
 app = typer.Typer(help="team-bot: human-like bots for your team.", no_args_is_help=True)
 
@@ -22,6 +26,20 @@ def migrate_db() -> None:
     settings.home.mkdir(parents=True, exist_ok=True)
     migrate.upgrade(settings.resolved_database_url)
     typer.echo(f"Database ready: {settings.resolved_database_url}")
+
+
+@app.command()
+def verify_user(email: str = typer.Argument(..., help="Email of the account to verify.")) -> None:
+    """Marks an account's email as verified (useful without SMTP)."""
+    settings = get_settings()
+    factory = make_session_factory(make_engine(settings.resolved_database_url))
+    with factory() as session:
+        user = session.scalar(select(User).where(User.email == email.strip().lower()))
+        if user is None:
+            typer.secho(f"No account for {email}", fg="red", err=True)
+            raise typer.Exit(1)
+        service.mark_verified(session, user)
+    typer.echo(f"Verified {user.email}")
 
 
 @app.command()
