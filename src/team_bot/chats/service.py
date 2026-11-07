@@ -80,3 +80,30 @@ def broadcast_update(session: Session, hub, msg: Message) -> None:
         member_user_ids(session, msg.chat_id),
         {"type": "message.updated", "message": message_dict(session, msg)},
     )
+
+
+def open_dm(session: Session, user_id: int, bot_id: int, project_id: int | None = None) -> Chat:
+    """Returns the user's DM with a bot for a project (or none), creating it if needed."""
+    mine = select(ChatMember.chat_id).where(ChatMember.user_id == user_id)
+    chat = session.scalar(
+        select(Chat)
+        .join(ChatMember, ChatMember.chat_id == Chat.id)
+        .where(
+            Chat.kind == "dm",
+            Chat.id.in_(mine),
+            ChatMember.bot_id == bot_id,
+            Chat.project_id.is_(None) if project_id is None else Chat.project_id == project_id,
+        )
+    )
+    if chat is None:
+        chat = Chat(kind="dm", title="", project_id=project_id, created_by=user_id)
+        session.add(chat)
+        session.flush()
+        session.add_all(
+            [
+                ChatMember(chat_id=chat.id, user_id=user_id),
+                ChatMember(chat_id=chat.id, bot_id=bot_id, added_by=user_id),
+            ]
+        )
+        session.commit()
+    return chat

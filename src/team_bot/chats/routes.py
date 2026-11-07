@@ -29,6 +29,7 @@ from team_bot.chats.service import (
     get_membership,
     member_user_ids,
     message_dict,
+    open_dm,
     post_message,
 )
 from team_bot.models import (
@@ -245,31 +246,7 @@ def create_chat(body: ChatIn, request: Request, session: SessionDep, user: Curre
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="bot_not_found")
     if body.project_id is not None:
         get_accessible_project(session, body.project_id, user)
-    mine = select(ChatMember.chat_id).where(ChatMember.user_id == user.id)
-    existing = session.scalar(
-        select(Chat)
-        .join(ChatMember, ChatMember.chat_id == Chat.id)
-        .where(
-            Chat.kind == "dm",
-            Chat.id.in_(mine),
-            ChatMember.bot_id == bot.id,
-            Chat.project_id.is_(None)
-            if body.project_id is None
-            else Chat.project_id == body.project_id,
-        )
-    )
-    chat = existing
-    if chat is None:
-        chat = Chat(kind="dm", title="", project_id=body.project_id, created_by=user.id)
-        session.add(chat)
-        session.flush()
-        session.add_all(
-            [
-                ChatMember(chat_id=chat.id, user_id=user.id),
-                ChatMember(chat_id=chat.id, bot_id=bot.id, added_by=user.id),
-            ]
-        )
-        session.commit()
+    chat = open_dm(session, user.id, bot.id, body.project_id)
     return chat_detail(request, session, chat, get_membership(session, chat.id, user.id))
 
 

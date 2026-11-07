@@ -210,3 +210,31 @@ export interface AuditEntry {
   detail: Record<string, unknown>;
   created_at: string;
 }
+
+/** A cron-triggered instruction for a bot. */
+export interface Schedule {
+  id: number;
+  bot_id: number;
+  bot_name: string;
+  chat_id: number;
+  chat_kind: 'dm' | 'group';
+  chat_title: string;
+  project_id: number | null;
+  description: string;
+  cron: string;
+  timezone: string;
+  instruction: string;
+  enabled: boolean;
+  last_run_at: string | null;
+  last_status: string | null;
+  next_run_at: string | null;
+  created_at: string;
+}
+
+/** The tool model's reading of a plain-language schedule. */
+export interface ScheduleProposal {
+  cron: string;
+  timezone: string;
+  instruction: string;
+  next_run_at: string | null;
+}

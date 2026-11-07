@@ -30,6 +30,8 @@ from team_bot.harness.routes import router as harness_router
 from team_bot.instance.settings import router as instance_router
 from team_bot.mailer import Mailer, mailer_from_settings
 from team_bot.projects.routes import router as projects_router
+from team_bot.schedules.routes import router as schedules_router
+from team_bot.schedules.service import Scheduler
 from team_bot.specs.presets import seed_spec_presets
 from team_bot.specs.routes import router as specs_router
 from team_bot.tools.registry import mcp_specs
@@ -44,7 +46,9 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     loop = asyncio.get_running_loop()
     app.state.hub.bind(loop)
     app.state.runner.bind(loop)
+    app.state.scheduler.start()
     yield
+    app.state.scheduler.shutdown()
     await app.state.runner.shutdown()
 
 
@@ -78,6 +82,7 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
     app.state.hub = Hub()
     app.state.runner = ChatRunner(app.state)
     app.state.broker = Broker(app.state)
+    app.state.scheduler = Scheduler(app.state)
     app.state.runner.approver_factory = app.state.broker.approver
     app.state.runner.mcp_factory = lambda run: mcp_specs(app.state, run)
     routers = (
@@ -91,6 +96,7 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
         projects_router,
         chats_router,
         danger_router,
+        schedules_router,
         ws_router,
     )
     for router in routers:

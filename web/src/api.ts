@@ -69,6 +69,10 @@ const ERROR_MESSAGES: Record<string, string> = {
   approval_not_found: '审批不存在',
   approval_closed: '该审批已被处理',
   grant_not_found: '授权不存在或已撤销',
+  schedule_not_found: '定时任务不存在',
+  invalid_cron: 'cron 表达式或时区无效',
+  bot_not_in_chat: '该 Bot 不在目标群聊中',
+  schedule_parse_failed: '没能理解这段描述，请换个说法或直接填写 cron',
 };
 
 /** Error raised for non-2xx API responses. */

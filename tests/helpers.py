@@ -1,5 +1,7 @@
 """Shared helpers for chat-related API tests."""
 
+import time
+
 
 def make_bot(client, headers, **kw):
     resp = client.post(
@@ -29,3 +31,30 @@ def send(client, headers, chat_id, content, **kw):
 
 def messages(client, headers, chat_id):
     return client.get(f"/api/chats/{chat_id}/messages", headers=headers).json()
+
+
+def wait_for(fn, timeout=5.0):
+    """Polls ``fn`` until it returns something truthy."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if result := fn():
+            return result
+        time.sleep(0.02)
+    raise AssertionError("condition not met in time")
+
+
+def pending_card(client, headers, chat_id):
+    def find():
+        cards = [
+            m
+            for m in messages(client, headers, chat_id)
+            if m["kind"] == "approval" and m["meta"]["status"] == "pending"
+        ]
+        return cards[-1] if cards else None
+
+    return wait_for(find)
+
+
+def last_reply(client, headers, chat_id):
+    texts = [m for m in messages(client, headers, chat_id) if m["bot_id"] and m["kind"] == "text"]
+    return texts[-1]

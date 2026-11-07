@@ -1,40 +1,8 @@
 """Permission broker, approval cards, bypass grants, secrets and audit."""
 
 import json
-import time
 
-import pytest
-from helpers import make_bot, messages, open_dm, send, settle
-
-from team_bot.harness import fake as fake_module
-from team_bot.tools.registry import ToolError, call_tool
-
-
-def wait_for(fn, timeout=5.0):
-    """Polls ``fn`` until it returns something truthy."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if result := fn():
-            return result
-        time.sleep(0.02)
-    raise AssertionError("condition not met in time")
-
-
-def pending_card(client, headers, chat_id):
-    def find():
-        cards = [
-            m
-            for m in messages(client, headers, chat_id)
-            if m["kind"] == "approval" and m["meta"]["status"] == "pending"
-        ]
-        return cards[-1] if cards else None
-
-    return wait_for(find)
-
-
-def last_reply(client, headers, chat_id):
-    texts = [m for m in messages(client, headers, chat_id) if m["bot_id"] and m["kind"] == "text"]
-    return texts[-1]
+from helpers import last_reply, make_bot, messages, open_dm, pending_card, send, settle
 
 
 def test_dangerous_shell_waits_for_approval_and_bypass(client, alice, bob, fake):
@@ -138,22 +106,6 @@ def test_project_rules_can_disable_builtins(client, alice, fake):
     send(client, alice, group["id"], "@Coder !sh rm junk")
     settle(client)
     assert not [m for m in messages(client, alice, group["id"]) if m["kind"] == "approval"]
-
-
-@pytest.fixture
-def inproc_mcp(client, monkeypatch):
-    """Routes the fake driver's ``!mcp`` calls straight to the tool registry."""
-
-    async def call(req, arg):
-        tool, _, raw = arg.partition(" ")
-        token = req.mcp[0].env["TEAM_BOT_RUN_TOKEN"]
-        run = client.app.state.runner.run_for_token(token)
-        try:
-            return f"[mcp {tool}: {await call_tool(client.app.state, run, tool, json.loads(raw or '{}'))}]"
-        except ToolError as exc:
-            return f"[mcp {tool} error: {exc}]"
-
-    monkeypatch.setattr(fake_module, "_call_mcp", call)
 
 
 def test_get_secret_requires_approval_and_is_audited(client, alice, fake, inproc_mcp):

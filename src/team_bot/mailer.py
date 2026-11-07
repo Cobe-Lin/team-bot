@@ -5,6 +5,7 @@ import smtplib
 import ssl
 from dataclasses import dataclass, field
 from email.message import EmailMessage
+from email.utils import formataddr
 from typing import Protocol
 
 from team_bot.config import Settings
@@ -14,11 +15,16 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class Mail:
-    """An outgoing plain-text email."""
+    """An outgoing plain-text email.
+
+    Attributes:
+        sender_name: Optional display name for the From header.
+    """
 
     to: str
     subject: str
     body: str
+    sender_name: str | None = None
 
 
 class Mailer(Protocol):
@@ -38,7 +44,8 @@ class ConsoleMailer:
     def send(self, mail: Mail) -> None:
         """Logs the email at WARNING so it shows with default log settings."""
         logger.warning(
-            "SMTP not configured; email not sent.\n  To: %s\n  Subject: %s\n\n%s",
+            "SMTP not configured; email not sent.\n  From: %s\n  To: %s\n  Subject: %s\n\n%s",
+            mail.sender_name or "team-bot",
             mail.to,
             mail.subject,
             mail.body,
@@ -66,7 +73,9 @@ class SmtpMailer:
             OSError: If the connection fails.
         """
         msg = EmailMessage()
-        msg["From"] = self.sender
+        msg["From"] = (
+            formataddr((mail.sender_name, self.sender)) if mail.sender_name else self.sender
+        )
         msg["To"] = mail.to
         msg["Subject"] = mail.subject
         msg.set_content(mail.body)

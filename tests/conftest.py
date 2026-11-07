@@ -1,3 +1,4 @@
+import json
 import re
 
 import pytest
@@ -6,7 +7,9 @@ from fastapi.testclient import TestClient
 from team_bot import migrate
 from team_bot.app import create_app
 from team_bot.config import Settings
+from team_bot.harness import fake as fake_module
 from team_bot.mailer import Mail
+from team_bot.tools.registry import ToolError, call_tool
 
 
 class FakeMailer:
@@ -75,3 +78,19 @@ def fake(client):
     driver = FakeDriver()
     client.app.state.harnesses = HarnessRegistry([driver])
     return driver
+
+
+@pytest.fixture
+def inproc_mcp(client, monkeypatch):
+    """Routes the fake driver's ``!mcp`` calls straight to the tool registry."""
+
+    async def call(req, arg):
+        tool, _, raw = arg.partition(" ")
+        token = req.mcp[0].env["TEAM_BOT_RUN_TOKEN"]
+        run = client.app.state.runner.run_for_token(token)
+        try:
+            return f"[mcp {tool}: {await call_tool(client.app.state, run, tool, json.loads(raw or '{}'))}]"
+        except ToolError as exc:
+            return f"[mcp {tool} error: {exc}]"
+
+    monkeypatch.setattr(fake_module, "_call_mcp", call)

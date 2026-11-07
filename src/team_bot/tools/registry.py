@@ -6,14 +6,18 @@ tools ask the permission broker themselves, so approval does not depend on
 whether the agent CLI routes MCP calls through its permission hook.
 """
 
+import asyncio
+import re
 import sys
 from collections.abc import Awaitable, Callable
 
 from sqlalchemy import select
 
+from team_bot.bots.service import get_smtp
 from team_bot.danger.broker import TEAM_BOT_MCP, audit
 from team_bot.envvars.service import decrypt_value
 from team_bot.harness.base import McpServerSpec, ToolRequest
+from team_bot.mailer import Mail, Mailer, SmtpMailer
 from team_bot.models import Bot, ChatMember, EnvVar
 
 
@@ -89,3 +93,56 @@ async def get_secret(state, run, args: dict) -> str:
         audit(session, "secret.read", bot_id=run.bot_id, chat_id=run.chat_id, name=name)
         session.commit()
         return decrypt_value(state.cipher, var)
+
+
+_EMAIL_RE = re.compile(r"^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$")
+
+
+def _bot_mailer(state, bot: Bot) -> tuple[Mailer, str | None]:
+    """Returns the bot's own SMTP mailer, else the instance mailer with its name."""
+    smtp = get_smtp(state.cipher, bot)
+    if smtp and smtp.get("host"):
+        mailer = SmtpMailer(
+            host=smtp["host"],
+            port=int(smtp.get("port") or 587),
+            sender=bot.email or smtp.get("user") or f"{bot.name}@{smtp['host']}",
+            user=smtp.get("user") or None,
+            password=smtp.get("password") or None,
+            starttls=bool(smtp.get("starttls", True)),
+            use_ssl=bool(smtp.get("ssl", False)),
+        )
+        return mailer, bot.name
+    return state.mailer, bot.name
+
+
+@tool("send_email")
+async def send_email(state, run, args: dict) -> str:
+    """Sends a plain-text email as the bot, after approval."""
+    raw = args.get("to") or []
+    to = [str(x).strip() for x in ([raw] if isinstance(raw, str) else raw) if str(x).strip()]
+    subject = str(args.get("subject", "")).strip()
+    body = str(args.get("body", ""))
+    if not to or len(to) > 20 or not all(_EMAIL_RE.match(x) for x in to):
+        raise ToolError("收件人地址无效")
+    if not subject:
+        raise ToolError("缺少邮件主题")
+    await ask(
+        state,
+        run,
+        "send_email",
+        {"to": to, "subject": subject},
+        f"发邮件给 {', '.join(to)}，主题「{subject}」",
+    )
+    with state.session_factory() as session:
+        bot = session.get(Bot, run.bot_id)
+        mailer, sender_name = _bot_mailer(state, bot)
+    try:
+        for address in to:
+            mail = Mail(to=address, subject=subject, body=body, sender_name=sender_name)
+            await asyncio.to_thread(mailer.send, mail)
+    except Exception as exc:  # noqa: BLE001 - reported to the agent
+        raise ToolError(f"邮件发送失败：{exc}") from exc
+    with state.session_factory() as session:
+        audit(session, "email.sent", bot_id=run.bot_id, chat_id=run.chat_id, to=to, subject=subject)
+        session.commit()
+    return f"已发送邮件给 {', '.join(to)}"
