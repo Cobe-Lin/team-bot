@@ -1,0 +1,32 @@
+web/src/components/ui.tsx
+  s_91539652c6fb69::t_46d81a981f2483 193-201,220-221,224,231-237,249-257,259-260,277
+  s_91539652c6fb69::t_04368f0036fb38 13
+web/src/pages/ChatsPage.tsx
+  s_91539652c6fb69::t_f779d41c6100ca 600
+web/src/pages/GroupChat.tsx
+  s_91539652c6fb69::t_f779d41c6100ca 281
+web/src/App.tsx
+  s_91539652c6fb69::t_515d4c386ab0a1 28
+web/src/pages/BotEditorPage.tsx
+  s_91539652c6fb69::t_515d4c386ab0a1 240-249,256,354,385
+web/src/pages/nav.test.tsx
+  s_91539652c6fb69::t_1fc313a6e734fc 1-81
+web/src/pages/BotsPage.tsx
+  s_91539652c6fb69::t_515d4c386ab0a1 5,33-36
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "770e405617b9853459e37e7013c33ebff1c070a7",
+  "prompts": {},
+  "sessions": {
+    "s_91539652c6fb69": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "99f5fd49-9ce6-44ab-aa2a-b86b213b575b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
