@@ -71,6 +71,7 @@ def post_message(session: Session, hub, chat: Chat, **fields) -> Message:
         member_user_ids(session, chat.id),
         {"type": "message.created", "message": message_dict(session, msg)},
     )
+    hub.message_created(session, msg)
     return msg
 
 

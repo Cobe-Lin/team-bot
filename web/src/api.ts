@@ -35,6 +35,7 @@ export interface RegisterResponse {
 const ERROR_MESSAGES: Record<string, string> = {
   invalid_credentials: '邮箱或密码错误',
   email_not_verified: '邮箱尚未验证，请先查收验证邮件',
+  too_many_attempts: '登录失败次数过多，请 15 分钟后再试',
   email_taken: '该邮箱已注册',
   invalid_token: '验证链接无效或已过期',
   not_authenticated: '登录已失效，请重新登录',

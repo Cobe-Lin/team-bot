@@ -1,5 +1,7 @@
 """Command line interface: ``team-bot``."""
 
+import os
+
 import typer
 import uvicorn
 from sqlalchemy import select
@@ -9,6 +11,7 @@ from team_bot.auth import service
 from team_bot.config import get_settings
 from team_bot.db import make_engine, make_session_factory
 from team_bot.models import User
+from team_bot.tunnel import TunnelError, start_tunnel
 
 app = typer.Typer(help="team-bot: human-like bots for your team.", no_args_is_help=True)
 
@@ -47,6 +50,9 @@ def start(
     host: str | None = typer.Option(None, help="Interface to bind; defaults to settings."),
     port: int | None = typer.Option(None, help="Port to listen on; defaults to settings."),
     reload: bool = typer.Option(False, help="Auto-reload on code changes (development)."),
+    tunnel: bool = typer.Option(
+        False, help="Expose the server on a public https URL via a Cloudflare quick tunnel."
+    ),
 ) -> None:
     """Migrates the database and starts the server."""
     settings = get_settings()
@@ -55,8 +61,24 @@ def start(
     port = port or settings.port
     if not (settings.web_dist / "index.html").is_file():
         typer.secho("Frontend not built; run `pnpm -C web build` to serve the UI.", fg="yellow")
+    proc = None
+    if tunnel:
+        try:
+            proc, url = start_tunnel(port)
+        except TunnelError as exc:
+            typer.secho(str(exc), fg="red", err=True)
+            raise typer.Exit(1) from exc
+        if not settings.public_url:
+            # Emailed links and secure cookies should use the tunnel address.
+            os.environ["TEAM_BOT_PUBLIC_URL"] = url
+            get_settings.cache_clear()
+        typer.secho(f"Public URL: {url}", fg="green")
     typer.echo(f"team-bot {__version__} listening on http://{host}:{port}")
-    uvicorn.run("team_bot.app:create_app", factory=True, host=host, port=port, reload=reload)
+    try:
+        uvicorn.run("team_bot.app:create_app", factory=True, host=host, port=port, reload=reload)
+    finally:
+        if proc is not None:
+            proc.terminate()
 
 
 if __name__ == "__main__":

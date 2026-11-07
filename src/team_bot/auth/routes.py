@@ -122,10 +122,20 @@ def login(
     session: SessionDep,
     tokens: TokensDep,
 ) -> TokenResponse:
-    """Exchanges email and password for an access token and refresh cookie."""
+    """Exchanges email and password for an access token and refresh cookie.
+
+    Repeated failures for the same email and client address are refused with
+    429 for a while (``login_rate_limit`` per 15 minutes).
+    """
+    limiter = request.app.state.login_limiter
+    key = f"{body.email.lower()}|{request.client.host if request.client else ''}"
+    if limiter.blocked(key):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail="too_many_attempts")
     user = session.scalar(select(User).where(User.email == body.email))
     if not verify_password(user.password_hash if user else DUMMY_PASSWORD_HASH, body.password):
+        limiter.fail(key)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="invalid_credentials")
+    limiter.reset(key)
     if not user.is_verified:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="email_not_verified")
     return _start_session(request, response, tokens, user)

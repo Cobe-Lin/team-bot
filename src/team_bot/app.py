@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from team_bot import __version__
+from team_bot.auth.ratelimit import LoginLimiter
 from team_bot.auth.routes import admin_router
 from team_bot.auth.routes import router as auth_router
 from team_bot.auth.security import TokenService, load_secret_key
@@ -32,6 +33,8 @@ from team_bot.harness.routes import router as harness_router
 from team_bot.instance.settings import router as instance_router
 from team_bot.mailer import Mailer, mailer_from_settings
 from team_bot.projects.routes import router as projects_router
+from team_bot.push.routes import router as push_router
+from team_bot.push.service import Pusher
 from team_bot.schedules.routes import router as schedules_router
 from team_bot.schedules.service import Scheduler
 from team_bot.specs.presets import seed_spec_presets
@@ -78,6 +81,7 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
         access_ttl=timedelta(minutes=settings.access_token_minutes),
         refresh_ttl=timedelta(days=settings.refresh_token_days),
     )
+    app.state.login_limiter = LoginLimiter(settings.login_rate_limit)
     app.state.mailer = mailer or mailer_from_settings(settings)
     app.state.cipher = Cipher(load_master_key(settings.encryption_key, settings.home))
     app.state.harnesses = default_registry(fake=settings.fake_harness)
@@ -86,6 +90,8 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
     app.state.runner = ChatRunner(app.state)
     app.state.broker = Broker(app.state)
     app.state.scheduler = Scheduler(app.state)
+    app.state.pusher = Pusher(app.state)
+    app.state.hub.listeners.append(app.state.pusher.on_message)
     app.state.runner.approver_factory = app.state.broker.approver
     app.state.runner.mcp_factory = lambda run: mcp_specs(app.state, run)
     routers = (
@@ -101,6 +107,7 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
         danger_router,
         schedules_router,
         drafts_router,
+        push_router,
         ws_router,
     )
     for router in routers:

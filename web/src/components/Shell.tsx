@@ -2,10 +2,11 @@
  * @fileoverview Signed-in layout: sidebar navigation on wide screens, a top
  * bar with a slide-in drawer on phones.
  */
-import {useState} from 'react';
+import {useEffect, useState} from 'react';
 import {NavLink, Outlet, useLocation} from 'react-router';
 
 import {useAuth} from '../auth';
+import {currentSubscription, disablePush, enablePush, pushSupported} from '../push';
 import {RealtimeProvider} from '../realtime';
 import {Icon, type IconName} from './icons';
 
@@ -46,14 +47,68 @@ function NavItems({onNavigate}: {onNavigate?(): void}) {
   );
 }
 
+/** Bell button that turns browser notifications on or off for this device. */
+export function PushToggle() {
+  const {authed} = useAuth();
+  const [on, setOn] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!pushSupported()) return;
+    currentSubscription().then(
+      (sub) => setOn(sub !== null),
+      () => setOn(false),
+    );
+  }, []);
+
+  if (!pushSupported()) return null;
+
+  const toggle = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      if (on) {
+        await disablePush(authed);
+        setOn(false);
+      } else {
+        await enablePush(authed);
+        setOn(true);
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const label = on ? '关闭通知' : '开启通知';
+  return (
+    <button
+      type="button"
+      onClick={toggle}
+      disabled={busy || on === null}
+      aria-pressed={on ?? false}
+      aria-label={label}
+      title={error ?? (on ? '已开启审批与 @ 提醒，点击关闭' : '开启审批与 @ 提醒')}
+      className={`shrink-0 cursor-pointer rounded-md p-1.5 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50 ${
+        error ? 'text-red-700' : on ? 'text-indigo-700' : 'text-slate-600'
+      }`}
+    >
+      <Icon name="bell" size={18} />
+    </button>
+  );
+}
+
 function UserBox() {
   const {user, logout} = useAuth();
   return (
     <div className="flex items-center justify-between gap-2 border-t border-slate-200 px-3 py-3">
-      <div className="min-w-0">
+      <div className="min-w-0 flex-1">
         <p className="truncate text-sm font-medium">{user?.display_name}</p>
         <p className="truncate text-xs text-slate-500">{user?.email}</p>
       </div>
+      <PushToggle />
       <button onClick={logout} className="shrink-0 cursor-pointer rounded-md px-2 py-1 text-sm text-slate-500 hover:bg-slate-100 hover:text-slate-900">
         退出
       </button>

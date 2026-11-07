@@ -3,11 +3,14 @@
 import asyncio
 import contextlib
 import json
+import logging
 import threading
 from collections import defaultdict
 from collections.abc import Iterable
 
 from fastapi import WebSocket
+
+logger = logging.getLogger(__name__)
 
 
 class Hub:
@@ -22,6 +25,7 @@ class Hub:
         self._queues: dict[int, set[asyncio.Queue]] = defaultdict(set)
         self._loop: asyncio.AbstractEventLoop | None = None
         self._lock = threading.Lock()
+        self.listeners: list = []
 
     def bind(self, loop: asyncio.AbstractEventLoop) -> None:
         """Sets the event loop that owns the connections."""
@@ -36,6 +40,17 @@ class Hub:
             queues = [q for uid in set(user_ids) for q in self._queues.get(uid, ())]
         for q in queues:
             self._call(_offer, q, data)
+
+    def message_created(self, session, msg) -> None:
+        """Runs listeners (e.g. Web Push) for a newly persisted message.
+
+        Listener failures are logged and never affect the sender.
+        """
+        for listener in self.listeners:
+            try:
+                listener(session, msg)
+            except Exception:  # noqa: BLE001
+                logger.exception("Message listener failed")
 
     def online(self, user_id: int) -> bool:
         """Whether the user has at least one open connection."""
