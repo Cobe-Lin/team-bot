@@ -35,3 +35,26 @@ def mailer():
 @pytest.fixture
 def client(settings, mailer):
     return TestClient(create_app(settings, mailer=mailer))
+
+
+def signup(client, mailer, email: str, name: str | None = None) -> dict[str, str]:
+    """Registers (verifying if needed), logs in and returns auth headers."""
+    resp = client.post(
+        "/api/auth/register",
+        json={"email": email, "password": "password1", "display_name": name or email.split("@")[0]},
+    )
+    assert resp.status_code == 201, resp.text
+    if resp.json()["verification_required"]:
+        client.post("/api/auth/verify", json={"token": mailer.last_token()})
+    resp = client.post("/api/auth/login", json={"email": email, "password": "password1"})
+    return {"Authorization": f"Bearer {resp.json()['access_token']}"}
+
+
+@pytest.fixture
+def alice(client, mailer):
+    return signup(client, mailer, "alice@x.com", "Alice")
+
+
+@pytest.fixture
+def bob(client, mailer, alice):
+    return signup(client, mailer, "bob@x.com", "Bob")

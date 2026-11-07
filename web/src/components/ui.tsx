@@ -1,0 +1,232 @@
+/**
+ * @fileoverview Shared UI primitives: buttons, form controls, cards, badges,
+ * modal, page header and empty/loading states. Indigo accent on slate.
+ */
+import {useEffect, useId, useRef} from 'react';
+import type {
+  ButtonHTMLAttributes,
+  InputHTMLAttributes,
+  ReactNode,
+  SelectHTMLAttributes,
+  TextareaHTMLAttributes,
+} from 'react';
+
+type Variant = 'primary' | 'secondary' | 'ghost' | 'danger';
+
+const VARIANTS: Record<Variant, string> = {
+  primary: 'bg-indigo-600 text-white hover:bg-indigo-500 shadow-sm',
+  secondary: 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50',
+  ghost: 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
+  danger: 'border border-red-200 bg-white text-red-600 hover:bg-red-50',
+};
+
+/** Button with visual variants; `size="sm"` for inline actions. */
+export function Button({
+  variant = 'secondary',
+  size = 'md',
+  className = '',
+  ...props
+}: {variant?: Variant; size?: 'sm' | 'md'} & ButtonHTMLAttributes<HTMLButtonElement>) {
+  const pad = size === 'sm' ? 'px-2.5 py-1 text-sm' : 'px-4 py-2 text-sm';
+  return (
+    <button
+      type="button"
+      {...props}
+      className={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500 disabled:cursor-not-allowed disabled:opacity-50 ${pad} ${VARIANTS[variant]} ${className}`}
+    />
+  );
+}
+
+const CONTROL =
+  'block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 sm:text-sm';
+
+/** Label + control wrapper with optional hint. */
+function Labeled({label, hint, id, children}: {label: string; hint?: ReactNode; id: string; children: ReactNode}) {
+  return (
+    <div className="mb-4">
+      <label htmlFor={id} className="mb-1 block text-sm font-medium text-slate-700">
+        {label}
+      </label>
+      {children}
+      {hint && <p className="mt-1 text-xs text-slate-500">{hint}</p>}
+    </div>
+  );
+}
+
+/** Labeled text input. */
+export function TextInput({label, hint, ...props}: {label: string; hint?: ReactNode} & InputHTMLAttributes<HTMLInputElement>) {
+  const id = useId();
+  return (
+    <Labeled label={label} hint={hint} id={id}>
+      <input id={id} {...props} className={CONTROL} />
+    </Labeled>
+  );
+}
+
+/** Labeled multi-line input. */
+export function TextArea({label, hint, ...props}: {label: string; hint?: ReactNode} & TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  const id = useId();
+  return (
+    <Labeled label={label} hint={hint} id={id}>
+      <textarea id={id} {...props} className={`${CONTROL} font-mono`} />
+    </Labeled>
+  );
+}
+
+/** Labeled select. */
+export function Select({
+  label,
+  hint,
+  options,
+  ...props
+}: {
+  label: string;
+  hint?: ReactNode;
+  options: {value: string; label: string; disabled?: boolean}[];
+} & SelectHTMLAttributes<HTMLSelectElement>) {
+  const id = useId();
+  return (
+    <Labeled label={label} hint={hint} id={id}>
+      <select id={id} {...props} className={CONTROL}>
+        {options.map((o) => (
+          <option key={o.value} value={o.value} disabled={o.disabled}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    </Labeled>
+  );
+}
+
+/** Checkbox styled as a toggle row. */
+export function Toggle({
+  label,
+  hint,
+  checked,
+  onChange,
+}: {
+  label: string;
+  hint?: ReactNode;
+  checked: boolean;
+  onChange(v: boolean): void;
+}) {
+  return (
+    <label className="mb-4 flex cursor-pointer items-start gap-3">
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        className="mt-0.5 size-4 accent-indigo-600"
+      />
+      <span>
+        <span className="block text-sm font-medium text-slate-700">{label}</span>
+        {hint && <span className="block text-xs text-slate-500">{hint}</span>}
+      </span>
+    </label>
+  );
+}
+
+/** White rounded container. */
+export function Card({children, className = ''}: {children: ReactNode; className?: string}) {
+  return <div className={`rounded-xl border border-slate-200 bg-white ${className}`}>{children}</div>;
+}
+
+const TONES = {
+  slate: 'bg-slate-100 text-slate-700',
+  indigo: 'bg-indigo-50 text-indigo-700',
+  emerald: 'bg-emerald-50 text-emerald-700',
+  amber: 'bg-amber-50 text-amber-800',
+  red: 'bg-red-50 text-red-700',
+};
+
+/** Small pill label. */
+export function Badge({tone = 'slate', children}: {tone?: keyof typeof TONES; children: ReactNode}) {
+  return <span className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-xs font-medium ${TONES[tone]}`}>{children}</span>;
+}
+
+/** Page title row with optional actions on the right. */
+export function PageHeader({title, subtitle, actions}: {title: string; subtitle?: ReactNode; actions?: ReactNode}) {
+  return (
+    <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
+      <div className="min-w-0">
+        <h1 className="text-xl font-semibold text-slate-900">{title}</h1>
+        {subtitle && <p className="mt-0.5 text-sm text-slate-500">{subtitle}</p>}
+      </div>
+      {actions && <div className="flex items-center gap-2">{actions}</div>}
+    </div>
+  );
+}
+
+/** Centered message for empty lists. */
+export function EmptyState({title, children}: {title: string; children?: ReactNode}) {
+  return (
+    <div className="rounded-xl border border-dashed border-slate-300 px-6 py-10 text-center">
+      <p className="font-medium text-slate-700">{title}</p>
+      {children && <div className="mt-1 text-sm text-slate-500">{children}</div>}
+    </div>
+  );
+}
+
+/** Muted loading line. */
+export function Loading() {
+  return <p className="py-6 text-center text-sm text-slate-500">加载中…</p>;
+}
+
+/** Inline alert; renders nothing without content. */
+export function Notice({tone, children}: {tone: 'error' | 'info' | 'warning'; children?: ReactNode}) {
+  if (!children) return null;
+  const cls = {
+    error: 'border-red-200 bg-red-50 text-red-700',
+    info: 'border-emerald-200 bg-emerald-50 text-emerald-800',
+    warning: 'border-amber-300 bg-amber-50 text-amber-900',
+  }[tone];
+  return (
+    <div role={tone === 'error' ? 'alert' : 'status'} className={`mb-4 rounded-lg border px-3 py-2 text-sm ${cls}`}>
+      {children}
+    </div>
+  );
+}
+
+/** Modal dialog using the native `<dialog>`; closes on Escape and backdrop. */
+export function Modal({
+  open,
+  title,
+  onClose,
+  children,
+  wide = false,
+}: {
+  open: boolean;
+  title: string;
+  onClose(): void;
+  children: ReactNode;
+  wide?: boolean;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (open && !el.open) el.showModal?.() ?? el.setAttribute('open', '');
+    if (!open && el.open) el.close?.() ?? el.removeAttribute('open');
+  }, [open]);
+  if (!open) return null;
+  return (
+    <dialog
+      ref={ref}
+      aria-label={title}
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
+      onClick={(e) => e.target === ref.current && onClose()}
+      className={`m-auto w-[calc(100%-2rem)] rounded-2xl border border-slate-200 bg-white p-0 shadow-xl backdrop:bg-slate-900/40 ${wide ? 'max-w-3xl' : 'max-w-lg'}`}
+    >
+      <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3">
+        <h2 className="font-semibold">{title}</h2>
+        <button type="button" onClick={onClose} aria-label="关闭" className="cursor-pointer rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700">
+          ✕
+        </button>
+      </div>
+      <div className="max-h-[75dvh] overflow-y-auto px-5 py-4">{children}</div>
+    </dialog>
+  );
+}

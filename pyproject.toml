@@ -16,6 +16,13 @@ dependencies = [
     "argon2-cffi>=23.1",
     "pyjwt>=2.10",
     "email-validator>=2.2",
+    "claude-agent-sdk>=0.2.179",
+    "mcp>=2.3.0",
+    "cryptography>=43",
+    "apscheduler>=3.10,<4",
+    "pywebpush>=2",
+    "python-multipart>=0.0.9",
+    "croniter>=3",
 ]
 
 [project.optional-dependencies]
@@ -29,6 +36,7 @@ dev = [
     "pytest>=8.3",
     "httpx>=0.28",
     "ruff>=0.8",
+    "pytest-asyncio>=1.4.1.post1",
 ]
 
 [build-system]
@@ -49,8 +57,10 @@ select = ["E", "F", "I", "B", "UP", "D"]
 convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["D"]
+"tests/**" = ["D", "E501"]
 "src/team_bot/migrations/**" = ["D"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

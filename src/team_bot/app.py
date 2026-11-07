@@ -1,5 +1,7 @@
 """FastAPI application factory."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import timedelta
 
 from fastapi import FastAPI, HTTPException
@@ -11,8 +13,20 @@ from team_bot.auth.routes import admin_router
 from team_bot.auth.routes import router as auth_router
 from team_bot.auth.security import TokenService, load_secret_key
 from team_bot.config import Settings, get_settings
+from team_bot.crypto import Cipher, load_master_key
 from team_bot.db import make_engine, make_session_factory
+from team_bot.envvars.routes import router as env_router
 from team_bot.mailer import Mailer, mailer_from_settings
+from team_bot.specs.presets import seed_spec_presets
+from team_bot.specs.routes import router as specs_router
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Seeds built-in data on startup."""
+    with app.state.session_factory() as session:
+        seed_spec_presets(session)
+    yield
 
 
 def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -> FastAPI:
@@ -29,7 +43,7 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
     """
     settings = settings or get_settings()
     settings.home.mkdir(parents=True, exist_ok=True)
-    app = FastAPI(title="team-bot", version=__version__)
+    app = FastAPI(title="team-bot", version=__version__, lifespan=_lifespan)
     app.state.settings = settings
     app.state.engine = make_engine(settings.resolved_database_url)
     app.state.session_factory = make_session_factory(app.state.engine)
@@ -39,8 +53,9 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
         refresh_ttl=timedelta(days=settings.refresh_token_days),
     )
     app.state.mailer = mailer or mailer_from_settings(settings)
-    app.include_router(auth_router)
-    app.include_router(admin_router)
+    app.state.cipher = Cipher(load_master_key(settings.encryption_key, settings.home))
+    for router in (auth_router, admin_router, specs_router, env_router):
+        app.include_router(router)
 
     @app.get("/api/health")
     def health() -> dict[str, str]:

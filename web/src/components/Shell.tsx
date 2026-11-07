@@ -1,0 +1,105 @@
+/**
+ * @fileoverview Signed-in layout: sidebar navigation on wide screens, a top
+ * bar with a slide-in drawer on phones.
+ */
+import {useState} from 'react';
+import {NavLink, Outlet, useLocation} from 'react-router';
+
+import {useAuth} from '../auth';
+
+/** Navigation entries; `admin` ones are hidden from regular users. */
+export const NAV: {to: string; label: string; icon: string; admin?: boolean}[] = [
+  {to: '/specs', label: '规范市场', icon: '📐'},
+  {to: '/env', label: '环境变量', icon: '🔐'},
+  {to: '/admin/users', label: '用户管理', icon: '👥', admin: true},
+];
+
+function NavItems({onNavigate}: {onNavigate?(): void}) {
+  const {user} = useAuth();
+  return (
+    <ul className="space-y-0.5">
+      {NAV.filter((n) => !n.admin || user?.is_admin).map((n) => (
+        <li key={n.to}>
+          <NavLink
+            to={n.to}
+            onClick={onNavigate}
+            className={({isActive}) =>
+              `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
+                isActive ? 'bg-indigo-50 font-medium text-indigo-700' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`
+            }
+          >
+            <span aria-hidden className="w-5 text-center">{n.icon}</span>
+            {n.label}
+          </NavLink>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function UserBox() {
+  const {user, logout} = useAuth();
+  return (
+    <div className="flex items-center justify-between gap-2 border-t border-slate-200 px-3 py-3">
+      <div className="min-w-0">
+        <p className="truncate text-sm font-medium">{user?.display_name}</p>
+        <p className="truncate text-xs text-slate-500">{user?.email}</p>
+      </div>
+      <button onClick={logout} className="shrink-0 cursor-pointer rounded-md px-2 py-1 text-sm text-slate-500 hover:bg-slate-100 hover:text-slate-900">
+        退出
+      </button>
+    </div>
+  );
+}
+
+/** Layout wrapper for authenticated routes. */
+export function Shell() {
+  const [open, setOpen] = useState(false);
+  const location = useLocation();
+  const fullBleed = location.pathname.startsWith('/chats');
+  return (
+    <div className="flex h-dvh overflow-hidden">
+      <aside className="hidden w-56 shrink-0 flex-col border-r border-slate-200 bg-white md:flex">
+        <p className="px-4 py-4 text-base font-semibold text-indigo-600">team-bot</p>
+        <nav className="flex-1 overflow-y-auto px-2">
+          <NavItems />
+        </nav>
+        <UserBox />
+      </aside>
+      {open && (
+        <div className="fixed inset-0 z-40 md:hidden" role="dialog" aria-label="导航">
+          <div className="absolute inset-0 bg-slate-900/40" onClick={() => setOpen(false)} />
+          <aside className="absolute inset-y-0 left-0 flex w-64 flex-col bg-white shadow-xl">
+            <p className="px-4 py-4 text-base font-semibold text-indigo-600">team-bot</p>
+            <nav className="flex-1 overflow-y-auto px-2">
+              <NavItems onNavigate={() => setOpen(false)} />
+            </nav>
+            <UserBox />
+          </aside>
+        </div>
+      )}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex items-center gap-3 border-b border-slate-200 bg-white px-3 py-2 md:hidden">
+          <button
+            onClick={() => setOpen(true)}
+            aria-label="打开导航"
+            className="cursor-pointer rounded-md p-2 text-slate-600 hover:bg-slate-100"
+          >
+            ☰
+          </button>
+          <span className="font-semibold text-indigo-600">team-bot</span>
+        </header>
+        <main className={`min-h-0 flex-1 ${fullBleed ? 'overflow-hidden' : 'overflow-y-auto'}`}>
+          {fullBleed ? (
+            <Outlet />
+          ) : (
+            <div className="mx-auto max-w-5xl px-4 py-6 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
+              <Outlet />
+            </div>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}

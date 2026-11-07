@@ -36,6 +36,14 @@ class Settings(BaseSettings):
         smtp_from: Sender address for instance emails.
         smtp_starttls: Whether to upgrade the connection with STARTTLS.
         smtp_ssl: Whether to connect over implicit TLS (usually port 465).
+        encryption_key: Base64 AES-256 master key for stored secrets. Generated
+            into ``home/keyfile`` if unset.
+        projects_root: Where quick-created projects live.
+        image_api_base: OpenAI-compatible images API base URL for AI avatars.
+        image_api_key: Key for the images API. Never commit it; use ``.env``
+            or the admin settings page.
+        image_model: Image model name.
+        login_rate_limit: Failed logins allowed per email+IP per 15 minutes.
     """
 
     model_config = SettingsConfigDict(env_prefix="TEAM_BOT_", env_file=".env", extra="ignore")
@@ -56,6 +64,12 @@ class Settings(BaseSettings):
     smtp_from: str | None = None
     smtp_starttls: bool = True
     smtp_ssl: bool = False
+    encryption_key: str | None = None
+    projects_root: Path = Field(default_factory=lambda: Path.home() / "team-bot" / "projects")
+    image_api_base: str | None = None
+    image_api_key: str | None = None
+    image_model: str | None = None
+    login_rate_limit: int = 10
 
     @property
     def resolved_database_url(self) -> str:
@@ -68,6 +82,12 @@ class Settings(BaseSettings):
     def resolved_public_url(self) -> str:
         """Returns the public base URL without a trailing slash."""
         return (self.public_url or f"http://{self.host}:{self.port}").rstrip("/")
+
+    @property
+    def internal_url(self) -> str:
+        """Returns the loopback URL bot helper processes use to reach the server."""
+        host = "127.0.0.1" if self.host in ("0.0.0.0", "::", "") else self.host
+        return f"http://{host}:{self.port}"
 
 
 @lru_cache

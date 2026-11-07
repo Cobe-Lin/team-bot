@@ -99,6 +99,7 @@ def test_refresh_cookie_flow(client, admin_token):
 
 
 def test_refresh_rejects_access_token(client, admin_token):
+    client.cookies.clear()
     client.cookies.set("team_bot_refresh", admin_token, path="/api/auth")
     assert client.post("/api/auth/refresh").status_code == 401
 

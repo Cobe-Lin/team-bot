@@ -1,1 +1,56 @@
 @import 'tailwindcss';
+
+@layer base {
+  html {
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    @apply bg-slate-50 text-slate-900 antialiased;
+    font-family: system-ui, -apple-system, 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+  }
+}
+
+/* Markdown typography (bot replies, specs). */
+.md {
+  @apply text-sm leading-relaxed break-words;
+}
+.md > * + * {
+  @apply mt-2;
+}
+.md h1 {
+  @apply text-lg font-semibold;
+}
+.md h2 {
+  @apply text-base font-semibold;
+}
+.md h3 {
+  @apply font-semibold;
+}
+.md ul {
+  @apply list-disc pl-5;
+}
+.md ol {
+  @apply list-decimal pl-5;
+}
+.md a {
+  @apply text-indigo-600 underline;
+}
+.md code {
+  @apply rounded bg-slate-100 px-1 py-0.5 font-mono text-[0.85em];
+}
+.md pre {
+  @apply overflow-x-auto rounded-lg bg-slate-900 p-3 text-slate-100;
+}
+.md pre code {
+  @apply bg-transparent p-0 text-inherit;
+}
+.md blockquote {
+  @apply border-l-4 border-slate-200 pl-3 text-slate-600;
+}
+.md table {
+  @apply block overflow-x-auto border-collapse text-xs;
+}
+.md th,
+.md td {
+  @apply border border-slate-200 px-2 py-1;
+}
