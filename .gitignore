@@ -221,3 +221,8 @@ __marimo__/
 
 # prd
 prd/
+
+# Frontend
+node_modules/
+web/dist/
+*.tsbuildinfo
