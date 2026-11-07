@@ -176,3 +176,34 @@ def test_secret_key_persisted(tmp_path):
     assert load_secret_key(None, tmp_path) == key
     assert (tmp_path / "secret.key").stat().st_mode & 0o777 == 0o600
     assert load_secret_key("configured", tmp_path) == "configured"
+
+
+def test_admin_creates_and_deletes_users(client, alice, bob):
+    body = {"email": "Carol@X.com", "password": "password1", "display_name": "Carol"}
+    assert client.post("/api/admin/users", json=body, headers=bob).status_code == 403
+    resp = client.post("/api/admin/users", json=body, headers=alice)
+    assert resp.status_code == 201, resp.text
+    carol = resp.json()
+    assert carol["email"] == "carol@x.com" and carol["is_verified"] and not carol["is_admin"]
+    assert client.post("/api/admin/users", json=body, headers=alice).status_code == 409
+    login = client.post("/api/auth/login", json={"email": "carol@x.com", "password": "password1"})
+    assert login.status_code == 200
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    client.post("/api/specs", json={"title": "S", "category": "c", "content": "x"}, headers=headers)
+
+    assert client.delete(f"/api/admin/users/{carol['id']}", headers=bob).status_code == 403
+    assert client.delete(f"/api/admin/users/{carol['id']}", headers=alice).status_code == 204
+    assert client.get("/api/auth/me", headers=headers).status_code == 401
+    emails = [u["email"] for u in client.get("/api/admin/users", headers=alice).json()]
+    assert "carol@x.com" not in emails
+    assert client.delete(f"/api/admin/users/{carol['id']}", headers=alice).status_code == 404
+
+
+def test_admin_cannot_delete_self_or_last_admin(client, alice):
+    me = client.get("/api/auth/me", headers=alice).json()
+    resp = client.delete(f"/api/admin/users/{me['id']}", headers=alice)
+    assert resp.status_code == 422 and resp.json()["detail"] == "cannot_delete_self"
+    body = {"email": "d@x.com", "password": "password1", "display_name": "D", "is_admin": True}
+    d = client.post("/api/admin/users", json=body, headers=alice).json()
+    assert d["is_admin"] is True
+    assert client.delete(f"/api/admin/users/{d['id']}", headers=alice).status_code == 204

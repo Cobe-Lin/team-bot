@@ -1,4 +1,4 @@
-import {screen} from '@testing-library/react';
+import {screen, waitFor} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {afterEach, expect, test, vi} from 'vitest';
 
@@ -122,6 +122,39 @@ test('admin can manually verify a pending user', async () => {
   renderAt('/admin/users');
   await userEvent.click(await screen.findByRole('button', {name: '通过验证'}));
   expect(await screen.findAllByText('已验证')).toHaveLength(2);
+});
+
+test('admin creates and deletes users', async () => {
+  const bob = {...alice, id: 2, email: 'bob@x.com', display_name: 'Bob', is_admin: false};
+  let users = [alice];
+  let posted: Record<string, unknown> = {};
+  const api = mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/admin/users': () => [200, users],
+    'POST /api/admin/users': (body) => {
+      posted = body as Record<string, unknown>;
+      users = [bob, alice];
+      return [201, bob];
+    },
+    'DELETE /api/admin/users/2': () => {
+      users = [alice];
+      return [204, null];
+    },
+  });
+  vi.stubGlobal('confirm', () => true);
+  renderAt('/admin/users');
+  expect(await screen.findByText('alice@x.com')).toBeInTheDocument();
+  expect(screen.queryByRole('button', {name: '删除'})).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', {name: '新建用户'}));
+  await userEvent.type(screen.getByLabelText('邮箱'), 'bob@x.com');
+  await userEvent.type(screen.getByLabelText('显示名称'), 'Bob');
+  await userEvent.type(screen.getByLabelText('初始密码'), 'password1');
+  await userEvent.click(screen.getByRole('button', {name: '创建'}));
+  expect(await screen.findByText('bob@x.com')).toBeInTheDocument();
+  expect(posted).toEqual({email: 'bob@x.com', display_name: 'Bob', password: 'password1', is_admin: false});
+  await userEvent.click(screen.getByRole('button', {name: '删除'}));
+  await waitFor(() => expect(screen.queryByText('bob@x.com')).not.toBeInTheDocument());
+  expect(api.mock.calls.some(([u, i]) => u === '/api/admin/users/2' && i?.method === 'DELETE')).toBe(true);
 });
 
 test('non-admin is redirected away from admin pages', async () => {

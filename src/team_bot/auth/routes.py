@@ -17,6 +17,7 @@ from sqlalchemy import select
 from team_bot.auth import service
 from team_bot.auth.deps import AdminUser, CurrentUser, SessionDep, get_tokens
 from team_bot.auth.schemas import (
+    AdminCreateUserRequest,
     EmailRequest,
     LoginRequest,
     RegisterRequest,
@@ -184,6 +185,40 @@ def list_users(_: AdminUser, session: SessionDep) -> list[UserOut]:
     """Lists all accounts, newest first."""
     users = session.scalars(select(User).order_by(User.id.desc()))
     return [UserOut.model_validate(u) for u in users]
+
+
+@admin_router.post("/users", status_code=status.HTTP_201_CREATED)
+def admin_create_user(body: AdminCreateUserRequest, _: AdminUser, session: SessionDep) -> UserOut:
+    """Creates a pre-verified account, bypassing email verification.
+
+    Raises:
+        HTTPException: 409 if the email is already registered.
+    """
+    try:
+        user = service.create_user(session, body.email, body.password, body.display_name)
+    except service.EmailTakenError:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="email_taken") from None
+    user.is_admin = user.is_admin or body.is_admin
+    service.mark_verified(session, user)
+    return UserOut.model_validate(user)
+
+
+@admin_router.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+def admin_delete_user(user_id: int, admin: AdminUser, session: SessionDep) -> None:
+    """Deletes an account and its data; admins cannot delete themselves.
+
+    Raises:
+        HTTPException: 404 if missing, 422 for self or the last admin.
+    """
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="user_not_found")
+    if user.id == admin.id:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="cannot_delete_self")
+    try:
+        service.delete_user(session, user)
+    except service.LastAdminError:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="last_admin") from None
 
 
 @admin_router.post("/users/{user_id}/verify")

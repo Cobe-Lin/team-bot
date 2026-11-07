@@ -145,3 +145,16 @@ def test_delete_chat(client, alice, fake):
     chat = open_dm(client, alice, bot["id"])
     assert client.delete(f"/api/chats/{chat['id']}", headers=alice).status_code == 204
     assert client.get("/api/chats", headers=alice).json() == []
+
+
+def test_deleting_user_removes_their_dms(client, alice, bob, fake):
+    from sqlalchemy import func, select
+
+    from team_bot.models import Chat
+
+    bot = make_bot(client, bob)
+    open_dm(client, bob, bot["id"])
+    bob_id = client.get("/api/auth/me", headers=bob).json()["id"]
+    assert client.delete(f"/api/admin/users/{bob_id}", headers=alice).status_code == 204
+    with client.app.state.session_factory() as session:
+        assert session.scalar(select(func.count()).select_from(Chat)) == 0

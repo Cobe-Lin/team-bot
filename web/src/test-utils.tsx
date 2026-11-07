@@ -20,7 +20,7 @@ export function mockApi(routes: Record<string, Handler>) {
     const handler = routes[key];
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
     const [status, data] = handler ? handler(body, init) : [404, {detail: 'not_found'}];
-    return new Response(data === undefined ? '' : JSON.stringify(data), {status});
+    return new Response(data === undefined || status === 204 ? null : JSON.stringify(data), {status});
   });
   vi.stubGlobal('fetch', fn);
   return fn;

@@ -41,6 +41,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   not_authenticated: '登录已失效，请重新登录',
   admin_required: '需要管理员权限',
   user_not_found: '用户不存在',
+  cannot_delete_self: '不能删除自己的账号',
+  last_admin: '不能删除最后一位管理员',
   not_owner: '只有所有者可以修改',
   bot_not_found: 'Bot 不存在或不可见',
   spec_not_found: '规范不存在或不可用',

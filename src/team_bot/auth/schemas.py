@@ -27,6 +27,12 @@ class RegisterRequest(BaseModel):
         return value
 
 
+class AdminCreateUserRequest(RegisterRequest):
+    """Body of ``POST /api/admin/users``; the account starts verified."""
+
+    is_admin: bool = False
+
+
 class LoginRequest(BaseModel):
     """Body of ``POST /api/auth/login``."""
 

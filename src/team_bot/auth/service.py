@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from team_bot.auth.security import hash_password, hash_token
 from team_bot.db import utcnow
 from team_bot.mailer import Mail
-from team_bot.models import EmailVerification, User
+from team_bot.models import Chat, EmailVerification, User
 
 VERIFICATION_TTL = timedelta(hours=24)
 RESEND_COOLDOWN = timedelta(seconds=60)
@@ -50,6 +50,34 @@ def create_user(session: Session, email: str, password: str, display_name: str) 
         session.rollback()
         raise EmailTakenError(email) from e
     return user
+
+
+class LastAdminError(Exception):
+    """Raised when an operation would leave the instance without an admin."""
+
+
+def delete_user(session: Session, user: User) -> None:
+    """Deletes an account and everything it owns.
+
+    Owned bots, specs, projects (with their group chats), env vars, schedules
+    and memberships go via ``ON DELETE CASCADE``. The user's DMs are deleted
+    explicitly since a DM without its human is useless; group messages they
+    sent stay, with the sender cleared.
+
+    Args:
+        session: Open session; committed on success.
+        user: Account to delete.
+
+    Raises:
+        LastAdminError: If ``user`` is the only admin.
+    """
+    if user.is_admin:
+        admins = session.scalar(select(func.count()).select_from(User).where(User.is_admin))
+        if admins <= 1:
+            raise LastAdminError
+    session.execute(delete(Chat).where(Chat.kind == "dm", Chat.created_by == user.id))
+    session.delete(user)
+    session.commit()
 
 
 def issue_verification(session: Session, user: User, public_url: str) -> Mail | None:
