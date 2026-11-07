@@ -3,15 +3,16 @@
  */
 import type {InputHTMLAttributes, ReactNode} from 'react';
 
+import {BrandMark} from './BrandMark';
+
 /** Full-height centered card with the product title. */
 export function AuthCard({title, children}: {title: string; children: ReactNode}) {
   return (
     <main className="flex min-h-dvh items-center justify-center bg-slate-50 px-4 py-10 text-slate-900">
       <div className="w-full max-w-sm">
-        <p className="mb-6 flex flex-col items-center gap-2 text-center text-sm font-semibold tracking-wide text-indigo-600">
-          <img src="/logo-mark.png" alt="" width={48} height={48} className="h-12 w-12" />
-          team-bot
-        </p>
+        <div className="mb-6 flex justify-center text-slate-900">
+          <BrandMark size={40} />
+        </div>
         <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
           <h1 className="mb-5 text-xl font-semibold">{title}</h1>
           {children}

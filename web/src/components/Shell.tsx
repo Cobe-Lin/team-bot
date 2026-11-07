@@ -3,11 +3,12 @@
  * bar with a slide-in drawer on phones.
  */
 import {useEffect, useState} from 'react';
-import {NavLink, Outlet, useLocation} from 'react-router';
+import {Link, NavLink, Outlet, useLocation} from 'react-router';
 
 import {useAuth} from '../auth';
 import {currentSubscription, disablePush, enablePush, pushSupported} from '../push';
 import {RealtimeProvider} from '../realtime';
+import {BrandMark} from './BrandMark';
 import {Icon, type IconName} from './icons';
 
 /** Navigation entries; `admin` ones are hidden from regular users. */
@@ -115,17 +116,16 @@ function UserBox() {
   );
 }
 
-/** Layout wrapper for authenticated routes. */
-/** Brand mark plus wordmark. */
+/** Home link showing only the brand mark. */
 export function Logo({className = ''}: {className?: string}) {
   return (
-    <span className={`inline-flex items-center gap-2 text-base font-semibold tracking-tight text-slate-900 ${className}`}>
-      <img src="/logo-mark.png" alt="" width={24} height={24} className="h-6 w-6" />
-      team-bot
-    </span>
+    <Link to="/chats" aria-label="首页" className={`inline-flex cursor-pointer rounded-md text-slate-900 ${className}`}>
+      <BrandMark size={22} />
+    </Link>
   );
 }
 
+/** Layout wrapper for authenticated routes. */
 export function Shell() {
   const [open, setOpen] = useState(false);
   const location = useLocation();
