@@ -46,14 +46,73 @@ def sniff_ext(data: bytes) -> str | None:
     return None
 
 
-def avatar_prompt(name: str, description: str) -> str:
-    """Builds the image prompt for a bot."""
-    return (
-        "A friendly, minimal flat-style avatar for a team assistant bot. "
-        "Close-up head-and-shoulders portrait: the character fills about 80% of the "
-        "square frame, edge to edge, little empty space, soft solid background, no text. "
-        f"Bot name: {name}. Role: {description[:300]}"
-    )
+#: Character kinds and color schemes picked per bot, so bots with similar
+#: roles still get visibly different avatars.
+_CHARACTERS = [
+    "a small friendly robot",
+    "a cute animal character",
+    "a round abstract mascot creature",
+    "a stylized human character",
+    "a tiny spaceship-pilot creature",
+    "a plush toy-like character",
+]
+_SCHEMES = [
+    "indigo and soft lilac",
+    "teal and mint",
+    "emerald and lime",
+    "amber and warm cream",
+    "coral and peach",
+    "rose and pale pink",
+    "sky blue and white",
+    "violet and sand",
+    "crimson and charcoal",
+    "ocean blue and sunflower yellow",
+]
+
+
+def avatar_prompt(
+    name: str,
+    description: str,
+    *,
+    skills: list[str] | None = None,
+    hint: str = "",
+    seed: str = "",
+) -> str:
+    """Builds the image prompt for a bot from its own details.
+
+    Args:
+        name: Bot name.
+        description: The bot's role and duties.
+        skills: Titles of mounted skills and plugins, hinting at what it does.
+        hint: Extra guidance from the user; it wins over the defaults.
+        seed: Stable identity (e.g. the bot id) that picks the character kind
+            and colors, so regenerating keeps a recognisable look.
+
+    Returns:
+        A prompt for an images API.
+    """
+    digest = hashlib.sha256((seed or name).encode()).digest()
+    character = _CHARACTERS[digest[0] % len(_CHARACTERS)]
+    scheme = _SCHEMES[digest[1] % len(_SCHEMES)]
+    lines = [
+        "A minimal flat-style avatar for a team assistant bot.",
+        f"Bot name: {name}.",
+    ]
+    if description.strip():
+        lines.append(f"Role and duties: {description.strip()[:400]}")
+    if skills:
+        lines.append("Skills: " + ", ".join(skills[:8]) + ".")
+    lines += [
+        f"Design {character} whose look clearly shows this specific job: give it one or two"
+        " props, clothing or accessories that a viewer would immediately tie to the role"
+        " above, so it is distinct from other bots.",
+        f"Main colors: {scheme}.",
+        "Close-up head-and-shoulders portrait: the character fills about 80% of the square"
+        " frame, little empty space, soft solid background, no text, no letters, no logos.",
+    ]
+    if hint.strip():
+        lines.append(f"User request, takes priority over the above: {hint.strip()}")
+    return "\n".join(lines)
 
 
 async def generate_image(base_url: str, api_key: str, model: str | None, prompt: str) -> bytes:

@@ -169,6 +169,7 @@ def test_avatar_identicon_upload_and_generate(client, alice):
     gen = client.post(f"{url}/generate", json={"hint": "cat"}, headers=alice)
     assert gen.status_code == 200, gen.text
     assert calls[0][:2] == ("http://img.test/v1", "k") and "Coder" in calls[0][2]
+    assert "User request, takes priority over the above: cat" in calls[0][2]
     assert gen.json()["preview"].startswith("data:image/png;base64,")
     # Generating only previews: the current avatar stays until it is applied.
     assert client.get(f"/api/bots/{bot['id']}", headers=alice).json()["avatar_url"].endswith("v=1")
@@ -179,6 +180,29 @@ def test_avatar_identicon_upload_and_generate(client, alice):
     assert applied.status_code == 200 and applied.json()["avatar_url"].endswith("v=2")
     assert client.get(url).content.startswith(b"\x89PNG")
     assert client.post(f"{url}/apply", headers=alice).status_code == 404
+
+
+def test_avatar_prompt_uses_bot_details():
+    from team_bot.bots.avatar import avatar_prompt
+
+    prompt = avatar_prompt(
+        "前端小王",
+        "负责 React 页面开发和样式",
+        skills=["frontend-design", "playwright"],
+        seed="bot-1",
+    )
+    assert "前端小王" in prompt and "React 页面开发" in prompt
+    assert "Skills: frontend-design, playwright." in prompt
+    assert "User request" not in prompt
+    # Same bot: stable look across regenerations; other bots: varied looks.
+    assert prompt == avatar_prompt(
+        "前端小王",
+        "负责 React 页面开发和样式",
+        skills=["frontend-design", "playwright"],
+        seed="bot-1",
+    )
+    looks = {avatar_prompt("Bot", "same role", seed=f"bot-{i}") for i in range(20)}
+    assert len(looks) > 10
 
 
 def test_fit_subject_crops_a_small_figure():

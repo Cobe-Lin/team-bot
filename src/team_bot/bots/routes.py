@@ -552,7 +552,13 @@ async def generate_avatar(
     if not base or not key:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="image_api_not_configured")
     model = get_setting(session, cipher, settings, "image_model")
-    prompt = avatars.avatar_prompt(bot.name, f"{bot.description} {body.hint}".strip())
+    prompt = avatars.avatar_prompt(
+        bot.name,
+        bot.description,
+        skills=[e.title or e.name for e in mounted(session, bot)],
+        hint=body.hint,
+        seed=f"bot-{bot.id}",
+    )
     try:
         data = await request.app.state.image_generator(base, key, model, prompt)
     except Exception as exc:  # noqa: BLE001 - reported to the user
