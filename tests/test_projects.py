@@ -208,3 +208,77 @@ def test_delete_project_keeps_files(client, alice):
     assert client.delete(f"/api/projects/{project['id']}", headers=alice).status_code == 204
     assert Path(project["path"]).exists()
     assert client.get("/api/projects", headers=alice).json() == []
+
+
+def _calls_of(fake, name):
+    return [c for c in fake.calls if f"你是「{name}」" in c.system_prompt]
+
+
+def test_bots_woken_together_work_in_parallel_and_see_each_other(client, alice, fake):
+    import time
+
+    pid = make_project(client, alice)["id"]
+    a = make_bot(client, alice, name="Alpha")
+    b = make_bot(client, alice, name="Beta")
+    gid = make_group(client, alice, pid, bot_ids=[a["id"], b["id"]])["id"]
+
+    started = time.monotonic()
+    send(client, alice, gid, "@Alpha @Beta 各自开干\n!sleep 0.6")
+    settle(client)
+    assert time.monotonic() - started < 1.15  # both ran at once, not one after the other
+    assert len(_calls_of(fake, "Alpha")) == len(_calls_of(fake, "Beta")) == 1
+    alpha_reply = next(m for m in messages(client, alice, gid) if m["bot_id"] == a["id"])
+    assert alpha_reply["status"] == "done" and alpha_reply["content"]
+
+    # Alpha's reply was still streaming during Beta's turn; Beta gets it now.
+    send(client, alice, gid, "@Beta 看看 Alpha 说了什么")
+    settle(client)
+    prompt = _calls_of(fake, "Beta")[-1].prompt
+    assert f"Alpha: {alpha_reply['content']}" in prompt
+    assert prompt.endswith("Alice: @Beta 看看 Alpha 说了什么")
+
+    # Handed over once only.
+    send(client, alice, gid, "@Beta 再来")
+    settle(client)
+    assert "Alpha:" not in _calls_of(fake, "Beta")[-1].prompt
+
+
+def test_quote_hands_the_quoted_message_to_the_bot(client, alice, bob, fake):
+    pid = make_project(client, alice)["id"]
+    a = make_bot(client, alice, name="Alpha")
+    b = make_bot(client, alice, name="Beta")
+    gid = make_group(client, alice, pid, bot_ids=[a["id"], b["id"]])["id"]
+
+    send(client, alice, gid, "@Alpha 写一段方案")
+    settle(client)
+    alpha_reply = next(m for m in messages(client, alice, gid) if m["bot_id"] == a["id"])
+    # Beta has already been handed Alpha's reply; the quote brings it back in full.
+    send(client, alice, gid, "@Beta 先打个招呼")
+    settle(client)
+
+    msg = send(client, alice, gid, "@Beta 评审一下这个", quote_id=alpha_reply["id"])
+    assert msg["meta"]["quote"] == {
+        "id": alpha_reply["id"],
+        "sender_name": "Alpha",
+        "excerpt": alpha_reply["content"].strip(),
+    }
+    settle(client)
+    prompt = _calls_of(fake, "Beta")[-1].prompt
+    assert (
+        f"[引用 Alpha 的消息]\n{alpha_reply['content'].strip()}\n[引用结束]\n@Beta 评审一下这个"
+        in prompt
+    )
+    assert "引用" in _calls_of(fake, "Beta")[-1].system_prompt
+
+    # Quotes must point at a finished text message of the same chat.
+    other = make_group(client, alice, pid, title="其他", bot_ids=[a["id"]])["id"]
+    resp = client.post(
+        f"/api/chats/{other}/messages",
+        json={"content": "x", "quote_id": alpha_reply["id"]},
+        headers=alice,
+    )
+    assert resp.status_code == 422 and resp.json()["detail"] == "bad_quote"
+    resp = client.post(
+        f"/api/chats/{gid}/messages", json={"content": "x", "quote_id": 99999}, headers=alice
+    )
+    assert resp.status_code == 422

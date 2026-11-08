@@ -47,6 +47,8 @@ class ChatMember(Base):
             are never handed to the bot again.
         last_seen_message_id: For bots, the newest message already given as
             context; for users, the newest message read.
+        pending_ids: For bots, other bots' replies that were still being
+            written when this bot's turn passed them; handed over once done.
     """
 
     __tablename__ = "chat_members"
@@ -73,6 +75,7 @@ class ChatMember(Base):
     driver_prompt: Mapped[str | None] = mapped_column(String(64), default=None)
     context_start: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     last_seen_message_id: Mapped[int] = mapped_column(Integer, default=0)
+    pending_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
 
 
@@ -82,8 +85,8 @@ class Message(Base):
     Attributes:
         kind: ``text``, ``system`` or ``card`` (approval / draft cards).
         status: ``done``, ``streaming``, ``error`` or ``interrupted``.
-        meta: Structured extras: ``mentions``, ``attachments``, ``tools``,
-            ``error``, and card payloads.
+        meta: Structured extras: ``mentions``, ``attachments``, ``quote``,
+            ``tools``, ``error``, and card payloads.
     """
 
     __tablename__ = "messages"

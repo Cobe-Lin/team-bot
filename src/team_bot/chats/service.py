@@ -60,6 +60,20 @@ def message_dict(session: Session, msg: Message) -> dict:
     }
 
 
+QUOTE_EXCERPT = 200
+"""Characters of a quoted message shown in the quoting bubble."""
+
+
+def quote_meta(session: Session, quoted: Message) -> dict:
+    """Summarizes a quoted message for the quoting message's ``meta``."""
+    text = " ".join(quoted.content.split())
+    if not text and (quoted.meta or {}).get("attachments"):
+        text = "[附件] " + "、".join(a["filename"] for a in quoted.meta["attachments"])
+    if len(text) > QUOTE_EXCERPT:
+        text = text[:QUOTE_EXCERPT] + "…"
+    return {"id": quoted.id, "sender_name": sender_name(session, quoted), "excerpt": text}
+
+
 def post_message(session: Session, hub, chat: Chat, **fields) -> Message:
     """Persists a message, bumps the chat and broadcasts ``message.created``."""
     msg = Message(chat_id=chat.id, **fields)

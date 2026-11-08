@@ -31,6 +31,7 @@ from team_bot.chats.service import (
     message_dict,
     open_dm,
     post_message,
+    quote_meta,
 )
 from team_bot.models import (
     Attachment,
@@ -83,11 +84,16 @@ class BindingIn(BaseModel):
 
 
 class MessageIn(BaseModel):
-    """A human message. In groups, ``mentions`` lists the bots to wake."""
+    """A human message.
+
+    In groups, ``mentions`` lists the bots to wake. ``quote_id`` quotes an
+    earlier message of the chat; the woken bots get its full content.
+    """
 
     content: str = Field(default="", max_length=100_000)
     attachment_ids: list[int] = Field(default_factory=list, max_length=20)
     mentions: list[int] = Field(default_factory=list, max_length=20)
+    quote_id: int | None = None
 
 
 class ResetIn(BaseModel):
@@ -518,8 +524,15 @@ def send_message(
     )
     if not body.content.strip() and not attachments:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="empty_message")
-    targets = wake_targets(session, chat, body.mentions, body.content)
     meta: dict = {}
+    if body.quote_id is not None:
+        quoted = session.get(Message, body.quote_id)
+        if quoted is None or quoted.chat_id != chat.id or quoted.kind != "text":
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="bad_quote")
+        if quoted.status == "streaming":
+            raise HTTPException(status.HTTP_409_CONFLICT, detail="quote_streaming")
+        meta["quote"] = quote_meta(session, quoted)
+    targets = wake_targets(session, chat, body.mentions, body.content)
     if attachments:
         meta["attachments"] = [
             {"id": a.id, "filename": a.filename, "size": a.size, "content_type": a.content_type}
@@ -622,6 +635,7 @@ def reset_context(
         session, request.app.state.hub, chat, kind="system", content=text, meta={"reset": True}
     )
     for m in members:
+        m.pending_ids = []
         m.driver_session = None
         m.driver_key = None
         m.driver_prompt = None

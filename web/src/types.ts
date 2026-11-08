@@ -230,6 +230,13 @@ export interface ToolCall {
 }
 
 /** A chat message. */
+/** A quoted message as summarized on the quoting message. */
+export interface QuoteRef {
+  id: number;
+  sender_name: string;
+  excerpt: string;
+}
+
 export interface ChatMessage {
   id: number;
   chat_id: number;
@@ -241,6 +248,8 @@ export interface ChatMessage {
   meta: {
     attachments?: {id: number; filename: string; size: number; content_type: string}[];
     mentions?: number[];
+    /** The earlier message this one quotes. */
+    quote?: QuoteRef;
     tools?: ToolCall[];
     /** The agent's visible reasoning for this reply. */
     thinking?: string;

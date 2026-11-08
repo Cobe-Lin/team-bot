@@ -18,7 +18,7 @@ import {Button, EmptyState, Loading, Modal, Notice} from '../components/ui';
 import {useApi} from '../hooks';
 import {useRealtime, type RealtimeEvent} from '../realtime';
 import {UnreadBadge, useChats, useResync} from '../unread';
-import type {Bot, Chat, ChatDetail, ChatMessage} from '../types';
+import type {Bot, Chat, ChatDetail, ChatMessage, QuoteRef} from '../types';
 import {BotAvatar} from './BotsPage';
 
 /** Formats a timestamp as a short local time or date. */
@@ -223,16 +223,48 @@ function Attachments({msg, token}: {msg: ChatMessage; token: string | null}) {
 }
 
 /** Renders one message; `renderCard` handles approval/draft cards. */
+/** One-line summary of a message for quote previews. */
+export function excerpt(msg: Pick<ChatMessage, 'content' | 'meta'>, max = 200): string {
+  let text = msg.content.split(/\s+/).filter(Boolean).join(' ');
+  if (!text && msg.meta.attachments?.length) text = `[附件] ${msg.meta.attachments.map((a) => a.filename).join('、')}`;
+  return text.length > max ? `${text.slice(0, max)}…` : text;
+}
+
+/** The quoted message shown inside the quoting bubble; jumps to the original. */
+function QuoteBlock({quote}: {quote: QuoteRef}) {
+  const jump = () => {
+    const el = document.getElementById(`msg-${quote.id}`);
+    el?.scrollIntoView({behavior: 'smooth', block: 'center'});
+    el?.classList.add('quote-flash');
+    window.setTimeout(() => el?.classList.remove('quote-flash'), 1200);
+  };
+  return (
+    <button
+      type="button"
+      onClick={jump}
+      aria-label={`查看 ${quote.sender_name} 的原消息`}
+      className="mb-1.5 block w-full max-w-full cursor-pointer border-l-2 border-slate-300 pl-2 text-left text-xs text-slate-600 hover:border-indigo-400 hover:text-slate-800"
+    >
+      <span className="line-clamp-2 break-words">
+        <span className="font-medium">{quote.sender_name}：</span>
+        {quote.excerpt}
+      </span>
+    </button>
+  );
+}
+
 export function MessageItem({
   msg,
   mine,
   avatar,
   renderCard,
+  onQuote,
 }: {
   msg: ChatMessage;
   mine: boolean;
   avatar?: string | null;
   renderCard?(msg: ChatMessage): ReactNode;
+  onQuote?(msg: ChatMessage): void;
 }) {
   const {token} = useAuth();
   if (msg.kind === 'system') {
@@ -242,8 +274,9 @@ export function MessageItem({
     return <div className="py-1">{renderCard ? renderCard(msg) : <MessageCard msg={msg} />}</div>;
   }
   const streaming = msg.status === 'streaming';
+  const quotable = onQuote && !streaming && (msg.content.trim() || msg.meta.attachments?.length);
   return (
-    <div className={`flex gap-2.5 py-1.5 ${mine ? 'flex-row-reverse' : ''}`}>
+    <div id={`msg-${msg.id}`} className={`group flex gap-2.5 rounded-lg py-1.5 transition-colors ${mine ? 'flex-row-reverse' : ''}`}>
       {!mine &&
         (avatar ? (
           <BotAvatar bot={{avatar_url: avatar, name: msg.sender_name}} size={32} />
@@ -255,6 +288,7 @@ export function MessageItem({
         <div
           className={`min-w-0 max-w-full text-slate-900 ${mine ? 'rounded-3xl rounded-br-md bg-slate-100 px-4 py-2.5' : 'py-0.5'}`}
         >
+          {msg.meta.quote && <QuoteBlock quote={msg.meta.quote} />}
           {!mine && <RunTrace msg={msg} />}
           {mine ? (
             <p className="whitespace-pre-wrap break-words text-sm">{msg.content}</p>
@@ -275,6 +309,17 @@ export function MessageItem({
           <span className="mt-1 text-xs text-slate-500">已中断{msg.meta.error && msg.meta.error !== 'interrupted' ? `：${msg.meta.error}` : ''}</span>
         )}
       </div>
+      {quotable && (
+        <button
+          type="button"
+          onClick={() => onQuote(msg)}
+          aria-label={`引用 ${msg.sender_name} 的消息`}
+          title="引用"
+          className="mb-1 shrink-0 cursor-pointer self-end rounded-full p-1.5 text-slate-500 hover:bg-slate-200 hover:text-slate-800 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+        >
+          <Icon name="quote" size={16} />
+        </button>
+      )}
     </div>
   );
 }
@@ -292,6 +337,8 @@ export function Composer({
   inputRef,
   value: controlled,
   onChange,
+  quote = null,
+  onQuoteClear,
 }: {
   chatId: number;
   busy: boolean;
@@ -302,6 +349,9 @@ export function Composer({
   inputRef?: React.RefObject<HTMLTextAreaElement | null>;
   value?: string;
   onChange?(v: string): void;
+  /** Message being quoted by the next send. */
+  quote?: ChatMessage | null;
+  onQuoteClear?(): void;
 }) {
   const {authed, user} = useAuth();
   const [initial] = useState(() => loadDraft(user?.id, chatId));
@@ -319,6 +369,11 @@ export function Composer({
   useEffect(() => {
     saveDraft(user?.id, chatId, {text, files});
   }, [user?.id, chatId, text, files]);
+
+  // Picking a message to quote moves the cursor to the input.
+  useEffect(() => {
+    if (quote) area.current?.focus();
+  }, [quote, area]);
 
   useLayoutEffect(() => {
     const el = area.current;
@@ -351,10 +406,11 @@ export function Composer({
     setError(null);
     try {
       const msg = await authed<ChatMessage>(`/api/chats/${chatId}/messages`, {
-        body: {content: text, attachment_ids: files.map((f) => f.id), mentions},
+        body: {content: text, attachment_ids: files.map((f) => f.id), mentions, ...(quote ? {quote_id: quote.id} : {})},
       });
       setText('');
       setFiles([]);
+      onQuoteClear?.();
       onSent(msg);
     } catch (e) {
       setError((e as Error).message);
@@ -362,7 +418,9 @@ export function Composer({
   };
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+    if (e.key === 'Escape' && quote) {
+      onQuoteClear?.();
+    } else if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       void send();
     }
@@ -375,6 +433,23 @@ export function Composer({
         <p role="alert" className="mb-1 text-xs text-red-700">
           {error}
         </p>
+      )}
+      {quote && (
+        <div className="mb-1.5 flex items-start gap-2 rounded-xl bg-slate-100 py-1.5 pr-1 pl-3 text-xs text-slate-600">
+          <Icon name="quote" size={13} className="mt-0.5 shrink-0 text-slate-500" />
+          <p className="line-clamp-2 min-w-0 flex-1 break-words">
+            <span className="font-medium text-slate-700">引用 {quote.sender_name}：</span>
+            {excerpt(quote)}
+          </p>
+          <button
+            type="button"
+            aria-label="取消引用"
+            onClick={onQuoteClear}
+            className="cursor-pointer rounded p-0.5 text-slate-500 hover:bg-slate-200 hover:text-slate-800"
+          >
+            <Icon name="close" size={12} />
+          </button>
+        </div>
       )}
       {files.length > 0 && (
         <ul className="mb-1.5 flex flex-wrap gap-1.5">
@@ -530,12 +605,14 @@ export function MessageList({
   onLoadOlder,
   avatars,
   renderCard,
+  onQuote,
 }: {
   messages: ChatMessage[];
   hasMore: boolean;
   onLoadOlder(): void;
   avatars: Map<number, string | null>;
   renderCard?(msg: ChatMessage): ReactNode;
+  onQuote?(msg: ChatMessage): void;
 }) {
   const {user} = useAuth();
   const box = useRef<HTMLDivElement>(null);
@@ -571,6 +648,7 @@ export function MessageList({
           mine={m.user_id !== null && m.user_id === user?.id}
           avatar={m.bot_id ? avatars.get(m.bot_id) : null}
           renderCard={renderCard}
+          onQuote={onQuote}
         />
       ))}
     </div>
@@ -631,6 +709,7 @@ function DmView({chat}: {chat: ChatDetail}) {
   const stream = useChatStream(chat.id, chat.busy_bot_ids);
   const avatars = useMemo(() => new Map(chat.members.filter((m) => m.bot_id).map((m) => [m.bot_id!, m.avatar_url])), [chat]);
   const [confirm, setConfirm] = useState(false);
+  const [quote, setQuote] = useState<ChatMessage | null>(null);
 
   const remove = async () => {
     await authed(`/api/chats/${chat.id}`, {method: 'DELETE'});
@@ -656,7 +735,13 @@ function DmView({chat}: {chat: ChatDetail}) {
       />
       <Notice tone="error">{stream.error}</Notice>
       {stream.messages ? (
-        <MessageList messages={stream.messages} hasMore={stream.hasMore} onLoadOlder={stream.loadOlder} avatars={avatars} />
+        <MessageList
+          messages={stream.messages}
+          hasMore={stream.hasMore}
+          onLoadOlder={stream.loadOlder}
+          avatars={avatars}
+          onQuote={setQuote}
+        />
       ) : (
         <div className="flex-1">
           <Loading />
@@ -667,6 +752,8 @@ function DmView({chat}: {chat: ChatDetail}) {
         busy={stream.busy.length > 0}
         onSent={stream.upsert}
         onStop={() => authed(`/api/chats/${chat.id}/interrupt`, {body: {}}).catch(() => undefined)}
+        quote={quote}
+        onQuoteClear={() => setQuote(null)}
       />
       <Modal open={confirm} title="删除会话" onClose={() => setConfirm(false)}>
         <p className="text-sm text-slate-600">删除后聊天记录无法恢复。</p>

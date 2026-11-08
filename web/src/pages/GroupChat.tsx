@@ -375,6 +375,7 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
   const [panel, setPanel] = useState(false);
   const [text, setText] = useState(() => loadDraft(user?.id, chat.id).text);
   const [caret, setCaret] = useState(0);
+  const [quote, setQuote] = useState<ChatMessage | null>(null);
   const [active, setActive] = useState(0);
   const area = useRef<HTMLTextAreaElement>(null);
 
@@ -446,6 +447,7 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
             onLoadOlder={stream.loadOlder}
             avatars={avatars}
             renderCard={renderCard}
+            onQuote={setQuote}
           />
         ) : (
           <div className="flex-1">
@@ -478,6 +480,8 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
             onStop={() => authed(`/api/chats/${chat.id}/interrupt`, {body: {}}).catch(() => undefined)}
             placeholder="@ 提及 bot 让它开始工作；Enter 发送"
             inputRef={area}
+            quote={quote}
+            onQuoteClear={() => setQuote(null)}
             value={text}
             onChange={(v) => {
               setText(v);

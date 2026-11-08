@@ -142,3 +142,42 @@ test('bot files: video plays inline, images open a lightbox', async () => {
   await userEvent.click(screen.getByRole('button', {name: '关闭预览'}));
   expect(screen.queryByRole('dialog')).toBeNull();
 });
+
+test('quote a message: chip above the input, quote_id sent, quote shown in the bubble', async () => {
+  let sent: Record<string, unknown> | undefined;
+  mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/chats': () => [200, [chat]],
+    'GET /api/chats/3': () => [200, detail],
+    'GET /api/chats/3/messages?limit=50': () => [200, [msg(4, {content: '方案：先做登录\n再做支付'})]],
+    'POST /api/chats/3/read': () => [200, {}],
+    'POST /api/chats/3/messages': (body) => {
+      sent = body as Record<string, unknown>;
+      return [
+        201,
+        msg(5, {
+          user_id: 1,
+          bot_id: null,
+          sender_name: 'Alice',
+          content: '评审一下',
+          meta: {quote: {id: 4, sender_name: '前端小王', excerpt: '方案：先做登录 再做支付'}},
+        }),
+      ];
+    },
+  });
+  renderAt('/chats/3');
+  await userEvent.click(await screen.findByRole('button', {name: '引用 前端小王 的消息'}));
+  const input = screen.getByRole('textbox', {name: '消息'});
+  expect(input).toHaveFocus();
+  const chip = screen.getByRole('button', {name: '取消引用'}).parentElement!;
+  expect(chip).toHaveTextContent('引用 前端小王：方案：先做登录 再做支付');
+
+  // Esc drops the quote; quoting again and sending carries its id.
+  await userEvent.keyboard('{Escape}');
+  expect(screen.queryByRole('button', {name: '取消引用'})).toBeNull();
+  await userEvent.click(screen.getByRole('button', {name: '引用 前端小王 的消息'}));
+  await userEvent.type(input, '评审一下{Enter}');
+  await waitFor(() => expect(sent).toMatchObject({content: '评审一下', quote_id: 4}));
+  expect(screen.queryByRole('button', {name: '取消引用'})).toBeNull();
+  expect(await screen.findByRole('button', {name: '查看 前端小王 的原消息'})).toBeInTheDocument();
+});

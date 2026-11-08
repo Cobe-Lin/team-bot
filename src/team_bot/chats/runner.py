@@ -54,6 +54,9 @@ HISTORY_CHARS = 30000
 _HISTORY_SCAN = 400
 """Newest messages looked at when building that handoff."""
 
+QUOTE_CHARS = 20000
+"""Characters of a quoted message handed to the bot."""
+
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
@@ -235,7 +238,7 @@ class ChatRunner:
             if not new:
                 return
             member.last_seen_message_id = new[-1].id
-            inbound = [m for m in new if m.bot_id != bot_id and m.kind == "text"]
+            inbound = self._ready(session, member, new)
             if not inbound:
                 session.commit()
                 return
@@ -257,13 +260,72 @@ class ChatRunner:
                 self._status(session, chat_id, bot_id, "idle")
 
     @staticmethod
-    def _prompt(session: Session, chat: Chat, inbound: list[Message]) -> str:
+    def _ready(session: Session, member: ChatMember, new: list[Message]) -> list[Message]:
+        """Picks the messages to hand the bot this turn.
+
+        Bots woken together reply at the same time, so another bot's reply may
+        still be streaming when this turn reads the chat. Such replies are kept
+        in ``member.pending_ids`` and handed over on a later turn once done,
+        instead of being skipped for good.
+
+        Args:
+            session: Database session.
+            member: The bot's membership; ``pending_ids`` is updated.
+            new: Messages after ``last_seen_message_id``, oldest first.
+
+        Returns:
+            Other members' text messages, oldest first.
+        """
+        earlier: list[Message] = []
+        if member.pending_ids:
+            earlier = list(
+                session.scalars(
+                    select(Message).where(
+                        Message.id.in_(member.pending_ids), Message.id > member.context_start
+                    )
+                )
+            )
+        waiting: list[int] = []
+        ready: list[Message] = []
+        for msg in sorted({m.id: m for m in [*earlier, *new]}.values(), key=lambda m: m.id):
+            if msg.bot_id == member.bot_id or msg.kind != "text":
+                continue
+            if msg.bot_id is not None:
+                if msg.status == "streaming":
+                    waiting.append(msg.id)
+                    continue
+                if not msg.content.strip() and not (msg.meta or {}).get("attachments"):
+                    continue
+            ready.append(msg)
+        member.pending_ids = waiting
+        return ready
+
+    @staticmethod
+    def _attachment_lines(session: Session, msg: Message) -> str:
+        ids = [a["id"] for a in (msg.meta or {}).get("attachments", []) if "id" in a]
+        if not ids:
+            return ""
+        rows = session.scalars(select(Attachment).where(Attachment.id.in_(ids)))
+        return "".join(f"\n[附件 {att.filename}: {att.path}]" for att in rows)
+
+    @classmethod
+    def _quote(cls, session: Session, msg: Message) -> str:
+        """Renders the message ``msg`` quotes, in full, ahead of its text."""
+        quote = (msg.meta or {}).get("quote")
+        quoted = session.get(Message, quote["id"]) if quote else None
+        if quoted is None or quoted.chat_id != msg.chat_id:
+            return ""
+        body = quoted.content.strip()
+        if len(body) > QUOTE_CHARS:
+            body = body[:QUOTE_CHARS] + "…（引用内容过长，已截断）"
+        body += cls._attachment_lines(session, quoted)
+        return f"[引用 {sender_name(session, quoted)} 的消息]\n{body}\n[引用结束]\n"
+
+    @classmethod
+    def _prompt(cls, session: Session, chat: Chat, inbound: list[Message]) -> str:
         lines = []
         for msg in inbound:
-            text = msg.content
-            ids = [a["id"] for a in (msg.meta or {}).get("attachments", []) if "id" in a]
-            for att in session.scalars(select(Attachment).where(Attachment.id.in_(ids))):
-                text += f"\n[附件 {att.filename}: {att.path}]"
+            text = cls._quote(session, msg) + msg.content + cls._attachment_lines(session, msg)
             if chat.kind == "dm" and len(inbound) == 1:
                 return text
             lines.append(f"{sender_name(session, msg)}: {text}")

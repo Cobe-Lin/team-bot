@@ -157,6 +157,9 @@ def system_prompt(
         info = f"你在群聊「{chat.title}」中。消息以「发送者: 内容」格式给出；只回复与你相关的内容。"
     else:
         info = "你在与用户私聊。"
+    info += (
+        "\n消息里「[引用 X 的消息] … [引用结束]」之间是发送者引用的原消息，回复时结合它理解请求。"
+    )
     if project:
         info += f"\n所属项目：{project.name}（{project.path}）"
     if repos:

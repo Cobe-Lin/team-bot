@@ -160,3 +160,8 @@
 .md td {
   @apply border border-slate-200 px-2 py-1;
 }
+
+/* Briefly highlights a message reached from a quote. */
+.quote-flash {
+  @apply bg-indigo-50;
+}
