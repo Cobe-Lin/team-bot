@@ -7,6 +7,7 @@ import type {KeyboardEvent, ReactNode} from 'react';
 import {Link, useNavigate, useParams} from 'react-router';
 
 import {useAuth} from '../auth';
+import {loadDraft, saveDraft} from '../drafts';
 import {BypassButton, MessageCard} from '../components/Approvals';
 import {ContextControl} from '../components/ContextControl';
 import {Icon} from '../components/icons';
@@ -294,16 +295,22 @@ export function Composer({
   value?: string;
   onChange?(v: string): void;
 }) {
-  const {authed} = useAuth();
-  const [own, setOwn] = useState('');
+  const {authed, user} = useAuth();
+  const [initial] = useState(() => loadDraft(user?.id, chatId));
+  const [own, setOwn] = useState(initial.text);
   const text = controlled ?? own;
   const setText = onChange ?? setOwn;
-  const [files, setFiles] = useState<Pending[]>([]);
+  const [files, setFiles] = useState<Pending[]>(initial.files);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const localRef = useRef<HTMLTextAreaElement>(null);
   const area = inputRef ?? localRef;
+
+  // Keep the unsent message so leaving the chat does not lose it.
+  useEffect(() => {
+    saveDraft(user?.id, chatId, {text, files});
+  }, [user?.id, chatId, text, files]);
 
   useLayoutEffect(() => {
     const el = area.current;
@@ -611,7 +618,7 @@ export function ChatHeader({
 
 /** A direct conversation with one bot. */
 function DmView({chat}: {chat: ChatDetail}) {
-  const {authed} = useAuth();
+  const {authed, user} = useAuth();
   const navigate = useNavigate();
   const stream = useChatStream(chat.id, chat.busy_bot_ids);
   const avatars = useMemo(() => new Map(chat.members.filter((m) => m.bot_id).map((m) => [m.bot_id!, m.avatar_url])), [chat]);
@@ -619,6 +626,7 @@ function DmView({chat}: {chat: ChatDetail}) {
 
   const remove = async () => {
     await authed(`/api/chats/${chat.id}`, {method: 'DELETE'});
+    saveDraft(user?.id, chat.id, {text: '', files: []});
     navigate('/chats', {replace: true});
   };
 

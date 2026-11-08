@@ -101,3 +101,27 @@ test('index redirects to chats with empty state', async () => {
   renderAt('/');
   expect(await screen.findByText('还没有会话')).toBeInTheDocument();
 });
+
+test('unsent text survives leaving the chat and clears once sent', async () => {
+  localStorage.clear();
+  const routes = {
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)] as [number, unknown],
+    'GET /api/chats': () => [200, [chat]] as [number, unknown],
+    'GET /api/chats/3': () => [200, detail] as [number, unknown],
+    'GET /api/chats/3/messages?limit=50': () => [200, []] as [number, unknown],
+    'POST /api/chats/3/read': () => [200, {}] as [number, unknown],
+    'POST /api/chats/3/messages': (body: unknown) =>
+      [201, msg(2, {user_id: 1, sender_name: 'Alice', content: (body as {content: string}).content})] as [number, unknown],
+  };
+  mockApi(routes);
+  const first = renderAt('/chats/3');
+  await userEvent.type(await screen.findByRole('textbox', {name: '消息'}), '写到一半');
+  first.unmount();
+
+  renderAt('/chats/3');
+  const box = await screen.findByRole('textbox', {name: '消息'});
+  expect(box).toHaveValue('写到一半');
+  await userEvent.type(box, '{Enter}');
+  await waitFor(() => expect(box).toHaveValue(''));
+  expect(localStorage.length).toBe(0);
+});

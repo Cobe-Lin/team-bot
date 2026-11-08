@@ -7,6 +7,7 @@ import type {FormEvent, ReactNode} from 'react';
 import {useNavigate} from 'react-router';
 
 import {useAuth} from '../auth';
+import {loadDraft} from '../drafts';
 import {BypassButton} from '../components/Approvals';
 import {ContextControl} from '../components/ContextControl';
 import {Icon} from '../components/icons';
@@ -368,11 +369,11 @@ export function mentionQuery(text: string, caret: number): {query: string; start
 
 /** Group conversation: messages, members panel and mention-aware composer. */
 export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg: ChatMessage): ReactNode}) {
-  const {authed} = useAuth();
+  const {authed, user} = useAuth();
   const stream = useChatStream(chat.id, chat.busy_bot_ids);
   const avatars = useMemo(() => new Map(chat.members.filter((m) => m.bot_id).map((m) => [m.bot_id!, m.avatar_url])), [chat]);
   const [panel, setPanel] = useState(false);
-  const [text, setText] = useState('');
+  const [text, setText] = useState(() => loadDraft(user?.id, chat.id).text);
   const [caret, setCaret] = useState(0);
   const [active, setActive] = useState(0);
   const area = useRef<HTMLTextAreaElement>(null);
