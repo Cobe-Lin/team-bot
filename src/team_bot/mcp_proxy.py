@@ -48,18 +48,35 @@ async def send_email(to: list[str], subject: str, body: str) -> str:
 async def draft_bot(
     name: str,
     description: str,
-    harness: str = "claude",
+    bot_id: int | None = None,
+    harness: str | None = None,
     model: str | None = None,
     effort: str | None = None,
     extension_ids: list[int] | None = None,
 ) -> str:
-    """Proposes a new bot as a draft card; the user confirms before it is created.
+    """Proposes a bot as a draft card; the user confirms before anything changes.
 
-    ``extension_ids`` are skills/plugins from ``list_extensions`` to mount.
+    Leave ``bot_id`` empty to create a new bot. To improve an existing bot, pass
+    its ``bot_id`` (from ``list_my_bots``): the card then updates that bot, and
+    fields left as ``None`` keep their current values. ``harness`` defaults to
+    claude for new bots. ``extension_ids`` are ids from ``list_extensions``; for
+    an update, pass the full list to keep (``None`` leaves mounts unchanged).
     """
-    args = {"name": name, "description": description, "harness": harness, "model": model}
-    args |= {"effort": effort, "extension_ids": extension_ids or []}
+    args = {"name": name, "description": description, "bot_id": bot_id, "harness": harness}
+    args |= {"model": model, "effort": effort, "extension_ids": extension_ids}
     return await _forward("draft_bot", args)
+
+
+@server.tool()
+async def list_my_bots() -> str:
+    """Lists the bots the user you are talking to may edit, with their ids."""
+    return await _forward("list_my_bots", {})
+
+
+@server.tool()
+async def get_bot(bot_id: int) -> str:
+    """Returns one editable bot's full configuration, including its whole persona."""
+    return await _forward("get_bot", {"bot_id": bot_id})
 
 
 @server.tool()

@@ -115,3 +115,36 @@ def test_list_extensions_tool(client, alice, fake, inproc_mcp):
     listing = call(client, alice, chat["id"], "list_extensions", {})
     assert f"id={skill['id']}" in listing and "my-skill" in listing
     assert "skill-creator" in listing
+
+
+def test_bot_creator_updates_an_existing_bot(client, alice, bob, fake, inproc_mcp):
+    use_fake_tool_harness(client, alice)
+    mine = client.post(
+        "/api/bots",
+        json={"name": "Writer", "description": "写周报", "harness": "fake"},
+        headers=bob,
+    ).json()
+    others = client.post("/api/bots", json={"name": "A", "harness": "fake"}, headers=alice).json()
+    chat = open_dm(client, bob, system_bot(client, bob, "bot_creator")["id"])
+
+    listing = call(client, bob, chat["id"], "list_my_bots", {})
+    assert f"id={mine['id']} Writer" in listing and f"id={others['id']}" not in listing
+    detail = call(client, bob, chat["id"], "get_bot", {"bot_id": mine["id"]})
+    assert "写周报" in detail and "harness: fake" in detail
+    denied = call(client, bob, chat["id"], "get_bot", {"bot_id": others["id"]})
+    assert "没有找到" in denied
+
+    args = {"bot_id": mine["id"], "name": "Writer", "description": "写周报，更简洁"}
+    assert "已生成草稿卡片" in call(client, bob, chat["id"], "draft_bot", args)
+    (card,) = drafts(client, bob, chat["id"])
+    assert card["meta"]["data"]["target_name"] == "Writer"
+    resp = client.post(f"/api/drafts/{card['id']}/confirm", json={}, headers=bob)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["meta"]["result_id"] == mine["id"]
+    bot = client.get(f"/api/bots/{mine['id']}", headers=bob).json()
+    assert (bot["description"], bot["harness"]) == ("写周报，更简洁", "fake")
+    names = [b["name"] for b in client.get("/api/bots", headers=bob).json() if b["is_owner"]]
+    assert names == ["Writer"]
+
+    hijack = {"bot_id": others["id"], "name": "A", "description": "x"}
+    assert "没有找到" in call(client, bob, chat["id"], "draft_bot", hijack)

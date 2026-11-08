@@ -21,7 +21,7 @@ from team_bot.danger.broker import TEAM_BOT_MCP, audit
 from team_bot.envvars.service import decrypt_value
 from team_bot.harness.base import McpServerSpec, ToolRequest
 from team_bot.mailer import Mail, Mailer, SmtpMailer
-from team_bot.models import Bot, Chat, ChatMember, EnvVar, Extension
+from team_bot.models import Bot, Chat, ChatMember, EnvVar, Extension, User
 
 
 class ToolError(Exception):
@@ -164,19 +164,83 @@ def _post_draft(state, run, draft_type: str, data: dict) -> None:
         )
 
 
+def _editable_bot(session, run, bot_id: int) -> Bot:
+    """The bot ``bot_id`` if the human who started the turn may edit it."""
+    from team_bot.bots.routes import can_edit_bot
+
+    user = session.get(User, run.trigger_user_id) if run.trigger_user_id else None
+    bot = session.get(Bot, bot_id)
+    if user is None or bot is None or not can_edit_bot(bot, user):
+        raise ToolError(f"没有找到发起人可以修改的 bot：id={bot_id}")
+    return bot
+
+
 @tool("draft_bot")
 async def draft_bot(state, run, args: dict) -> str:
-    """Posts a bot draft card; the bot is created when a human confirms it."""
+    """Posts a bot draft card; the bot is created or updated when a human confirms it."""
     from team_bot.drafts.routes import BotDraft
 
     try:
         draft = BotDraft.model_validate(args)
     except ValidationError as exc:
         raise ToolError(f"草稿字段无效：{exc.errors()[0]['msg']}") from exc
-    if state.harnesses.get(draft.harness) is None:
+    if draft.harness and state.harnesses.get(draft.harness) is None:
         raise ToolError(f"不支持的 harness：{draft.harness}")
-    _post_draft(state, run, "bot", draft.model_dump())
+    data = draft.model_dump()
+    if draft.bot_id is not None:
+        with state.session_factory() as session:
+            bot = _editable_bot(session, run, draft.bot_id)
+            data["target_name"] = bot.name
+    _post_draft(state, run, "bot", data)
     return _DRAFT_REPLY
+
+
+@tool("list_my_bots")
+async def list_my_bots(state, run, args: dict) -> str:
+    """Lists the bots the human who started the turn may edit."""
+    from team_bot.bots.routes import can_edit_bot
+
+    with state.session_factory() as session:
+        user = session.get(User, run.trigger_user_id) if run.trigger_user_id else None
+        if user is None:
+            return "当前对话没有发起人，无法列出 bot"
+        bots = [
+            b
+            for b in session.scalars(select(Bot).order_by(Bot.id))
+            if b.id != run.bot_id and can_edit_bot(b, user)
+        ]
+        lines = [
+            f"- id={b.id} {b.name}（{b.harness}{' · ' + b.model if b.model else ''}）"
+            + (f"：{b.description[:80].replace(chr(10), ' ')}" if b.description else "")
+            for b in bots
+        ]
+    return "\n".join(lines) if lines else "发起人还没有可以修改的 bot"
+
+
+@tool("get_bot")
+async def get_bot(state, run, args: dict) -> str:
+    """Returns the full configuration of a bot the requester may edit."""
+    try:
+        bot_id = int(args["bot_id"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ToolError("需要 bot_id") from exc
+    with state.session_factory() as session:
+        bot = _editable_bot(session, run, bot_id)
+        mounted = [session.get(Extension, i) for i in bot.extension_ids]
+        exts = ", ".join(f"id={e.id} {e.name}" for e in mounted if e) or "无"
+        return "\n".join(
+            [
+                f"id: {bot.id}",
+                f"name: {bot.name}",
+                f"harness: {bot.harness}",
+                f"model: {bot.model or '默认'}",
+                f"effort: {bot.effort or '默认'}",
+                f"extensions: {exts}",
+                "系统 bot：只能改名称、人设和挂载项" if bot.system_kind else "",
+                "description:",
+                bot.description or "（空）",
+            ]
+        )
 
 
 @tool("list_extensions")

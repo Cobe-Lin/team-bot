@@ -90,3 +90,19 @@ test('confirmed drafts link to the result', async () => {
   expect(within(group).getByText('由 Alice 处理')).toBeInTheDocument();
   expect(within(group).queryByRole('button', {name: /确认/})).toBeNull();
 });
+
+test('update drafts name the target bot and skip visibility', async () => {
+  const upd = {...draft, meta: {...draft.meta, data: {...draft.meta.data, bot_id: 5, target_name: 'Writer', harness: null}}};
+  mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/chats': () => [200, [dm]],
+    'GET /api/chats/3': () => [200, dm],
+    'GET /api/chats/3/messages?limit=50': () => [200, [upd]],
+    'POST /api/chats/3/read': () => [200, {}],
+  });
+  renderAt('/chats/3');
+  const group = await screen.findByRole('group', {name: 'Bot 创建员 的 Bot 修改草稿'});
+  expect(within(group).getByText('Bot 创建员 草拟了修改 Bot「Writer」')).toBeInTheDocument();
+  expect(within(group).queryByLabelText('可见范围')).toBeNull();
+  expect(within(group).getByRole('button', {name: /确认更新/})).toBeInTheDocument();
+});

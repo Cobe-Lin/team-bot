@@ -133,6 +133,8 @@ export function DraftCard({msg}: {msg: ChatMessage}) {
   const [error, setError] = useState<string | null>(null);
   const status = DRAFT_STATUS[meta.status] ?? DRAFT_STATUS.pending;
   const pending = meta.status === 'pending';
+  const update = typeof meta.data.bot_id === 'number';
+  const target = String(meta.data.target_name ?? meta.data.name ?? '');
 
   const act = async (path: string, body?: unknown) => {
     setBusy(true);
@@ -149,15 +151,15 @@ export function DraftCard({msg}: {msg: ChatMessage}) {
   return (
     <div
       role="group"
-      aria-label={`${msg.sender_name} 的 Bot 草稿`}
+      aria-label={`${msg.sender_name} 的 Bot ${update ? '修改' : ''}草稿`}
       className={`mx-auto max-w-xl rounded-xl border bg-white p-3 shadow-sm sm:p-4 ${pending ? 'border-indigo-300' : 'border-slate-200'}`}
     >
       <div className="mb-2 flex flex-wrap items-center gap-2">
         <Icon name="bot" size={18} className={pending ? 'text-indigo-600' : 'text-slate-500'} />
         <span className="text-sm font-semibold text-slate-900">
-          {msg.sender_name} 草拟了新建 Bot
+          {update ? `${msg.sender_name} 草拟了修改 Bot「${target}」` : `${msg.sender_name} 草拟了新建 Bot`}
         </span>
-        <Badge tone={status.tone}>{status.label}</Badge>
+        <Badge tone={status.tone}>{update && meta.status === 'confirmed' ? '已更新' : status.label}</Badge>
       </div>
       {pending ? (
         <>
@@ -186,23 +188,26 @@ export function DraftCard({msg}: {msg: ChatMessage}) {
             </p>
           )}
           <Notice tone="error">{error}</Notice>
+          {update && <p className="mb-3 text-xs text-slate-600">确认后会直接更新这个 Bot，不会新建。未列出的配置保持不变。</p>}
           <div className="flex flex-wrap items-center gap-2">
-            <select
-              aria-label="可见范围"
-              value={visibility}
-              onChange={(e) => setVisibility(e.target.value)}
-              className="cursor-pointer rounded-lg border border-slate-300 px-2 py-1.5 text-base sm:text-sm"
-            >
-              <option value="private">仅自己可见</option>
-              <option value="public">公开</option>
-            </select>
+            {!update && (
+              <select
+                aria-label="可见范围"
+                value={visibility}
+                onChange={(e) => setVisibility(e.target.value)}
+                className="cursor-pointer rounded-lg border border-slate-300 px-2 py-1.5 text-base sm:text-sm"
+              >
+                <option value="private">仅自己可见</option>
+                <option value="public">公开</option>
+              </select>
+            )}
             <div className="ml-auto flex gap-2">
               <Button size="sm" disabled={busy} onClick={() => act('discard')}>
                 放弃
               </Button>
               <Button size="sm" variant="primary" disabled={busy} onClick={() => act('confirm', {data: values, visibility})}>
                 <Icon name="check" size={14} />
-                确认创建
+                {update ? '确认更新' : '确认创建'}
               </Button>
             </div>
           </div>
