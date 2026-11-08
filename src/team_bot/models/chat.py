@@ -41,6 +41,10 @@ class ChatMember(Base):
         env_var_ids: Project-scoped env vars bound to a bot in this chat.
         driver_session: Harness session id to resume on the next turn.
         driver_key: ``harness@toolset:cwd`` the session belongs to; a mismatch starts fresh.
+        driver_prompt: Digest of the persona the session last received; a
+            mismatch tells drivers that cannot update it in place to resend it.
+        context_start: Messages up to this id belong to an earlier topic and
+            are never handed to the bot again.
         last_seen_message_id: For bots, the newest message already given as
             context; for users, the newest message read.
     """
@@ -66,6 +70,8 @@ class ChatMember(Base):
     env_var_ids: Mapped[list] = mapped_column(JSON, default=list)
     driver_session: Mapped[str | None] = mapped_column(String(255), default=None)
     driver_key: Mapped[str | None] = mapped_column(String(1100), default=None)
+    driver_prompt: Mapped[str | None] = mapped_column(String(64), default=None)
+    context_start: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     last_seen_message_id: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
 

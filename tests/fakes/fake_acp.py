@@ -109,4 +109,13 @@ while (msg := read()) is not None:
                 },
             },
         )
-        send({"id": mid, "result": {"stopReason": "end_turn"}})
+        update("s-1", {"sessionUpdate": "usage_update", "used": 1200, "size": 8000})
+        send(
+            {
+                "id": mid,
+                "result": {
+                    "stopReason": "end_turn",
+                    "usage": {"inputTokens": 7, "outputTokens": 3},
+                },
+            }
+        )

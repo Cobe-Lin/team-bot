@@ -6,6 +6,7 @@
 import {useEffect, useState} from 'react';
 
 import type {ChatMessage, ToolCall} from '../types';
+import {contextShare, formatTokens} from './ContextControl';
 import {Icon} from './icons';
 
 /** Re-renders every second while `active`; returns the current time in ms. */
@@ -103,6 +104,22 @@ function Detail({label, text}: {label: string; text: string}) {
   );
 }
 
+function UsageLine({usage}: {usage: NonNullable<ChatMessage['meta']['usage']>}) {
+  const bits: string[] = [];
+  if (usage.context_tokens) {
+    bits.push(
+      usage.context_window
+        ? `上下文 ${formatTokens(usage.context_tokens)} / ${formatTokens(usage.context_window)}`
+        : `上下文 ${formatTokens(usage.context_tokens)}`,
+    );
+  }
+  if (usage.input_tokens) bits.push(`输入 ${formatTokens(usage.input_tokens)}`);
+  if (usage.output_tokens) bits.push(`输出 ${formatTokens(usage.output_tokens)}`);
+  if (usage.cost_usd) bits.push(`$${usage.cost_usd.toFixed(usage.cost_usd < 0.01 ? 4 : 2)}`);
+  if (!bits.length) return null;
+  return <p className="font-mono text-[11px] text-slate-500">{bits.join(' · ')}</p>;
+}
+
 /** What a running reply is doing right now, for the status line. */
 function currentStep(msg: ChatMessage): string {
   const tools = msg.meta.tools ?? [];
@@ -130,7 +147,12 @@ export function RunTrace({msg}: {msg: ChatMessage}) {
   const start = msg.meta.started_at ?? msg.created_at;
   const end = !running && msg.meta.finished_at ? Date.parse(msg.meta.finished_at) : now;
   const took = since(start, end);
-  const hasBody = tools.length > 0 || thinking.length > 0;
+  const usage = msg.meta.usage;
+  const share = contextShare(usage);
+  const notes: string[] = [];
+  if (msg.meta.handoff) notes.push(`已切换引擎，带入此前 ${msg.meta.handoff} 条消息`);
+  if (msg.meta.persona_updated) notes.push('已应用新的 bot 设定');
+  const hasBody = tools.length > 0 || thinking.length > 0 || Boolean(usage) || notes.length > 0;
   if (!running && !hasBody) return null;
 
   const parts: string[] = [];
@@ -140,9 +162,11 @@ export function RunTrace({msg}: {msg: ChatMessage}) {
     if (tools.length) parts.push(`调用 ${tools.length} 个工具`);
     if (msg.status === 'interrupted') parts.push('已中断');
     if (msg.status === 'error') parts.push('出错');
+    if (!thinking && !tools.length && notes.length) parts.push(notes[0]);
   }
   if (running && tools.length) parts.push(`${tools.length} 个工具`);
   if (took !== null && (running || took >= 1000)) parts.push(running ? formatDuration(took) : `用时 ${formatDuration(took)}`);
+  if (share !== null) parts.push(`上下文 ${Math.round(share * 100)}%`);
 
   return (
     <div className="mb-1.5 min-w-0" data-testid="run-trace">
@@ -162,6 +186,11 @@ export function RunTrace({msg}: {msg: ChatMessage}) {
       </button>
       {open && (
         <div className="mt-1 ml-3 space-y-2 border-l-2 border-slate-200 pl-3">
+          {notes.map((n) => (
+            <p key={n} className="text-xs text-slate-600">
+              {n}
+            </p>
+          ))}
           {thinking && (
             <p className="max-h-72 overflow-y-auto text-xs leading-relaxed whitespace-pre-wrap break-words text-slate-600">
               {thinking}
@@ -174,6 +203,7 @@ export function RunTrace({msg}: {msg: ChatMessage}) {
               ))}
             </ul>
           )}
+          {usage && <UsageLine usage={usage} />}
         </div>
       )}
     </div>

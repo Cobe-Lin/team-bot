@@ -47,6 +47,8 @@ class TurnContext:
             synthetic plugin bundling mounted skills).
         skills_prompt: Skill listing appended to the prompt for harnesses that
             cannot load plugins.
+        persona_digest: Hash of what defines the bot (name, role, skills),
+            leaving out per-turn details such as the current time.
     """
 
     cwd: str
@@ -58,6 +60,13 @@ class TurnContext:
     driver_key: str = ""
     plugins: list[str] = field(default_factory=list)
     skills_prompt: str = ""
+    persona_digest: str = ""
+
+
+def persona_digest(bot: Bot, skills: str) -> str:
+    """Hashes the parts of the persona a user edits when optimizing a bot."""
+    raw = "\0".join([bot.name, bot.description or "", skills])
+    return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 
 def resolve_cwd(home: Path, chat: Chat, project: Project | None, repos: list[Repo]) -> tuple:
@@ -114,6 +123,7 @@ def build_context(
     driver_key = f"{bot.harness}@{TOOLSET_DIGEST}:{cwd}"
     resume = member.driver_session if member.driver_key == driver_key else None
     exts = mounted(session, bot)
+    skills = skills_prompt(home, exts)
     return TurnContext(
         cwd=cwd,
         writable_roots=roots,
@@ -123,7 +133,8 @@ def build_context(
         resume=resume,
         driver_key=driver_key,
         plugins=plugin_dirs(home, exts),
-        skills_prompt=skills_prompt(home, exts),
+        skills_prompt=skills,
+        persona_digest=persona_digest(bot, skills),
     )
 
 

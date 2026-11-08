@@ -35,6 +35,7 @@ from team_bot.harness.base import (
     TurnDone,
     TurnError,
     TurnRequest,
+    Usage,
     classify_tool,
 )
 from team_bot.harness.probe import probe_cli
@@ -47,6 +48,38 @@ _MODELS = [
     Option("claude-fable-5-1", "Claude Fable 5.1"),
 ]
 _EFFORTS = [Option(e, e) for e in ("low", "medium", "high", "xhigh", "max")]
+
+
+def context_tokens(usage: dict | None) -> int | None:
+    """Tokens a model call had in context: fresh, cached and generated."""
+    if not usage:
+        return None
+    keys = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+    total = sum(int(usage.get(k) or 0) for k in keys) + int(usage.get("output_tokens") or 0)
+    return total or None
+
+
+def result_usage(msg: ResultMessage) -> Usage:
+    """Turn totals from the final message, with the main model's window."""
+    window = None
+    models = list((msg.model_usage or {}).values())
+    if models:
+        main = max(
+            models,
+            key=lambda m: (m.get("inputTokens") or 0) + (m.get("cacheReadInputTokens") or 0),
+        )
+        window = main.get("contextWindow") or None
+    usage = msg.usage or {}
+    billed = sum(
+        int(usage.get(k) or 0)
+        for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+    )
+    return Usage(
+        context_window=window,
+        input_tokens=billed or None,
+        output_tokens=usage.get("output_tokens"),
+        cost_usd=msg.total_cost_usd,
+    )
 
 
 def _result_text(content: object) -> str:
@@ -116,7 +149,7 @@ class ClaudeDriver:
             async with ClaudeSDKClient(self._options(req, approver)) as client:
                 watcher = asyncio.create_task(_interrupt_on(control, client))
                 try:
-                    await client.query(req.prompt)
+                    await client.query(req.prompt if req.resume else req.fresh_prompt())
                     async for msg in client.receive_response():
                         if isinstance(msg, SystemMessage) and msg.subtype == "init":
                             if sid := msg.data.get("session_id"):
@@ -140,6 +173,10 @@ class ClaudeDriver:
                                 thought = True
                                 yield Thinking(delta.get("thinking", ""))
                         elif isinstance(msg, AssistantMessage):
+                            if msg.parent_tool_use_id is None and (
+                                used := context_tokens(msg.usage)
+                            ):
+                                yield Usage(context_tokens=used)
                             for block in msg.content:
                                 if isinstance(block, ToolUseBlock):
                                     req_ = classify_tool(block.name, block.input)
@@ -162,6 +199,7 @@ class ClaudeDriver:
                                     )
                         elif isinstance(msg, ResultMessage):
                             yield SessionId(msg.session_id)
+                            yield result_usage(msg)
                             if control.interrupted.is_set():
                                 yield TurnError("interrupted", interrupted=True)
                             elif msg.is_error:

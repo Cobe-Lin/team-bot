@@ -8,6 +8,7 @@ import {Link, useNavigate, useParams} from 'react-router';
 
 import {useAuth} from '../auth';
 import {BypassButton, MessageCard} from '../components/Approvals';
+import {ContextControl} from '../components/ContextControl';
 import {Icon} from '../components/icons';
 import {Markdown} from '../components/Markdown';
 import {RunTrace, Spinner} from '../components/RunTrace';
@@ -629,6 +630,7 @@ function DmView({chat}: {chat: ChatDetail}) {
         connected={stream.connected}
         actions={
           <>
+            <ContextControl chatId={chat.id} messages={stream.messages} busy={stream.busy.length > 0} />
             <BypassButton chatId={chat.id} />
             <Button size="sm" variant="ghost" onClick={() => setConfirm(true)} aria-label="删除会话">
               <Icon name="close" size={16} />

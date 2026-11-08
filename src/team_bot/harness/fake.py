@@ -10,6 +10,7 @@ directives in the prompt exercise the rest of the system:
 * ``!mcp <tool> <json>`` calls a team-bot MCP tool via the proxy command.
 * ``!sleep <seconds>`` waits (interruptible).
 * ``!think <text>`` reports reasoning.
+* ``!usage <used> <window>`` reports context usage.
 * ``!fail`` ends the turn with an error.
 """
 
@@ -35,6 +36,7 @@ from team_bot.harness.base import (
     TurnDone,
     TurnError,
     TurnRequest,
+    Usage,
 )
 
 
@@ -108,6 +110,9 @@ class FakeDriver:
                     pass
             elif word == "!think":
                 yield Thinking(arg)
+            elif word == "!usage":
+                used, _, window = arg.partition(" ")
+                yield Usage(context_tokens=int(used), context_window=int(window or 0) or None)
             elif word == "!fail":
                 yield TurnError("fake failure")
                 return

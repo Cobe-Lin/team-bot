@@ -90,6 +90,12 @@ class MessageIn(BaseModel):
     mentions: list[int] = Field(default_factory=list, max_length=20)
 
 
+class ResetIn(BaseModel):
+    """Starts a new topic for one bot, or every bot when ``bot_id`` is omitted."""
+
+    bot_id: int | None = None
+
+
 class InterruptIn(BaseModel):
     """Stops one bot, or every bot when ``bot_id`` is omitted."""
 
@@ -350,6 +356,7 @@ def add_member(
         raise HTTPException(status.HTTP_409_CONFLICT, detail="already_member")
     latest = session.scalar(select(func.max(Message.id)).where(Message.chat_id == chat.id))
     member.last_seen_message_id = latest or 0
+    member.context_start = latest or 0
     session.add(member)
     session.commit()
     post_message(
@@ -587,6 +594,40 @@ def interrupt(
     """Stops running bot turns in the chat."""
     get_member_chat(session, chat_id, user)
     request.app.state.runner.interrupt(chat_id, body.bot_id)
+
+
+@router.post("/{chat_id}/reset", status_code=status.HTTP_204_NO_CONTENT)
+def reset_context(
+    chat_id: int, body: ResetIn, request: Request, session: SessionDep, user: CurrentUser
+) -> None:
+    """Starts a new topic: bots forget the conversation so far.
+
+    Drops their native sessions and marks where the new topic begins, so the
+    earlier messages are not handed over again on an engine switch either.
+    Refused while a target bot is replying, since that run would write its
+    session back.
+    """
+    chat, _ = get_member_chat(session, chat_id, user)
+    members = [m for m in bot_members(session, chat.id) if body.bot_id in (None, m.bot_id)]
+    if not members:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="member_not_found")
+    busy = set(request.app.state.runner.busy_bots(chat.id))
+    if any(m.bot_id in busy for m in members):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="bot_busy")
+    if len(members) == 1 and chat.kind == "group":
+        text = f"{user.display_name} 为 {session.get(Bot, members[0].bot_id).name} 开启了新话题"
+    else:
+        text = f"{user.display_name} 开启了新话题，bot 不再记得之前的内容"
+    note = post_message(
+        session, request.app.state.hub, chat, kind="system", content=text, meta={"reset": True}
+    )
+    for m in members:
+        m.driver_session = None
+        m.driver_key = None
+        m.driver_prompt = None
+        m.context_start = note.id
+        m.last_seen_message_id = max(m.last_seen_message_id, note.id)
+    session.commit()
 
 
 @router.post("/{chat_id}/read", status_code=status.HTTP_204_NO_CONTENT)

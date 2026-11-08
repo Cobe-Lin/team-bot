@@ -88,6 +88,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   member_not_found: '成员不存在',
   member_required: '请选择 bot 或填写邮箱',
   already_member: '已经是群成员',
+  bot_busy: 'bot 正在回复，先停止或等它说完',
   approval_not_found: '审批不存在',
   approval_closed: '该审批已被处理',
   grant_not_found: '授权不存在或已撤销',

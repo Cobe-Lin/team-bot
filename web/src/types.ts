@@ -248,10 +248,27 @@ export interface ChatMessage {
     finished_at?: string;
     error?: string;
     card?: Record<string, unknown>;
+    /** Token accounting of the turn; any field may be missing. */
+    usage?: Usage;
+    /** Earlier messages handed to a fresh session after an engine switch. */
+    handoff?: number;
+    /** The bot's edited persona was resent to its existing session. */
+    persona_updated?: boolean;
+    /** System note that starts a new topic. */
+    reset?: boolean;
     [key: string]: unknown;
   };
   status: 'done' | 'streaming' | 'error' | 'interrupted';
   created_at: string;
+}
+
+/** Token accounting a harness reported for one reply. */
+export interface Usage {
+  context_tokens?: number;
+  context_window?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  cost_usd?: number;
 }
 
 /** Meta of an approval card message. */

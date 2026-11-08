@@ -74,6 +74,8 @@ while (msg := read()) is not None:
             }
         )
         send({"method": "item/agentMessage/delta", "params": {"delta": f"decision={decision}"}})
+        usage = {"last": {"totalTokens": 900}, "modelContextWindow": 4000}
+        send({"method": "thread/tokenUsage/updated", "params": {"tokenUsage": usage}})
         send(
             {
                 "method": "turn/completed",

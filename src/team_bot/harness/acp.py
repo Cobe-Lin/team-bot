@@ -36,6 +36,7 @@ from team_bot.harness.base import (
     TurnDone,
     TurnError,
     TurnRequest,
+    Usage,
     classify_tool,
 )
 from team_bot.harness.jsonrpc import JsonRpcProcess
@@ -379,6 +380,15 @@ class AcpDriver:
                 if content.get("type") == "text":
                     text.append(content.get("text", ""))
                     queue.put_nowait(TextDelta(content.get("text", "")))
+            elif kind == "usage_update":
+                cost = upd.get("cost") or {}
+                queue.put_nowait(
+                    Usage(
+                        context_tokens=_int(upd.get("used")),
+                        context_window=_int(upd.get("size")),
+                        cost_usd=cost.get("amount") if cost.get("currency") == "USD" else None,
+                    )
+                )
             elif kind == "agent_thought_chunk":
                 content = upd.get("content") or {}
                 if content.get("type") == "text" and content.get("text"):
@@ -441,11 +451,16 @@ class AcpDriver:
                 while not queue.empty():  # drop replayed history
                     queue.get_nowait()
             prompt = req.prompt
+            # ACP has no system prompt: a new session gets the persona inline,
+            # and so does a reloaded one whose persona was edited since.
+            persona = req.persona_changed
             if session_id is None:
                 session = await rpc.request("session/new", {"cwd": req.cwd, "mcpServers": mcp})
                 session_id = session["sessionId"]
-                if req.system_prompt:
-                    prompt = f"<instructions>\n{req.system_prompt}\n</instructions>\n\n{prompt}"
+                prompt = req.fresh_prompt()
+                persona = True
+            if persona and req.system_prompt:
+                prompt = f"<instructions>\n{req.system_prompt}\n</instructions>\n\n{prompt}"
             if self.session_catalog:
                 await self._select(rpc, session_id, session, req)
             yield SessionId(session_id)
@@ -472,6 +487,12 @@ class AcpDriver:
                 while not queue.empty():
                     yield queue.get_nowait()
                 result = prompt_task.result() or {}
+                if isinstance(result.get("usage"), dict):
+                    tokens = result["usage"]
+                    yield Usage(
+                        input_tokens=_int(tokens.get("inputTokens")),
+                        output_tokens=_int(tokens.get("outputTokens")),
+                    )
                 stop = result.get("stopReason")
                 if stop == "cancelled" or cancelled:
                     yield TurnError("interrupted", interrupted=True)
@@ -486,6 +507,11 @@ class AcpDriver:
             if prompt_task and not prompt_task.done():
                 prompt_task.cancel()
             await rpc.close()
+
+
+def _int(value: object) -> int | None:
+    """Reads a token count an agent reported, ignoring junk."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
 def known_acp_drivers() -> list[AcpDriver]:

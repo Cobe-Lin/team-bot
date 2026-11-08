@@ -22,6 +22,7 @@ from team_bot.harness.base import (
     TurnDone,
     TurnError,
     TurnRequest,
+    Usage,
 )
 from team_bot.harness.jsonrpc import JsonRpcProcess
 from team_bot.harness.probe import probe_cli
@@ -201,6 +202,15 @@ class CodexDriver:
                     err = (turn.get("error") or {}).get("message") or "codex turn failed"
                     queue.put_nowait(TurnError(err))
                 queue.put_nowait(None)
+            elif method == "thread/tokenUsage/updated":
+                usage = params.get("tokenUsage") or {}
+                last = usage.get("last") or {}
+                queue.put_nowait(
+                    Usage(
+                        context_tokens=last.get("totalTokens"),
+                        context_window=usage.get("modelContextWindow"),
+                    )
+                )
             elif method == "error" and not params.get("willRetry"):
                 state["error"] = (params.get("error") or {}).get("message")
 
@@ -213,17 +223,22 @@ class CodexDriver:
             rpc.on_request("mcpServer/elicitation/request", on_elicitation)
             rpc.on_notification(on_notification)
             params = self._thread_params(req)
+            res = None
             if req.resume:
-                res = await rpc.request("thread/resume", {"threadId": req.resume, **params})
-            else:
+                # A thread can be gone (codex home cleared); start over with history.
+                with contextlib.suppress(Exception):
+                    res = await rpc.request("thread/resume", {"threadId": req.resume, **params})
+            prompt = req.prompt
+            if res is None:
                 res = await rpc.request("thread/start", params)
+                prompt = req.fresh_prompt()
             thread_id = res["thread"]["id"]
             yield SessionId(thread_id)
             turn = await rpc.request(
                 "turn/start",
                 {
                     "threadId": thread_id,
-                    "input": [{"type": "text", "text": req.prompt, "text_elements": []}],
+                    "input": [{"type": "text", "text": prompt, "text_elements": []}],
                     "effort": req.effort,
                 },
             )

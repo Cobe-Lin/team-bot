@@ -46,6 +46,11 @@ class TurnRequest:
         mcp: MCP servers to attach.
         writable_roots: Extra directories the agent may write besides ``cwd``.
         plugins: Claude Code plugin directories (skills, agents, commands, MCP).
+        history: Earlier conversation, sent ahead of ``prompt`` only when the
+            driver starts a fresh native session (engine switch, lost session,
+            or an agent that cannot reload one).
+        persona_changed: The persona differs from the one the resumed session
+            got; drivers that only send it on a new session resend it.
     """
 
     prompt: str
@@ -58,6 +63,12 @@ class TurnRequest:
     mcp: list[McpServerSpec] = field(default_factory=list)
     writable_roots: list[str] = field(default_factory=list)
     plugins: list[str] = field(default_factory=list)
+    history: str = ""
+    persona_changed: bool = False
+
+    def fresh_prompt(self) -> str:
+        """Returns the prompt for a new native session, with history ahead."""
+        return f"{self.history}\n\n{self.prompt}" if self.history else self.prompt
 
 
 @dataclass
@@ -126,6 +137,25 @@ class SessionId:
 
 
 @dataclass(frozen=True)
+class Usage:
+    """Token accounting reported during a turn; ``None`` fields are unknown.
+
+    Attributes:
+        context_tokens: Tokens in the model's context at the latest call.
+        context_window: Context size of the model.
+        input_tokens: Input tokens billed for this turn.
+        output_tokens: Output tokens generated in this turn.
+        cost_usd: Cost of this turn in US dollars.
+    """
+
+    context_tokens: int | None = None
+    context_window: int | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cost_usd: float | None = None
+
+
+@dataclass(frozen=True)
 class TurnDone:
     """The turn finished normally."""
 
@@ -140,7 +170,7 @@ class TurnError:
     interrupted: bool = False
 
 
-Event = TextDelta | Thinking | ToolStarted | ToolFinished | SessionId | TurnDone | TurnError
+Event = TextDelta | Thinking | ToolStarted | ToolFinished | SessionId | Usage | TurnDone | TurnError
 
 
 class TurnControl:

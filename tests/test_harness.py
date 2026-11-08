@@ -11,6 +11,7 @@ from team_bot.harness.base import (
     TurnDone,
     TurnError,
     TurnRequest,
+    Usage,
     classify_tool,
 )
 from team_bot.harness.codex import CodexDriver
@@ -172,3 +173,21 @@ def test_harness_api(client, alice):
     assert resp.status_code == 200
     assert resp.json()[0]["models"][0]["id"] == "fake-small"
     assert client.get("/api/harnesses").status_code == 401
+
+
+async def test_drivers_report_usage(tmp_path):
+    """Context fill and token counts reach the runner as Usage events."""
+    events = await collect(
+        FakeCodex().run(TurnRequest("echo hi", str(tmp_path)), allow(), TurnControl())
+    )
+    assert Usage(context_tokens=900, context_window=4000) in events
+    drv = AcpDriver("t", "T", f"{sys.executable} {FAKES / 'fake_acp.py'}")
+    events = await collect(drv.run(TurnRequest("x", str(tmp_path)), allow(), TurnControl()))
+    assert Usage(context_tokens=1200, context_window=8000) in events
+    assert Usage(input_tokens=7, output_tokens=3) in events
+
+
+def test_fresh_prompt_prepends_history():
+    """Only a fresh native session gets the handed-over history."""
+    assert TurnRequest("hi", ".").fresh_prompt() == "hi"
+    assert TurnRequest("hi", ".", history="H").fresh_prompt() == "H\n\nhi"

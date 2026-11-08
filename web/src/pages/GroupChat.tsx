@@ -8,6 +8,7 @@ import {useNavigate} from 'react-router';
 
 import {useAuth} from '../auth';
 import {BypassButton} from '../components/Approvals';
+import {ContextControl} from '../components/ContextControl';
 import {Icon} from '../components/icons';
 import {Badge, Button, EmptyState, Loading, Modal, Notice, Select, TextArea, TextInput} from '../components/ui';
 import {useApi} from '../hooks';
@@ -427,6 +428,7 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
           connected={stream.connected}
           actions={
             <>
+              <ContextControl chatId={chat.id} busy={stream.busy.length > 0} group />
               <BypassButton chatId={chat.id} />
               <Button size="sm" variant="ghost" onClick={() => setPanel((v) => !v)} aria-label="成员" aria-pressed={panel}>
                 <Icon name="users" size={18} />

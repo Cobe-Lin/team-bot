@@ -32,6 +32,7 @@ from team_bot.harness.base import (
     TurnDone,
     TurnError,
     TurnRequest,
+    Usage,
 )
 from team_bot.harness.runlog import RunLog
 from team_bot.models import Attachment, Bot, Chat, ChatMember, Message
@@ -46,6 +47,12 @@ _PREVIEW = 2000
 
 _THINKING_MAX = 20000
 """Characters of reasoning kept on the message."""
+
+HISTORY_CHARS = 30000
+"""Most recent characters of a conversation handed to a fresh native session."""
+
+_HISTORY_SCAN = 400
+"""Newest messages looked at when building that handoff."""
 
 
 def _now() -> str:
@@ -232,6 +239,7 @@ class ChatRunner:
                 return
             prompt = self._prompt(session, chat, inbound)
             ctx = build_context(session, state.cipher, state.settings.home, chat, member)
+            history, carried = self._history(session, member, inbound[0].id - 1)
             reply = post_message(
                 session, state.hub, chat, bot_id=bot_id, content="", status="streaming"
             )
@@ -241,7 +249,7 @@ class ChatRunner:
             self._runs[run.token] = run
             self._status(session, chat_id, bot_id, "running")
             try:
-                await self._execute(session, bot, member, reply, run, prompt)
+                await self._execute(session, bot, member, reply, run, prompt, history, carried)
             finally:
                 self._runs.pop(run.token, None)
                 self._status(session, chat_id, bot_id, "idle")
@@ -259,6 +267,57 @@ class ChatRunner:
             lines.append(f"{sender_name(session, msg)}: {text}")
         return "\n\n".join(lines)
 
+    @staticmethod
+    def _history(session: Session, member: ChatMember, upto: int) -> tuple[str, int]:
+        """Builds the handoff of the current topic for a fresh native session.
+
+        Lets a conversation survive a switch of engine or working directory,
+        where the old native session cannot be resumed.
+
+        Args:
+            session: Database session.
+            member: The bot's membership.
+            upto: Newest message id before this turn's new messages.
+
+        Returns:
+            ``(text, count)``; empty when there is nothing earlier in the topic.
+        """
+        rows = session.scalars(
+            select(Message)
+            .where(
+                Message.chat_id == member.chat_id,
+                Message.id > member.context_start,
+                Message.id <= upto,
+                Message.kind == "text",
+                Message.status != "streaming",
+                Message.content != "",
+            )
+            .order_by(Message.id.desc())
+            .limit(_HISTORY_SCAN)
+        )
+        lines: list[str] = []
+        size = 0
+        for msg in rows:
+            who = "你" if msg.bot_id == member.bot_id else sender_name(session, msg)
+            content = msg.content.strip()
+            line = f"{who}: {content}"
+            if size + len(line) > HISTORY_CHARS:
+                if not lines:
+                    lines.append(f"{who}: …{content[-(HISTORY_CHARS - len(who) - 3) :]}")
+                break
+            lines.append(line)
+            size += len(line)
+        if not lines:
+            return "", 0
+        body = "\n\n".join(reversed(lines))
+        text = (
+            "[team-bot 转交的上下文] 你在接续一段已有的对话：你的模型、引擎或会话已更换，"
+            "原会话无法直接延续。下面是此前的对话记录（按时间先后，较早的部分可能已省略），"
+            "用来了解来龙去脉；不要重新执行其中已经处理过的请求。\n"
+            f"<history>\n{body}\n</history>\n\n下面是新的消息："
+        )
+        return text, len(lines)
+
     async def _execute(
         self,
         session: Session,
@@ -267,6 +326,8 @@ class ChatRunner:
         reply: Message,
         run: Run,
         prompt: str,
+        history: str = "",
+        carried: int = 0,
     ) -> None:
         state = self._state
         hub = state.hub
@@ -295,7 +356,16 @@ class ChatRunner:
             mcp=self.mcp_factory(run),
             writable_roots=ctx.writable_roots,
             plugins=ctx.plugins if native else [],
+            history=history,
+            persona_changed=bool(
+                ctx.resume and member.driver_prompt and member.driver_prompt != ctx.persona_digest
+            ),
         )
+        if req.persona_changed:
+            meta["persona_updated"] = True
+        if ctx.resume is None and member.driver_session and carried:
+            # The old session belongs to another engine or directory.
+            meta["handoff"] = carried
         runlog.write("request", prompt=prompt, cwd=req.cwd, harness=harness, model=model)
         approver = self.approver_factory(run)
         text = ""
@@ -337,7 +407,20 @@ class ChatRunner:
                 elif isinstance(event, SessionId):
                     member.driver_session = event.value
                     member.driver_key = ctx.driver_key
+                    member.driver_prompt = ctx.persona_digest
                     session.commit()
+                elif isinstance(event, Usage):
+                    usage = dict(meta.get("usage") or {})
+                    for name in (
+                        "context_tokens",
+                        "context_window",
+                        "input_tokens",
+                        "output_tokens",
+                        "cost_usd",
+                    ):
+                        if (value := getattr(event, name)) is not None:
+                            usage[name] = value
+                    meta["usage"] = usage
                 elif isinstance(event, ToolStarted):
                     tool = {
                         "id": event.id,
