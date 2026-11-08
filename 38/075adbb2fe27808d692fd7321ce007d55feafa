@@ -1,0 +1,73 @@
+web/src/components/icons.tsx
+  s_91539652c6fb69::t_d35e9ba739b83d 16
+web/src/types.ts
+  s_91539652c6fb69::t_d35e9ba739b83d 251-258,265-271
+  s_91539652c6fb69::t_e1a2798add4768 272-273
+tests/test_chat_context.py
+  s_91539652c6fb69::t_809cc4d9266656 1-122,124-132
+  s_91539652c6fb69::t_223803fdc0104f 123
+tests/fakes/fake_acp.py
+  s_91539652c6fb69::t_ea930afd8aeb5d 112-121
+src/team_bot/chats/routes.py
+  s_91539652c6fb69::t_d35e9ba739b83d 621-623
+  s_91539652c6fb69::t_9fbb202335a044 93-98,359,599-620,624-630
+  s_91539652c6fb69::t_c91163bfb56aaf 631-632
+tests/fakes/fake_codex.py
+  s_91539652c6fb69::t_ea930afd8aeb5d 77-78
+src/team_bot/migrations/versions/0013_chat_context.py
+  s_91539652c6fb69::t_31924553bfea7d 1-32
+web/src/components/RunTrace.tsx
+  s_91539652c6fb69::t_65fc37b2faa003 120
+  s_91539652c6fb69::t_7291e8772b152d 9,107-119,121-122,150-155,165,169,189-193,206
+src/team_bot/harness/base.py
+  s_91539652c6fb69::t_65fc37b2faa003 173
+  s_91539652c6fb69::t_31924553bfea7d 49-53,66-71,139-155
+  s_91539652c6fb69::t_a3649668828add 156-157
+web/src/components/ContextControl.tsx
+  s_91539652c6fb69::t_7291e8772b152d 1-28,30-37,39-107
+  s_91539652c6fb69::t_605c97bd401238 29,38
+web/src/pages/GroupChat.tsx
+  s_91539652c6fb69::t_7291e8772b152d 11,431
+src/team_bot/harness/acp.py
+  s_91539652c6fb69::t_74ee63ac3fe4f2 383-391,454-456,460-463,490-495,512-514
+  s_91539652c6fb69::t_9fbb202335a044 39
+  s_91539652c6fb69::t_4487ade9e970c5 515-516
+web/src/components/context.test.ts
+  s_91539652c6fb69::t_f1d33fed4f30ab 1-23
+src/team_bot/chats/context.py
+  s_91539652c6fb69::t_a977b5a65f8b59 50-51,63-69,126,136-137
+src/team_bot/harness/claude.py
+  s_91539652c6fb69::t_74ee63ac3fe4f2 38,53-84,152,176-179,202
+src/team_bot/models/chat.py
+  s_91539652c6fb69::t_31924553bfea7d 44-47,73-74
+src/team_bot/harness/codex.py
+  s_91539652c6fb69::t_9fbb202335a044 25
+  s_91539652c6fb69::t_74ee63ac3fe4f2 205-213,226,228-232,234,241
+web/src/pages/ChatsPage.tsx
+  s_91539652c6fb69::t_7291e8772b152d 11,633
+tests/test_harness.py
+  s_91539652c6fb69::t_ea930afd8aeb5d 14,176-193
+src/team_bot/harness/fake.py
+  s_91539652c6fb69::t_9fbb202335a044 13,39,113-115
+web/src/api.ts
+  s_91539652c6fb69::t_e45b15da89ea0e 91
+src/team_bot/chats/runner.py
+  s_91539652c6fb69::t_00459cd51559b1 35,51-56,252,270-279,281-301,304-305,307-320,329-330,359-362,364-368,410,412-423
+  s_91539652c6fb69::t_40977f8f76b308 242,280,302-303,306
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "38075adbb2fe27808d692fd7321ce007d55feafa",
+  "prompts": {},
+  "sessions": {
+    "s_91539652c6fb69": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "99f5fd49-9ce6-44ab-aa2a-b86b213b575b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
