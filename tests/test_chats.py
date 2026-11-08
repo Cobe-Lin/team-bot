@@ -156,6 +156,7 @@ def test_attachments(client, alice, bob, fake):
     token = alice["Authorization"].split()[1]
     assert client.get(f"{url}?token={token}").status_code == 200
     assert client.get(url, headers=bob).status_code == 404
+    assert client.get(url, headers=alice).headers["content-disposition"].startswith("attachment")
     empty = client.post(f"/api/chats/{chat['id']}/messages", json={"content": " "}, headers=alice)
     assert empty.status_code == 422
 
@@ -248,3 +249,27 @@ def test_bot_sends_workspace_file(client, alice, bob, fake, inproc_mcp):
         reply = messages(client, alice, chat["id"])[-1]
         assert "send_file error" in reply["content"]
         assert not reply["meta"].get("attachments")
+
+
+@pytest.mark.parametrize(
+    ("name", "kind", "download", "disposition"),
+    [
+        ("a.png", "image/png", False, "inline"),
+        ("a.png", "image/png", True, "attachment"),
+        ("a.mp4", "video/mp4", False, "inline"),
+        ("a.svg", "image/svg+xml", False, "attachment"),
+        ("a.html", "text/html", False, "attachment"),
+    ],
+)
+def test_attachment_disposition(client, alice, fake, name, kind, download, disposition):
+    bot = make_bot(client, alice)
+    chat = open_dm(client, alice, bot["id"])
+    up = client.post(
+        f"/api/chats/{chat['id']}/attachments",
+        files={"file": (name, b"data", kind)},
+        headers=alice,
+    ).json()
+    query = "?download=1" if download else ""
+    resp = client.get(f"/api/chats/{chat['id']}/attachments/{up['id']}{query}", headers=alice)
+    assert resp.headers["content-disposition"].startswith(disposition)
+    assert resp.headers["x-content-type-options"] == "nosniff"

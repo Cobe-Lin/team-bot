@@ -10,7 +10,7 @@ import {useAuth} from '../auth';
 import {loadDraft, saveDraft} from '../drafts';
 import {BypassButton, MessageCard} from '../components/Approvals';
 import {ContextControl} from '../components/ContextControl';
-import {ImagePreview} from '../components/ImagePreview';
+import {DownloadButton, ImagePreview} from '../components/ImagePreview';
 import {Icon} from '../components/icons';
 import {Markdown} from '../components/Markdown';
 import {RunTrace, Spinner} from '../components/RunTrace';
@@ -191,29 +191,42 @@ function Attachments({msg, token}: {msg: ChatMessage; token: string | null}) {
     <ul className="mt-1.5 flex flex-wrap gap-1.5">
       {files.map((f) => {
         const href = `/api/chats/${msg.chat_id}/attachments/${f.id}?token=${encodeURIComponent(token ?? '')}`;
+        const save = `${href}&download=1`;
         return (
           <li key={f.id} className={f.content_type.startsWith('video/') ? 'w-full' : undefined}>
             {f.content_type.startsWith('image/') ? (
-              <ImagePreview src={href} alt={f.filename} className="max-h-48" />
+              <ImagePreview src={href} alt={f.filename} className="max-h-48" downloadHref={save} />
             ) : f.content_type.startsWith('video/') ? (
-              <video
-                src={href}
-                controls
-                preload="metadata"
-                playsInline
-                aria-label={f.filename}
-                className="max-h-80 w-full max-w-md rounded-lg border border-slate-200 bg-black"
-              />
+              <div className="w-full max-w-md">
+                <video
+                  src={href}
+                  controls
+                  preload="metadata"
+                  playsInline
+                  aria-label={f.filename}
+                  className="max-h-80 w-full rounded-lg border border-slate-200 bg-black"
+                />
+                <div className="mt-1 flex items-center gap-1 text-xs text-slate-600">
+                  <span className="min-w-0 flex-1 truncate" title={f.filename}>
+                    {f.filename}
+                  </span>
+                  <DownloadButton href={save} filename={f.filename} />
+                </div>
+              </div>
             ) : (
-              <a
-                href={href}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 hover:bg-slate-50"
-              >
-                <Icon name="clip" size={14} />
-                {f.filename}
-              </a>
+              <span className="inline-flex max-w-full items-center rounded-md border border-slate-200 bg-white text-xs text-slate-700">
+                <a
+                  href={href}
+                  target="_blank"
+                  rel="noreferrer"
+                  title={`打开 ${f.filename}`}
+                  className="inline-flex min-w-0 cursor-pointer items-center gap-1 rounded-l-md py-1 pr-1 pl-2 hover:bg-slate-50"
+                >
+                  <Icon name="clip" size={14} />
+                  <span className="truncate">{f.filename}</span>
+                </a>
+                <DownloadButton href={save} filename={f.filename} />
+              </span>
             )}
           </li>
         );

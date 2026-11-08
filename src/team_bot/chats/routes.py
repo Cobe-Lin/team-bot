@@ -586,8 +586,14 @@ def download_attachment(
     request: Request,
     session: SessionDep,
     token: str | None = None,
+    download: bool = False,
 ) -> FileResponse:
-    """Downloads an attachment; accepts ``?token=`` so links work in ``<a>``/``<img>``."""
+    """Serves an attachment; accepts ``?token=`` so links work in ``<a>``/``<img>``.
+
+    Images, video, audio and PDFs open in the browser unless ``download`` is
+    set; anything else (HTML, SVG, scripts) is always a download so it
+    cannot run in the app's origin.
+    """
     header = request.headers.get("authorization", "")
     raw = header.removeprefix("Bearer ").strip() or token
     user = user_from_token(session, request.app.state.tokens, raw)
@@ -597,7 +603,22 @@ def download_attachment(
     att = session.get(Attachment, attachment_id)
     if att is None or att.chat_id != chat_id or not Path(att.path).is_file():
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="attachment_not_found")
-    return FileResponse(att.path, media_type=att.content_type, filename=att.filename)
+    inline = not download and _viewable(att.content_type)
+    return FileResponse(
+        att.path,
+        media_type=att.content_type,
+        filename=att.filename,
+        content_disposition_type="inline" if inline else "attachment",
+        headers={"X-Content-Type-Options": "nosniff"},
+    )
+
+
+def _viewable(content_type: str) -> bool:
+    """Whether a type is safe to display in the app's origin."""
+    kind = content_type.split(";")[0].strip().lower()
+    if kind == "image/svg+xml":
+        return False
+    return kind.startswith(("image/", "video/", "audio/")) or kind == "application/pdf"
 
 
 @router.post("/{chat_id}/interrupt", status_code=status.HTTP_204_NO_CONTENT)
