@@ -9,6 +9,7 @@ for a server on a personal computer; a cloud deployment has its own address.
 import json
 import re
 import shutil
+import socket
 import subprocess
 import threading
 from collections.abc import Callable
@@ -26,6 +27,29 @@ INSTALL_HINT = (
     "  Linux:   curl -fsSL https://tailscale.com/install.sh | sh && sudo tailscale up\n"
     "  Windows: winget install --id tailscale.tailscale"
 )
+
+
+FALLBACK_HTTPS_PORT = 8443
+"""Used when another local program (e.g. a Kubernetes ingress) holds 443."""
+
+
+def port_free(port: int) -> bool:
+    """Returns whether ``port`` can be bound on all IPv4 interfaces.
+
+    A process listening on ``*:443`` takes the tailnet address too, so
+    connections would reach it instead of ``tailscale serve``.
+    """
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        try:
+            sock.bind(("0.0.0.0", port))
+        except OSError:
+            return False
+    return True
+
+
+def https_port() -> int:
+    """Returns 443, or :data:`FALLBACK_HTTPS_PORT` when 443 is taken locally."""
+    return 443 if port_free(443) else FALLBACK_HTTPS_PORT
 
 
 class TailscaleError(Exception):
@@ -78,6 +102,7 @@ def start_serve(port: int, notify: Callable[[str, bool], None]) -> tuple[subproc
     """Starts ``tailscale serve`` in the foreground, proxying HTTPS to ``port``.
 
     Returns at once so the server starts without waiting on Tailscale.
+    Serves on 443 unless a local program already listens there.
     Stopping the process removes the serve configuration again. Progress is
     reported through ``notify(message, ok)``: the one-time link to enable
     HTTPS serving for the tailnet if needed, then success or failure.
@@ -92,8 +117,12 @@ def start_serve(port: int, notify: Callable[[str, bool], None]) -> tuple[subproc
     if exe is None:
         raise TailscaleError(INSTALL_HINT)
     url = tailnet_url(exe)
+    public = https_port()
+    if public != 443:
+        url = f"{url}:{public}"
+        notify(f"Port 443 is in use on this machine; serving on {public} instead.", False)
     proc = subprocess.Popen(
-        [exe, "serve", f"http://127.0.0.1:{port}"],
+        [exe, "serve", f"--https={public}", f"http://127.0.0.1:{port}"],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

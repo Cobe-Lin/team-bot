@@ -71,7 +71,9 @@ in to the same account (on macOS `brew install --cask tailscale-app`). The first
 team-bot prints a link to enable Tailscale Serve for your tailnet; open it once and the
 address starts working. Open it on the phone and "Add to Home Screen" to install the PWA
 with push notifications. The serve configuration is removed when team-bot stops. The
-computer itself can keep using `http://127.0.0.1:<port>`.
+computer itself can keep using `http://127.0.0.1:<port>`. If another program on the
+computer already listens on port 443 (Rancher Desktop or Docker's ingress, for example),
+the address moves to `https://<computer>.<tailnet>.ts.net:8443`; team-bot prints it.
 
 **Cloudflare quick tunnel** — a public URL, without installing anything on the phone:
 

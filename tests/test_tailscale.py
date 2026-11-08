@@ -49,3 +49,10 @@ def test_refresh_cookie_secure_flag(settings, mailer, base_url, headers, secure)
     assert resp.status_code == 200, resp.text
     cookie = resp.headers["set-cookie"]
     assert ("Secure" in cookie) is secure
+
+
+def test_https_port_falls_back_when_443_is_taken(monkeypatch):
+    monkeypatch.setattr(tailscale, "port_free", lambda port: False)
+    assert tailscale.https_port() == tailscale.FALLBACK_HTTPS_PORT
+    monkeypatch.setattr(tailscale, "port_free", lambda port: True)
+    assert tailscale.https_port() == 443
