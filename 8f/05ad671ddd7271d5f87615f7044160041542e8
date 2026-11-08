@@ -1,0 +1,36 @@
+src/team_bot/mcp_proxy.py
+  s_91539652c6fb69::t_3dace3b6c1fd3a 51-52,57,59-63,65-66,70-79
+  s_91539652c6fb69::t_6214ff9a68754b 80-81
+src/team_bot/presets/bots/bot_creator.md
+  s_91539652c6fb69::t_3dace3b6c1fd3a 3,12-16
+  s_91539652c6fb69::t_d133f075a47c22 17
+web/src/pages/m10.test.tsx
+  s_91539652c6fb69::t_1d71bb363acd71 93-108
+web/src/components/Approvals.tsx
+  s_91539652c6fb69::t_687f2cdd9636a4 136-137,154,160,162,191,193-203,210
+tests/test_presets.py
+  s_91539652c6fb69::t_a982b7eab135b9 118-150
+src/team_bot/tools/registry.py
+  s_91539652c6fb69::t_3ab54b8963e3a4 24,167-177,180,187,189-194,198-228,231-243
+  s_91539652c6fb69::t_3dace3b6c1fd3a 229-230
+  s_91539652c6fb69::t_c31589a88ca387 244-245
+src/team_bot/drafts/routes.py
+  s_91539652c6fb69::t_805fdc93f85958 10,13,19,21-25,28,31,70,73-81,88-102
+  s_91539652c6fb69::t_df630365c768f5 103-104
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8f05ad671ddd7271d5f87615f7044160041542e8",
+  "prompts": {},
+  "sessions": {
+    "s_91539652c6fb69": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "99f5fd49-9ce6-44ab-aa2a-b86b213b575b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
