@@ -445,6 +445,7 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
             messages={stream.messages}
             hasMore={stream.hasMore}
             onLoadOlder={stream.loadOlder}
+            onLoadThrough={stream.loadThrough}
             avatars={avatars}
             renderCard={renderCard}
             onQuote={setQuote}

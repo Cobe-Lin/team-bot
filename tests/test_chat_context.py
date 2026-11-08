@@ -31,6 +31,42 @@ def test_new_topic_forgets_the_conversation(client, alice, fake):
     assert fake.calls[1].prompt == "what number?"
 
 
+def test_quoting_an_earlier_topic_switches_back_to_its_session(client, alice, fake):
+    """In a DM, quoting a message from before a new topic resumes that session."""
+    bot = make_bot(client, alice)
+    chat = open_dm(client, alice, bot["id"])
+    first = send(client, alice, chat["id"], "remember 42")
+    settle(client)
+    old_reply = messages(client, alice, chat["id"])[-1]
+    old_session = old_reply["meta"]["session"]["id"]
+
+    client.post(f"/api/chats/{chat['id']}/reset", json={}, headers=alice)
+    hi = send(client, alice, chat["id"], "hi")
+    settle(client)
+    new_session = messages(client, alice, chat["id"])[-1]["meta"]["session"]["id"]
+    assert fake.calls[1].resume is None and new_session != old_session
+
+    send(client, alice, chat["id"], "what number?", quote_id=old_reply["id"])
+    settle(client)
+    assert fake.calls[2].resume == old_session
+    *_, note, reply = messages(client, alice, chat["id"])
+    assert note["kind"] == "system" and note["meta"] == {"session_restored": old_reply["id"]}
+    assert reply["meta"]["session"]["id"] == old_session
+    session, member = _member(client, chat["id"], bot["id"])
+    assert member.context_start == 0
+    session.close()
+
+    # Quoting the same topic again is just a quote; quoting the user's own
+    # message from the newer topic switches to that one.
+    send(client, alice, chat["id"], "again", quote_id=first["id"])
+    settle(client)
+    assert fake.calls[3].resume == old_session
+    assert messages(client, alice, chat["id"])[-2]["kind"] == "text"
+    send(client, alice, chat["id"], "back", quote_id=hi["id"])
+    settle(client)
+    assert fake.calls[4].resume == new_session
+
+
 def test_new_topic_is_refused_while_a_bot_replies(client, alice, fake):
     bot = make_bot(client, alice)
     chat = open_dm(client, alice, bot["id"])

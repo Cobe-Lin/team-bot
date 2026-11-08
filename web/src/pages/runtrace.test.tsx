@@ -181,3 +181,35 @@ test('quote a message: chip above the input, quote_id sent, quote shown in the b
   expect(screen.queryByRole('button', {name: '取消引用'})).toBeNull();
   expect(await screen.findByRole('button', {name: '查看 前端小王 的原消息'})).toBeInTheDocument();
 });
+
+test('clicking a quote of an unloaded message loads earlier pages and jumps to it', async () => {
+  const older = Array.from({length: 50}, (_, i) => msg(i + 1, {content: `旧消息 ${i + 1}`}));
+  const recent = Array.from({length: 50}, (_, i) =>
+    msg(i + 51, {
+      content: `新消息 ${i + 51}`,
+      meta: i === 49 ? {quote: {id: 3, sender_name: '前端小王', excerpt: '旧消息 3'}} : {},
+    }),
+  );
+  let fetchedBefore = false;
+  mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/chats': () => [200, [chat]],
+    'GET /api/chats/3': () => [200, detail],
+    'GET /api/chats/3/messages?limit=50': () => [200, recent],
+    'GET /api/chats/3/messages?limit=200&before=51': () => {
+      fetchedBefore = true;
+      return [200, older];
+    },
+    'POST /api/chats/3/read': () => [200, {}],
+  });
+  renderAt('/chats/3');
+  const quote = await screen.findByRole('button', {name: '查看 前端小王 的原消息'});
+  expect(document.getElementById('msg-3')).toBeNull();
+  await userEvent.click(quote);
+  await waitFor(() => expect(document.getElementById('msg-3')).not.toBeNull());
+  expect(fetchedBefore).toBe(true);
+  await waitFor(() => expect(document.getElementById('msg-3')).toHaveClass('quote-flash'));
+  expect(screen.queryByText('原消息已不在此会话中')).toBeNull();
+  // Everything was loaded, so the "load earlier" button goes away.
+  expect(screen.queryByRole('button', {name: '加载更早的消息'})).toBeNull();
+});

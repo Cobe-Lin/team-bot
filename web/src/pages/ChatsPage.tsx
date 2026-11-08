@@ -2,7 +2,7 @@
  * @fileoverview Chats: conversation list plus the active conversation, with
  * streaming bot replies, tool activity, attachments and interrupts.
  */
-import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import type {KeyboardEvent, ReactNode} from 'react';
 import {Link, useNavigate, useParams} from 'react-router';
 
@@ -230,18 +230,30 @@ export function excerpt(msg: Pick<ChatMessage, 'content' | 'meta'>, max = 200): 
   return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 
+/** Scrolls the message list to a message, loading older pages if needed; false when it is gone. */
+const JumpToMessage = createContext<(id: number) => Promise<boolean>>(async () => false);
+
 /** The quoted message shown inside the quoting bubble; jumps to the original. */
 function QuoteBlock({quote}: {quote: QuoteRef}) {
-  const jump = () => {
-    const el = document.getElementById(`msg-${quote.id}`);
-    el?.scrollIntoView({behavior: 'smooth', block: 'center'});
-    el?.classList.add('quote-flash');
-    window.setTimeout(() => el?.classList.remove('quote-flash'), 1200);
+  const jumpTo = useContext(JumpToMessage);
+  const [missing, setMissing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const jump = async () => {
+    setBusy(true);
+    try {
+      setMissing(!(await jumpTo(quote.id)));
+    } catch {
+      setMissing(true);
+    } finally {
+      setBusy(false);
+    }
   };
   return (
     <button
       type="button"
       onClick={jump}
+      disabled={busy}
+      aria-busy={busy}
       aria-label={`查看 ${quote.sender_name} 的原消息`}
       className="mb-1.5 block w-full max-w-full cursor-pointer border-l-2 border-slate-300 pl-2 text-left text-xs text-slate-600 hover:border-indigo-400 hover:text-slate-800"
     >
@@ -249,6 +261,11 @@ function QuoteBlock({quote}: {quote: QuoteRef}) {
         <span className="font-medium">{quote.sender_name}：</span>
         {quote.excerpt}
       </span>
+      {missing && (
+        <span role="status" className="mt-0.5 block text-slate-500">
+          原消息已不在此会话中
+        </span>
+      )}
     </button>
   );
 }
@@ -595,7 +612,33 @@ export function useChatStream(chatId: number, initialBusy: number[]) {
     setMessages((ms) => [...rows, ...(ms ?? [])]);
   };
 
-  return {messages, busy, hasMore, error, upsert, loadOlder, connected};
+  /**
+   * Loads older pages until message `id` is in the list.
+   * @return Whether the message exists in this chat.
+   */
+  const loadThrough = async (id: number): Promise<boolean> => {
+    if (!messages?.length) return false;
+    if (messages.some((m) => m.id === id)) return true;
+    if (messages[0].id < id) return false;
+    const pages: ChatMessage[][] = [];
+    let before = messages[0].id;
+    let more = hasMore;
+    while (more && before > id) {
+      const page = await authed<ChatMessage[]>(`/api/chats/${chatId}/messages?limit=200&before=${before}`);
+      if (!page.length) break;
+      pages.unshift(page);
+      more = page.length === 200;
+      before = page[0].id;
+    }
+    const rows = pages.flat();
+    if (rows.length) {
+      setHasMore(more);
+      setMessages((ms) => [...rows, ...(ms ?? [])]);
+    }
+    return rows.some((m) => m.id === id);
+  };
+
+  return {messages, busy, hasMore, error, upsert, loadOlder, loadThrough, connected};
 }
 
 /** Scrollable message list that sticks to the bottom while the user is there. */
@@ -606,6 +649,7 @@ export function MessageList({
   avatars,
   renderCard,
   onQuote,
+  onLoadThrough,
 }: {
   messages: ChatMessage[];
   hasMore: boolean;
@@ -613,6 +657,8 @@ export function MessageList({
   avatars: Map<number, string | null>;
   renderCard?(msg: ChatMessage): ReactNode;
   onQuote?(msg: ChatMessage): void;
+  /** Loads older messages until the given one is present; see `useChatStream`. */
+  onLoadThrough?(id: number): Promise<boolean>;
 }) {
   const {user} = useAuth();
   const box = useRef<HTMLDivElement>(null);
@@ -624,7 +670,26 @@ export function MessageList({
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [messages.length, last?.content, last?.status]);
 
+  const jumpTo = async (id: number): Promise<boolean> => {
+    // Leaving the bottom keeps newly loaded pages from snapping the list back down.
+    stick.current = false;
+    if (!document.getElementById(`msg-${id}`) && !(await onLoadThrough?.(id))) return false;
+    // The loaded page renders on a later frame.
+    for (let i = 0; i < 20; i++) {
+      const el = document.getElementById(`msg-${id}`);
+      if (el) {
+        el.scrollIntoView?.({behavior: 'smooth', block: 'center'});
+        el.classList.add('quote-flash');
+        window.setTimeout(() => el.classList.remove('quote-flash'), 1200);
+        return true;
+      }
+      await new Promise((r) => requestAnimationFrame(r));
+    }
+    return false;
+  };
+
   return (
+    <JumpToMessage.Provider value={jumpTo}>
     <div
       ref={box}
       onScroll={(e) => {
@@ -652,6 +717,7 @@ export function MessageList({
         />
       ))}
     </div>
+    </JumpToMessage.Provider>
   );
 }
 
@@ -739,6 +805,7 @@ function DmView({chat}: {chat: ChatDetail}) {
           messages={stream.messages}
           hasMore={stream.hasMore}
           onLoadOlder={stream.loadOlder}
+          onLoadThrough={stream.loadThrough}
           avatars={avatars}
           onQuote={setQuote}
         />

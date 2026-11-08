@@ -243,6 +243,7 @@ class ChatRunner:
                 session.commit()
                 return
             prompt = self._prompt(session, chat, inbound)
+            self._restore_session(session, chat, member, inbound)
             ctx = build_context(session, state.cipher, state.settings.home, chat, member)
             history, carried = self._history(session, member, inbound[0].id - 1)
             reply = post_message(
@@ -299,6 +300,60 @@ class ChatRunner:
             ready.append(msg)
         member.pending_ids = waiting
         return ready
+
+    def _restore_session(
+        self, session: Session, chat: Chat, member: ChatMember, inbound: list[Message]
+    ) -> None:
+        """Switches a DM bot back to the session of a quoted earlier topic.
+
+        Every reply records the native session and topic it belongs to, so
+        quoting a message from before a "new topic" resumes that conversation
+        with all it knew, instead of only handing over the quoted text.
+
+        Args:
+            session: Database session.
+            chat: The chat; only DMs switch.
+            member: The bot's membership, updated in place.
+            inbound: This turn's messages; the newest quote wins.
+        """
+        if chat.kind != "dm":
+            return
+        quote = next((q for m in reversed(inbound) if (q := (m.meta or {}).get("quote"))), None)
+        quoted = session.get(Message, quote["id"]) if quote else None
+        if quoted is None or quoted.chat_id != chat.id:
+            return
+        reply = quoted
+        if quoted.bot_id != member.bot_id:
+            # A user message: its topic's session is on the bot's next reply.
+            reply = session.scalar(
+                select(Message)
+                .where(
+                    Message.chat_id == chat.id,
+                    Message.bot_id == member.bot_id,
+                    Message.id > quoted.id,
+                )
+                .order_by(Message.id)
+                .limit(1)
+            )
+        saved = ((reply.meta or {}).get("session") if reply else None) or {}
+        if not saved.get("id") or saved.get("topic", 0) >= quoted.id:
+            return
+        if saved["id"] == member.driver_session:
+            return
+        member.driver_session = saved["id"]
+        member.driver_key = saved.get("key")
+        member.driver_prompt = saved.get("persona")
+        member.context_start = saved["topic"]
+        member.pending_ids = []
+        bot = session.get(Bot, member.bot_id)
+        post_message(
+            session,
+            self._state.hub,
+            chat,
+            kind="system",
+            content=f"已切回引用消息所在的会话，{bot.name} 会接着那段对话继续",
+            meta={"session_restored": quoted.id},
+        )
 
     @staticmethod
     def _attachment_lines(session: Session, msg: Message) -> str:
@@ -398,6 +453,12 @@ class ChatRunner:
         users = member_user_ids(session, run.chat_id)
         runlog = RunLog(state.settings.home, run.run_id)
         meta: dict = {"run_id": run.run_id, "tools": [], "started_at": _now()}
+        # Which native session and topic this reply belongs to, so quoting it
+        # later can switch back to that conversation (see _restore_session).
+        saved = {"key": run.context.driver_key, "persona": run.context.persona_digest}
+        saved["topic"] = member.context_start
+        if run.context.resume:
+            meta["session"] = {**saved, "id": run.context.resume}
         # Shared with send_file, which appends while the turn runs.
         meta["attachments"] = run.attachments
         harness, model, effort = bot.harness, bot.model, bot.effort
@@ -474,6 +535,7 @@ class ChatRunner:
                     member.driver_session = event.value
                     member.driver_key = ctx.driver_key
                     member.driver_prompt = ctx.persona_digest
+                    meta["session"] = {**saved, "id": event.value}
                     session.commit()
                 elif isinstance(event, Usage):
                     usage = dict(meta.get("usage") or {})
