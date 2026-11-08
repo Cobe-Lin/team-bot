@@ -5,6 +5,8 @@ A value saved in the ``instance_settings`` table wins over the corresponding
 returned by the API.
 """
 
+import base64
+import time
 from dataclasses import dataclass
 from typing import Annotated
 
@@ -13,6 +15,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from team_bot.auth.deps import AdminUser, CurrentUser, SessionDep
+from team_bot.bots.avatar import sniff_ext
 from team_bot.config import Settings
 from team_bot.crypto import Cipher
 from team_bot.models import InstanceSetting
@@ -138,3 +141,71 @@ def features(request: Request, session: SessionDep, _: CurrentUser) -> dict:
     """Tells any user which optional features are configured."""
     s = _read(request, session)
     return {"ai_avatar": bool(s.image_api_base and s.image_api_key_set)}
+
+
+class ImageTestIn(BaseModel):
+    """Values to test; omitted or empty fields use the saved settings."""
+
+    image_api_base: Annotated[str | None, Field(max_length=500)] = None
+    image_model: Annotated[str | None, Field(max_length=100)] = None
+    image_api_key: Annotated[str | None, Field(max_length=500)] = None
+
+
+class ImageTestOut(BaseModel):
+    """Result of one real image generation."""
+
+    ok: bool
+    error: str | None = None
+    hint: str | None = None
+    elapsed_ms: int
+    format: str | None = None
+    size: int | None = None
+    preview: str | None = None
+
+
+_TEST_PROMPT = "A simple flat icon of a friendly robot face on a soft blue background, no text."
+_MIME = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp", "gif": "image/gif"}
+
+
+def _hint(base: str, error: str) -> str | None:
+    if "HTTP 401" in error or "HTTP 403" in error:
+        return "Key 无效或没有这个模型的权限。"
+    if "HTTP 404" in error and not base.rstrip("/").endswith("/v1"):
+        return "接口地址可能要以 /v1 结尾。"
+    if "HTTP 400" in error or "HTTP 422" in error:
+        return "检查模型名是否正确。"
+    if any(f"HTTP {code}" in error for code in (502, 503, 504)):
+        return "网关或本机代理连不上目标地址，检查地址和网络。"
+    return None
+
+
+@router.post("/image/test", response_model=ImageTestOut)
+async def test_image(
+    body: ImageTestIn, request: Request, session: SessionDep, _: AdminUser
+) -> ImageTestOut:
+    """Generates one small image with the given or saved settings.
+
+    Unsaved form values can be tested before saving. The key is never echoed.
+    """
+    cipher, settings = request.app.state.cipher, request.app.state.settings
+
+    def pick(name: str) -> str | None:
+        value = (getattr(body, name) or "").strip()
+        return value or get_setting(session, cipher, settings, name)
+
+    base, key, model = pick("image_api_base"), pick("image_api_key"), pick("image_model")
+    if not base or not key:
+        return ImageTestOut(ok=False, error="接口地址和 API Key 都要填写。", elapsed_ms=0)
+    start = time.monotonic()
+    try:
+        data = await request.app.state.image_generator(base, key, model, _TEST_PROMPT)
+    except Exception as exc:  # noqa: BLE001 - shown to the admin
+        error = str(exc).replace(key, "***") or type(exc).__name__
+        elapsed = int((time.monotonic() - start) * 1000)
+        return ImageTestOut(ok=False, error=error, hint=_hint(base, error), elapsed_ms=elapsed)
+    elapsed = int((time.monotonic() - start) * 1000)
+    ext = sniff_ext(data)
+    if ext is None:
+        return ImageTestOut(ok=False, error="接口返回的内容不是图片。", elapsed_ms=elapsed)
+    preview = f"data:{_MIME[ext]};base64,{base64.b64encode(data).decode()}"
+    return ImageTestOut(ok=True, elapsed_ms=elapsed, format=ext, size=len(data), preview=preview)

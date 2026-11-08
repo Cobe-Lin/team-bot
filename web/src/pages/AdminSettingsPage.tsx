@@ -8,7 +8,7 @@ import {useAuth} from '../auth';
 import {Button, Card, Loading, Notice, PageHeader, Select, TextInput} from '../components/ui';
 import {useApi} from '../hooks';
 import {modelOptions} from '../types';
-import type {Harness, InstanceSettings} from '../types';
+import type {Harness, ImageTestResult, InstanceSettings} from '../types';
 
 /** Edits instance-wide settings. Secrets are write-only. */
 export function AdminSettingsPage() {
@@ -81,6 +81,7 @@ export function AdminSettingsPage() {
           <div className="mt-4">
             <TextInput label="模型" value={form.image_model} onChange={(e) => setForm({...form, image_model: e.target.value})} />
           </div>
+          <ImageTest base={form.image_api_base} model={form.image_model} apiKey={key} />
         </Card>
         <Card className="p-5">
           <h2 className="mb-1 font-medium">工具 Bot</h2>
@@ -107,5 +108,59 @@ export function AdminSettingsPage() {
         </Button>
       </form>
     </section>
+  );
+}
+
+/**
+ * Generates one real image with the form's current values (unsaved ones too).
+ * Empty fields fall back to the saved settings on the server.
+ */
+function ImageTest({base, model, apiKey}: {base: string; model: string; apiKey: string}) {
+  const {authed} = useAuth();
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<ImageTestResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function run() {
+    setBusy(true);
+    setResult(null);
+    setError(null);
+    try {
+      const body = {image_api_base: base, image_model: model, ...(apiKey ? {image_api_key: apiKey} : {})};
+      setResult(await authed<ImageTestResult>('/api/admin/settings/image/test', {body}));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const seconds = result ? (result.elapsed_ms / 1000).toFixed(1) : '';
+  return (
+    <div className="mt-2 border-t border-slate-200 pt-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <Button size="sm" disabled={busy} onClick={() => void run()}>
+          {busy ? '测试中…' : '测试连接'}
+        </Button>
+        <span className="text-xs text-slate-500">用表单里的值真实生成一张小图，未保存的修改也会被测试；会产生一次生成费用。</span>
+      </div>
+      <div className="mt-3" aria-live="polite">
+        <Notice tone="error">{error}</Notice>
+        {result && !result.ok && (
+          <Notice tone="error">
+            连接失败：{result.error}
+            {result.hint && <span className="mt-1 block">{result.hint}</span>}
+          </Notice>
+        )}
+        {result?.ok && (
+          <div className="flex items-center gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800" role="status">
+            {result.preview && <img src={result.preview} alt="测试生成的图片" className="h-16 w-16 shrink-0 rounded-lg object-cover" />}
+            <span>
+              连接正常，用时 {seconds} 秒，返回 {result.format?.toUpperCase()} 图片 {Math.round((result.size ?? 0) / 1024)} KB。
+            </span>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }

@@ -187,6 +187,65 @@ def test_instance_settings_admin_only(client, alice, bob):
     assert out["image_api_key_set"] is False
 
 
+def test_image_connection_test(client, alice, bob):
+    url = "/api/admin/settings/image/test"
+    assert client.post(url, json={}, headers=bob).status_code == 403
+    assert client.post(url, json={}, headers=alice).json()["ok"] is False
+    client.put(
+        "/api/admin/settings",
+        json={
+            "image_api_base": "http://saved/v1",
+            "image_api_key": "saved-key",
+            "image_model": "m",
+        },
+        headers=alice,
+    )
+    calls = []
+
+    async def fake_gen(base, key, model, prompt):
+        calls.append((base, key, model))
+        if key == "bad-key":
+            raise RuntimeError("http://new/images/generations 返回 HTTP 401：bad key bad-key")
+        return PNG
+
+    client.app.state.image_generator = fake_gen
+    ok = client.post(url, json={}, headers=alice).json()
+    assert ok["ok"] and ok["format"] == "png" and ok["preview"].startswith("data:image/png;base64,")
+    assert calls[-1] == ("http://saved/v1", "saved-key", "m")
+    bad = client.post(
+        url, json={"image_api_base": "http://new", "image_api_key": "bad-key"}, headers=alice
+    ).json()
+    assert calls[-1] == ("http://new", "bad-key", "m")
+    assert bad["ok"] is False and "HTTP 401" in bad["error"] and "bad-key" not in bad["error"]
+    assert "Key" in bad["hint"]
+
+
+async def test_generate_image_reports_http_errors():
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from team_bot.bots.avatar import generate_image
+
+    class Deny(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802 - BaseHTTPRequestHandler API
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(401)
+            self.end_headers()
+            self.wfile.write(b"invalid key")
+
+        def log_message(self, *_args):
+            """Keeps test output quiet."""
+
+    httpd = HTTPServer(("127.0.0.1", 0), Deny)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        with pytest.raises(RuntimeError, match="HTTP 401：invalid key"):
+            await generate_image(f"http://127.0.0.1:{httpd.server_port}", "k", None, "p")
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
 def test_danger_rules_match(tmp_path):
     ctx = MatchContext(writable_roots=[str(tmp_path)])
     rules = effective_rules({})

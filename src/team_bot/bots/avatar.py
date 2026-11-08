@@ -71,22 +71,35 @@ async def generate_image(base_url: str, api_key: str, model: str | None, prompt:
     body: dict = {"prompt": prompt, "n": 1}
     if model:
         body["model"] = model
+    url = base_url.rstrip("/") + "/images/generations"
     async with httpx.AsyncClient(timeout=120) as client:
-        resp = await client.post(
-            base_url.rstrip("/") + "/images/generations",
-            json=body,
-            headers={"Authorization": f"Bearer {api_key}"},
-        )
+        try:
+            resp = await client.post(url, json=body, headers={"Authorization": f"Bearer {api_key}"})
+        except httpx.TimeoutException as exc:
+            raise RuntimeError(f"请求 {url} 超时") from exc
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"连不上 {url}：{exc}") from exc
         if resp.status_code >= 400:
-            raise RuntimeError(f"image API returned {resp.status_code}: {resp.text[:200]}")
-        data = (resp.json().get("data") or [{}])[0]
+            detail = resp.text.strip()[:200]
+            raise RuntimeError(
+                f"{url} 返回 HTTP {resp.status_code}" + (f"：{detail}" if detail else "")
+            )
+        try:
+            data = (resp.json().get("data") or [{}])[0]
+        except (ValueError, AttributeError) as exc:
+            raise RuntimeError(
+                f"{url} 返回的不是 images 接口的 JSON（HTTP {resp.status_code}）"
+            ) from exc
         if data.get("b64_json"):
             return base64.b64decode(data["b64_json"])
         if data.get("url"):
-            img = await client.get(data["url"])
-            img.raise_for_status()
+            try:
+                img = await client.get(data["url"])
+                img.raise_for_status()
+            except httpx.HTTPError as exc:
+                raise RuntimeError(f"下载生成的图片失败：{exc}") from exc
             return img.content
-    raise RuntimeError("image API returned no image")
+    raise RuntimeError("接口没有返回图片（data 里既没有 b64_json 也没有 url）")
 
 
 def save_avatar(home: Path, bot_id: int, data: bytes, ext: str) -> str:

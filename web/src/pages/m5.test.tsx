@@ -108,6 +108,30 @@ test('admin settings saves without echoing the key', async () => {
   expect(await screen.findByPlaceholderText('已设置（留空保持不变）')).toHaveValue('');
 });
 
+test('admins test the image API with unsaved form values', async () => {
+  let sent: Record<string, unknown> = {};
+  mockApi({
+    ...common,
+    'GET /api/admin/settings': () => [200, {image_api_base: 'http://saved', image_api_key_set: true, image_model: 'm', tool_harness: 'claude', tool_model: null}],
+    'POST /api/admin/settings/image/test': (body) => {
+      sent = body as Record<string, unknown>;
+      return sent.image_api_key === 'bad'
+        ? [200, {ok: false, error: 'HTTP 401：invalid', hint: 'Key 无效或没有这个模型的权限。', elapsed_ms: 300, format: null, size: null, preview: null}]
+        : [200, {ok: true, error: null, hint: null, elapsed_ms: 4200, format: 'png', size: 2048, preview: 'data:image/png;base64,AA=='}];
+    },
+  });
+  renderAt('/admin/settings');
+  await userEvent.click(await screen.findByRole('button', {name: '测试连接'}));
+  expect(await screen.findByText(/连接正常，用时 4.2 秒/)).toBeInTheDocument();
+  expect(sent).toEqual({image_api_base: 'http://saved', image_model: 'm'});
+  expect(screen.getByAltText('测试生成的图片')).toBeInTheDocument();
+  await userEvent.type(screen.getByLabelText('API Key'), 'bad');
+  await userEvent.click(screen.getByRole('button', {name: '测试连接'}));
+  expect(await screen.findByText(/连接失败：HTTP 401/)).toBeInTheDocument();
+  expect(sent.image_api_key).toBe('bad');
+  expect(screen.getByText('Key 无效或没有这个模型的权限。')).toBeInTheDocument();
+});
+
 test('admins edit a system bot with only persona fields', async () => {
   let patched: Record<string, unknown> = {};
   const sys = {...bot, id: 3, owner_id: null, owner_name: null, system_kind: 'bot_creator', can_edit: true, can_use: true};

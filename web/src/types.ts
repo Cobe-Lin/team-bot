@@ -161,6 +161,17 @@ export interface Harness {
 }
 
 /** Instance-wide admin settings. */
+/** Result of POST /api/admin/settings/image/test. */
+export interface ImageTestResult {
+  ok: boolean;
+  error: string | null;
+  hint: string | null;
+  elapsed_ms: number;
+  format: string | null;
+  size: number | null;
+  preview: string | null;
+}
+
 export interface InstanceSettings {
   image_api_base: string | null;
   image_api_key_set: boolean;
