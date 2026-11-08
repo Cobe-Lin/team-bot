@@ -172,3 +172,32 @@ def test_bot_creator_updates_an_existing_bot(client, alice, bob, fake, inproc_mc
 
     hijack = {"bot_id": others["id"], "name": "A", "description": "x"}
     assert "没有找到" in call(client, bob, chat["id"], "draft_bot", hijack)
+
+
+def test_update_bot_changes_only_the_fields_given(client, alice, bob, fake, inproc_mcp):
+    use_fake_tool_harness(client, alice)
+    mine = client.post(
+        "/api/bots",
+        json={"name": "Writer", "description": "写周报", "harness": "fake", "model": "m1"},
+        headers=bob,
+    ).json()
+    others = client.post("/api/bots", json={"name": "A", "harness": "fake"}, headers=alice).json()
+    chat = open_dm(client, bob, system_bot(client, bob, "bot_creator")["id"])
+
+    assert "需要 bot_id" in call(client, bob, chat["id"], "update_bot", {"description": "x"})
+    hijack = {"bot_id": others["id"], "description": "x"}
+    assert "没有找到" in call(client, bob, chat["id"], "update_bot", hijack)
+    assert drafts(client, bob, chat["id"]) == []
+
+    args = {"bot_id": mine["id"], "description": "全程用中文写周报"}
+    assert "已生成草稿卡片" in call(client, bob, chat["id"], "update_bot", args)
+    (card,) = drafts(client, bob, chat["id"])
+    data = card["meta"]["data"]
+    assert (data["bot_id"], data["target_name"], data["name"]) == (mine["id"], "Writer", "Writer")
+    resp = client.post(f"/api/drafts/{card['id']}/confirm", json={}, headers=bob)
+    assert resp.status_code == 200, resp.text
+    bot = client.get(f"/api/bots/{mine['id']}", headers=bob).json()
+    assert (bot["name"], bot["description"]) == ("Writer", "全程用中文写周报")
+    assert (bot["harness"], bot["model"]) == ("fake", "m1")
+    names = [b["name"] for b in client.get("/api/bots", headers=bob).json() if b["is_owner"]]
+    assert names == ["Writer"]

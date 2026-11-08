@@ -48,23 +48,40 @@ async def send_email(to: list[str], subject: str, body: str) -> str:
 async def draft_bot(
     name: str,
     description: str,
-    bot_id: int | None = None,
     harness: str | None = None,
     model: str | None = None,
     effort: str | None = None,
     extension_ids: list[int] | None = None,
 ) -> str:
-    """Proposes a bot as a draft card; the user confirms before anything changes.
+    """Proposes a NEW bot as a draft card; it is created once the user confirms.
 
-    Leave ``bot_id`` empty to create a new bot. To improve an existing bot, pass
-    its ``bot_id`` (from ``list_my_bots``): the card then updates that bot, and
-    fields left as ``None`` keep their current values. ``harness`` defaults to
-    claude for new bots. ``extension_ids`` are ids from ``list_extensions``; for
-    an update, pass the full list to keep (``None`` leaves mounts unchanged).
+    To change a bot that already exists, use ``update_bot`` instead. ``harness``
+    defaults to claude. ``extension_ids`` are ids from ``list_extensions``.
     """
-    args = {"name": name, "description": description, "bot_id": bot_id, "harness": harness}
+    args = {"name": name, "description": description, "harness": harness}
     args |= {"model": model, "effort": effort, "extension_ids": extension_ids}
     return await _forward("draft_bot", args)
+
+
+@server.tool()
+async def update_bot(
+    bot_id: int,
+    description: str | None = None,
+    name: str | None = None,
+    harness: str | None = None,
+    model: str | None = None,
+    effort: str | None = None,
+    extension_ids: list[int] | None = None,
+) -> str:
+    """Modifies an existing bot: posts a card that updates it in place on confirm.
+
+    Get ``bot_id`` from ``list_my_bots`` and the current persona from
+    ``get_bot``. Pass the full new ``description``; fields left as ``None``
+    keep their current values. ``extension_ids`` replaces the mounted list.
+    """
+    args = {"bot_id": bot_id, "name": name, "description": description, "harness": harness}
+    args |= {"model": model, "effort": effort, "extension_ids": extension_ids}
+    return await _forward("update_bot", args)
 
 
 @server.tool()

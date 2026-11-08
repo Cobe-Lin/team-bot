@@ -26,6 +26,23 @@ def test_dm_round_trip_and_resume(client, alice, fake):
     assert fake.calls[1].resume and fake.calls[1].resume.startswith("fake-")
 
 
+def test_session_from_an_older_tool_set_is_not_resumed(client, alice, fake):
+    """A resumed session keeps old tool schemas, so a tool change starts afresh."""
+    from team_bot.models import ChatMember
+
+    bot = make_bot(client, alice)
+    chat = open_dm(client, alice, bot["id"])
+    send(client, alice, chat["id"], "hello")
+    settle(client)
+    with client.app.state.session_factory() as session:
+        member = session.query(ChatMember).filter_by(chat_id=chat["id"], bot_id=bot["id"]).one()
+        member.driver_key = member.driver_key.replace("@", "@old", 1)
+        session.commit()
+    send(client, alice, chat["id"], "again")
+    settle(client)
+    assert fake.calls[1].resume is None
+
+
 def test_chat_list_unread_and_read(client, alice, fake):
     bot = make_bot(client, alice)
     chat = open_dm(client, alice, bot["id"])

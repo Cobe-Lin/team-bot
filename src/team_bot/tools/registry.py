@@ -175,11 +175,17 @@ def _editable_bot(session, run, bot_id: int) -> Bot:
     return bot
 
 
-@tool("draft_bot")
-async def draft_bot(state, run, args: dict) -> str:
-    """Posts a bot draft card; the bot is created or updated when a human confirms it."""
+def _post_bot_draft(state, run, args: dict) -> str:
     from team_bot.drafts.routes import BotDraft
 
+    if args.get("bot_id") is not None:
+        # Unset name or persona keep the bot's current values.
+        with state.session_factory() as session:
+            bot = _editable_bot(session, run, int(args["bot_id"]))
+            target = bot.name
+            args = {"name": bot.name, "description": bot.description} | {
+                k: v for k, v in args.items() if v is not None
+            }
     try:
         draft = BotDraft.model_validate(args)
     except ValidationError as exc:
@@ -188,11 +194,23 @@ async def draft_bot(state, run, args: dict) -> str:
         raise ToolError(f"不支持的 harness：{draft.harness}")
     data = draft.model_dump()
     if draft.bot_id is not None:
-        with state.session_factory() as session:
-            bot = _editable_bot(session, run, draft.bot_id)
-            data["target_name"] = bot.name
+        data["target_name"] = target
     _post_draft(state, run, "bot", data)
     return _DRAFT_REPLY
+
+
+@tool("draft_bot")
+async def draft_bot(state, run, args: dict) -> str:
+    """Posts a bot draft card; the bot is created (or, with ``bot_id``, updated) on confirm."""
+    return _post_bot_draft(state, run, args)
+
+
+@tool("update_bot")
+async def update_bot(state, run, args: dict) -> str:
+    """Posts a card that updates an existing bot in place once a human confirms it."""
+    if args.get("bot_id") is None:
+        raise ToolError("需要 bot_id：先用 list_my_bots 找到要修改的 bot")
+    return _post_bot_draft(state, run, args)
 
 
 @tool("list_my_bots")

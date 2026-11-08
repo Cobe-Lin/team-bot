@@ -48,7 +48,13 @@ async def test_proxy_lists_tools_and_forwards_calls():
         async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
             await session.initialize()
             names = {t.name for t in (await session.list_tools()).tools}
-            assert {"draft_bot", "list_extensions", "get_secret", "create_schedule"} <= names
+            assert {
+                "draft_bot",
+                "update_bot",
+                "list_extensions",
+                "get_secret",
+                "create_schedule",
+            } <= names
             ok = await session.call_tool("list_extensions", {})
             assert not ok.is_error and ok.content[0].text == "#3 lark-im"
             denied = await session.call_tool("get_secret", {"name": "X"})

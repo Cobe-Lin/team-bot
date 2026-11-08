@@ -40,7 +40,7 @@ class ChatMember(Base):
         repo_ids: Repos a bot works in for this chat (groups only).
         env_var_ids: Project-scoped env vars bound to a bot in this chat.
         driver_session: Harness session id to resume on the next turn.
-        driver_key: ``harness:cwd`` the session belongs to; a mismatch starts fresh.
+        driver_key: ``harness@toolset:cwd`` the session belongs to; a mismatch starts fresh.
         last_seen_message_id: For bots, the newest message already given as
             context; for users, the newest message read.
     """

@@ -1,6 +1,8 @@
 """Builds the harness turn for a bot member: cwd, persona, env and resume."""
 
+import hashlib
 from dataclasses import dataclass, field
+from importlib.util import find_spec
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -21,6 +23,13 @@ API_KEY_ENV = {
 }
 """Environment variable each harness reads its API key from."""
 
+# Resumed harness sessions keep the tool schemas they loaded, so a session
+# started before the team-bot tools changed would keep calling the old ones.
+# Folding this digest into the session key starts a fresh session instead.
+TOOLSET_DIGEST = hashlib.sha256(
+    Path(find_spec("team_bot.mcp_proxy").origin).read_bytes()
+).hexdigest()[:12]
+
 
 @dataclass
 class TurnContext:
@@ -33,7 +42,7 @@ class TurnContext:
         env: Non-sensitive environment variables plus the API key override.
         secret_names: Sensitive variables reachable through ``get_secret``.
         resume: Native session to continue, if still valid.
-        driver_key: ``harness:cwd`` identifying the session's validity.
+        driver_key: ``harness@toolset:cwd`` identifying the session's validity.
         plugins: Plugin directories for Claude Code (mounted plugins plus a
             synthetic plugin bundling mounted skills).
         skills_prompt: Skill listing appended to the prompt for harnesses that
@@ -102,7 +111,7 @@ def build_context(
     if key and bot.harness in API_KEY_ENV:
         env[API_KEY_ENV[bot.harness]] = key
 
-    driver_key = f"{bot.harness}:{cwd}"
+    driver_key = f"{bot.harness}@{TOOLSET_DIGEST}:{cwd}"
     resume = member.driver_session if member.driver_key == driver_key else None
     exts = mounted(session, bot)
     return TurnContext(
