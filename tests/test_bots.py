@@ -307,6 +307,7 @@ def test_known_acp_agents_include_kimi_deepseek_zcode_codebuddy(monkeypatch, tmp
     assert drivers["deepseek"].argv == ["deepseek", "serve", "--acp"]
     assert drivers["zcode"].argv == ["zcode-acp-server"]
     assert drivers["zcode"].version_argv == ["zcode", "--version"]
+    assert drivers["zcode"].session_catalog and drivers["zcode"].env == {"ZCODE_ACP_MODE": "build"}
     cb = drivers["codebuddy"]
     assert cb.argv == ["codebuddy", "--acp"]
     req = TurnRequest("hi", str(tmp_path), model="glm-5.1", effort="high")

@@ -110,9 +110,47 @@ async def test_acp_driver(tmp_path):
     events = await collect(drv.run(req, allow(seen), TurnControl()))
     assert events[0] == SessionId("s-1")
     assert seen[0].kind == "shell" and seen[0].command == "rm -rf build"
-    assert events[-1] == TurnDone("chose=yes;has_instr=True")
+    assert events[-1] == TurnDone("chose=yes;has_instr=True;cfg=m-a/low;mode=-")
     events = await collect(drv.run(req, deny, TurnControl()))
-    assert events[-1] == TurnDone("chose=no;has_instr=True")
+    assert events[-1] == TurnDone("chose=no;has_instr=True;cfg=m-a/low;mode=-")
+
+
+async def test_acp_session_catalog_and_selection(tmp_path):
+    """Models come from the session's config options and are set per turn.
+
+    The driver's own env (ZCode's safe mode) wins over the bot's.
+    """
+    drv = AcpDriver(
+        "t",
+        "T",
+        f"{sys.executable} {FAKES / 'fake_acp.py'}",
+        session_catalog=True,
+        env={"FAKE_MODE": "build"},
+    )
+    cat = await drv.catalog()
+    assert [(o.id, o.label) for o in cat.models] == [("m-a", "Model A"), ("m-b", "Model B")]
+    assert [o.id for o in cat.efforts] == ["low", "max"]
+    assert (cat.default_model, cat.default_effort) == ("m-a", "low")
+    req = TurnRequest("hi", str(tmp_path), model="m-b", effort="max", env={"FAKE_MODE": "yolo"})
+    seen = []
+    events = await collect(drv.run(req, allow(seen), TurnControl()))
+    # The bare permission request still reaches the danger rules as a shell call.
+    assert seen[0].kind == "shell" and seen[0].command == "rm -rf build"
+    assert sum(isinstance(e, ToolStarted) for e in events) == 1
+    assert events[-1] == TurnDone("chose=yes;has_instr=False;cfg=m-b/max;mode=build")
+    req = TurnRequest("hi", str(tmp_path), model="not-offered")
+    events = await collect(drv.run(req, allow([]), TurnControl()))
+    assert events[-1].text.endswith("cfg=m-a/low;mode=build")
+
+
+def test_parse_session_catalog_legacy_models():
+    from team_bot.harness.acp import parse_session_catalog
+
+    cat = parse_session_catalog(
+        {"models": {"currentModelId": "x", "availableModels": [{"modelId": "x", "name": "X"}]}}
+    )
+    assert [o.id for o in cat.models] == ["x"] and cat.default_model == "x" and cat.efforts == []
+    assert parse_session_catalog({}).default_model == "default"
 
 
 async def test_registry_describe():

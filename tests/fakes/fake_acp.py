@@ -1,7 +1,10 @@
 """Minimal ACP agent used by driver tests."""
 
 import json
+import os
 import sys
+
+CONFIG = {"model": "m-a", "thought": "low"}
 
 
 def send(msg):
@@ -28,7 +31,29 @@ while (msg := read()) is not None:
             }
         )
     elif method == "session/new":
-        send({"id": mid, "result": {"sessionId": "s-1"}})
+        options = [
+            {
+                "id": "model",
+                "category": "model",
+                "type": "select",
+                "currentValue": CONFIG["model"],
+                "options": [
+                    {"value": "m-a", "name": "Model A"},
+                    {"value": "m-b", "name": "Model B"},
+                ],
+            },
+            {
+                "id": "thought",
+                "category": "thought_level",
+                "type": "select",
+                "currentValue": CONFIG["thought"],
+                "options": [{"value": "low", "name": "low"}, {"value": "max", "name": "max"}],
+            },
+        ]
+        send({"id": mid, "result": {"sessionId": "s-1", "configOptions": options}})
+    elif method == "session/set_config_option":
+        CONFIG[params["configId"]] = params["value"]
+        send({"id": mid, "result": {}})
     elif method == "session/prompt":
         text = params["prompt"][0]["text"]
         tc = {
@@ -37,6 +62,8 @@ while (msg := read()) is not None:
             "kind": "execute",
             "rawInput": {"command": "rm -rf build"},
         }
+        if os.environ.get("FAKE_MODE") == "build":  # ZCode-style: no useful kind
+            tc = {**tc, "kind": "other", "_meta": {"claudeCode": {"toolName": "Bash"}}}
         update("s-1", {"sessionUpdate": "tool_call", **tc, "status": "pending"})
         send(
             {
@@ -44,7 +71,12 @@ while (msg := read()) is not None:
                 "method": "session/request_permission",
                 "params": {
                     "sessionId": "s-1",
-                    "toolCall": tc,
+                    # ZCode-style bare toolCall: no kind, only id and title.
+                    "toolCall": (
+                        {"toolCallId": "t1", "title": "Bash: rm -rf build"}
+                        if os.environ.get("FAKE_MODE") == "build"
+                        else tc
+                    ),
                     "options": [
                         {"optionId": "yes", "name": "Allow", "kind": "allow_once"},
                         {"optionId": "no", "name": "Reject", "kind": "reject_once"},
@@ -69,7 +101,11 @@ while (msg := read()) is not None:
                 "sessionUpdate": "agent_message_chunk",
                 "content": {
                     "type": "text",
-                    "text": f"chose={chosen};has_instr={'<instructions>' in text}",
+                    "text": (
+                        f"chose={chosen};has_instr={'<instructions>' in text}"
+                        f";cfg={CONFIG['model']}/{CONFIG['thought']}"
+                        f";mode={os.environ.get('FAKE_MODE', '-')}"
+                    ),
                 },
             },
         )

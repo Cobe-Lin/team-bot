@@ -14,6 +14,7 @@ import logging
 import re
 import shlex
 import shutil
+import tempfile
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -34,6 +35,7 @@ from team_bot.harness.base import (
     TurnDone,
     TurnError,
     TurnRequest,
+    classify_tool,
 )
 from team_bot.harness.jsonrpc import JsonRpcProcess
 from team_bot.harness.probe import probe_cli
@@ -58,6 +60,16 @@ CODEBUDDY_HINT = (
     "再运行一次 codebuddy 用 WorkBuddy 同一账号登录"
 )
 ZCODE_HINT = "安装 ZCode ACP 桥：npm i -g zcode-acp-server（会复用 ZCode 桌面端的登录）"
+
+
+_INIT_PARAMS = {
+    "protocolVersion": 1,
+    "clientCapabilities": {
+        "fs": {"readTextFile": False, "writeTextFile": False},
+        "terminal": False,
+    },
+    "clientInfo": {"name": "team-bot", "version": __version__},
+}
 
 
 def _zcode_version_cmd() -> str:
@@ -89,8 +101,76 @@ def _known_agents() -> list[dict]:
             "command": "zcode-acp-server",
             "version_cmd": _zcode_version_cmd(),
             "install_hint": ZCODE_HINT,
+            "session_catalog": True,
+            # The bridge defaults to "yolo", which never asks permission and so
+            # bypasses team-bot's danger approvals. "build" asks before tools.
+            "env": {"ZCODE_ACP_MODE": "build"},
         },
     ]
+
+
+def _config_options(session: dict) -> dict[str, dict]:
+    """Model and effort selectors from a ``session/new`` result.
+
+    Reads ACP ``configOptions`` (category ``model`` / ``thought_level``) and
+    falls back to the older ``models.availableModels`` field.
+
+    Args:
+        session: Result of ``session/new``.
+
+    Returns:
+        ``{"model": opt, "effort": opt}`` with whichever were found, where
+        ``opt`` has ``id``, ``current`` and ``options`` as ``(value, label)``.
+        A legacy model list has ``id`` ``None``.
+    """
+    found: dict[str, dict] = {}
+    for opt in session.get("configOptions") or []:
+        role = {"model": "model", "thought_level": "effort"}.get(opt.get("category"))
+        if role and role not in found and opt.get("type") == "select":
+            choices = [
+                (str(o["value"]), str(o.get("name") or o["value"]))
+                for o in opt.get("options") or []
+                if isinstance(o, dict) and "value" in o
+            ]
+            if choices:
+                found[role] = {
+                    "id": opt.get("id"),
+                    "current": opt.get("currentValue"),
+                    "options": choices,
+                }
+    legacy = session.get("models") or {}
+    if "model" not in found and legacy.get("availableModels"):
+        found["model"] = {
+            "id": None,
+            "current": legacy.get("currentModelId"),
+            "options": [
+                (str(m["modelId"]), str(m.get("name") or m["modelId"]))
+                for m in legacy["availableModels"]
+                if isinstance(m, dict) and "modelId" in m
+            ],
+        }
+    return found
+
+
+def parse_session_catalog(session: dict) -> Catalog:
+    """Builds a catalog from the selectors a ``session/new`` result offers.
+
+    Args:
+        session: Result of ``session/new``.
+
+    Returns:
+        The catalog; just the agent default when nothing is offered.
+    """
+    found = _config_options(session)
+    model, effort = found.get("model"), found.get("effort")
+    if not model:
+        return Catalog([Option("default", "默认")], [], default_model="default")
+    return Catalog(
+        [Option(v, label) for v, label in model["options"]],
+        [Option(v, label) for v, label in effort["options"]] if effort else [],
+        default_model=model["current"],
+        default_effort=effort["current"] if effort else None,
+    )
 
 
 def parse_help_catalog(text: str) -> Catalog:
@@ -124,8 +204,16 @@ def parse_help_catalog(text: str) -> Catalog:
 
 def _tool_request(tool_call: dict) -> ToolRequest:
     """Normalizes an ACP ``toolCall`` into a :class:`ToolRequest`."""
-    kind = _KIND_MAP.get(str(tool_call.get("kind")), "other")
     raw = tool_call.get("rawInput") or {}
+    kind = _KIND_MAP.get(str(tool_call.get("kind")), "other")
+    if kind == "other":
+        # ZCode labels tool calls "other" (or omits kind) but names the
+        # native tool in _meta; classify by that so danger rules still apply.
+        native = ((tool_call.get("_meta") or {}).get("claudeCode") or {}).get("toolName")
+        if native:
+            kind = classify_tool(str(native), raw).kind
+        if kind == "other" and isinstance(raw.get("command"), str):
+            kind = "shell"
     paths = [loc["path"] for loc in tool_call.get("locations") or [] if loc.get("path")]
     command = None
     if kind == "shell":
@@ -159,6 +247,10 @@ class AcpDriver:
         model_flag: CLI flag selecting a model; enables reading the model
             list from ``--help``.
         effort_flag: CLI flag selecting a reasoning effort.
+        session_catalog: Read models and efforts from the selectors a new
+            ACP session offers, and pick them through
+            ``session/set_config_option`` (or ``session/set_model``).
+        env: Environment the agent always gets; wins over the bot's.
     """
 
     def __init__(
@@ -171,6 +263,8 @@ class AcpDriver:
         install_hint: str | None = None,
         model_flag: str | None = None,
         effort_flag: str | None = None,
+        session_catalog: bool = False,
+        env: dict[str, str] | None = None,
     ) -> None:
         """Creates a driver for ``command``."""
         self.name = name
@@ -180,6 +274,8 @@ class AcpDriver:
         self.install_hint = install_hint
         self.model_flag = model_flag
         self.effort_flag = effort_flag
+        self.session_catalog = session_catalog
+        self.env = env or {}
 
     async def detect(self) -> DriverStatus:
         """Reports whether the agent (and the CLI it wraps) is installed."""
@@ -206,7 +302,39 @@ class AcpDriver:
             )
             out, _ = await asyncio.wait_for(proc.communicate(), 30)
             return parse_help_catalog(out.decode(errors="replace"))
+        if self.session_catalog and shutil.which(self.argv[0]):
+            with tempfile.TemporaryDirectory() as cwd:
+                rpc = JsonRpcProcess(self.argv, cwd=cwd, env=self.env)
+                try:
+                    await rpc.start()
+                    await asyncio.wait_for(rpc.request("initialize", _INIT_PARAMS), 30)
+                    res = await asyncio.wait_for(
+                        rpc.request("session/new", {"cwd": cwd, "mcpServers": []}), 30
+                    )
+                finally:
+                    await rpc.close()
+            return parse_session_catalog(res or {})
         return Catalog([Option("default", "默认")], [], default_model="default")
+
+    async def _select(
+        self, rpc: JsonRpcProcess, session_id: str, session: dict, req: TurnRequest
+    ) -> None:
+        """Applies the requested model and effort through session config options."""
+        found = _config_options(session)
+        for role, value in (("model", req.model), ("effort", req.effort)):
+            opt = found.get(role)
+            if not opt or not value or value == "default" or value == opt["current"]:
+                continue
+            if value not in {v for v, _ in opt["options"]}:
+                log.warning("%s: %s %r not offered", self.name, role, value)
+                continue
+            if opt["id"] is None:
+                await rpc.request("session/set_model", {"sessionId": session_id, "modelId": value})
+            else:
+                await rpc.request(
+                    "session/set_config_option",
+                    {"sessionId": session_id, "configId": opt["id"], "value": value},
+                )
 
     def command_for(self, req: TurnRequest) -> list[str]:
         """The agent command line, with model and effort flags when supported."""
@@ -224,10 +352,15 @@ class AcpDriver:
         queue: asyncio.Queue[Event] = asyncio.Queue()
         text: list[str] = []
         open_tools: set[str] = set()
+        calls: dict[str, dict] = {}
 
         async def on_permission(params: dict) -> dict:
             options = params.get("options") or []
-            ok = await approver(_tool_request(params.get("toolCall") or {}))
+            asked = params.get("toolCall") or {}
+            # Some agents send a bare toolCall here; fill in what tool_call said.
+            known = calls.get(str(asked.get("toolCallId", "")), {})
+            merged = {**known, **{k: v for k, v in asked.items() if v is not None}}
+            ok = await approver(_tool_request(merged))
             wanted = ("allow_once", "allow_always") if ok else ("reject_once", "reject_always")
             for kind in wanted:
                 for opt in options:
@@ -247,6 +380,9 @@ class AcpDriver:
                     queue.put_nowait(TextDelta(content.get("text", "")))
             elif kind == "tool_call":
                 tid = upd.get("toolCallId", "")
+                calls[tid] = {**calls.get(tid, {}), **upd}
+                if tid in open_tools:
+                    return
                 open_tools.add(tid)
                 tr = _tool_request(upd)
                 queue.put_nowait(ToolStarted(tid, tr.tool, tr.summary, tr.input))
@@ -265,7 +401,7 @@ class AcpDriver:
         rpc = JsonRpcProcess(
             self.command_for(req),
             cwd=req.cwd,
-            env=req.env,
+            env={**req.env, **self.env},
             on_stderr=lambda s: log.debug("acp: %s", s),
         )
         rpc.on_request("session/request_permission", on_permission)
@@ -282,23 +418,18 @@ class AcpDriver:
         prompt_task: asyncio.Task | None = None
         try:
             await rpc.start()
-            init = await rpc.request(
-                "initialize",
-                {
-                    "protocolVersion": 1,
-                    "clientCapabilities": {
-                        "fs": {"readTextFile": False, "writeTextFile": False},
-                        "terminal": False,
-                    },
-                    "clientInfo": {"name": "team-bot", "version": __version__},
-                },
-            )
+            init = await rpc.request("initialize", _INIT_PARAMS)
             can_load = bool((init or {}).get("agentCapabilities", {}).get("loadSession"))
             session_id = None
+            session: dict = {}
             if req.resume and can_load:
                 with contextlib.suppress(Exception):
-                    await rpc.request(
-                        "session/load", {"sessionId": req.resume, "cwd": req.cwd, "mcpServers": mcp}
+                    session = (
+                        await rpc.request(
+                            "session/load",
+                            {"sessionId": req.resume, "cwd": req.cwd, "mcpServers": mcp},
+                        )
+                        or {}
                     )
                     session_id = req.resume
                 text.clear()
@@ -306,10 +437,12 @@ class AcpDriver:
                     queue.get_nowait()
             prompt = req.prompt
             if session_id is None:
-                res = await rpc.request("session/new", {"cwd": req.cwd, "mcpServers": mcp})
-                session_id = res["sessionId"]
+                session = await rpc.request("session/new", {"cwd": req.cwd, "mcpServers": mcp})
+                session_id = session["sessionId"]
                 if req.system_prompt:
                     prompt = f"<instructions>\n{req.system_prompt}\n</instructions>\n\n{prompt}"
+            if self.session_catalog:
+                await self._select(rpc, session_id, session, req)
             yield SessionId(session_id)
             prompt_task = asyncio.create_task(
                 rpc.request(
