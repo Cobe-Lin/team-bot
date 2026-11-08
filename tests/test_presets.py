@@ -38,6 +38,7 @@ def drafts(client, headers, chat_id):
 def test_system_bots_are_seeded_once_and_admin_only(client, alice, bob):
     creator = system_bot(client, alice, "bot_creator")
     assert creator["name"] == "Bot 创建员" and "draft_bot" in creator["description"]
+    assert "默认用中文回复" in creator["description"]
     with client.app.state.session_factory() as session:
         seed_system_bots(session)
     kinds = [b["system_kind"] for b in client.get("/api/bots", headers=alice).json()]
