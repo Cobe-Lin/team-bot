@@ -140,7 +140,7 @@ export function DraftCard({msg}: {msg: ChatMessage}) {
     setBusy(true);
     setError(null);
     try {
-      await authed(`/api/drafts/${msg.id}/${path}`, {body});
+      await authed(`/api/drafts/${msg.id}/${path}`, {method: 'POST', body});
     } catch (e) {
       setError((e as Error).message);
     } finally {

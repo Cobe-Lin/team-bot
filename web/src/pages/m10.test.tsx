@@ -106,3 +106,21 @@ test('update drafts name the target bot and skip visibility', async () => {
   expect(within(group).queryByLabelText('可见范围')).toBeNull();
   expect(within(group).getByRole('button', {name: /确认更新/})).toBeInTheDocument();
 });
+
+test('discarding a draft posts to the discard endpoint', async () => {
+  const api = mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/chats': () => [200, [dm]],
+    'GET /api/chats/3': () => [200, dm],
+    'GET /api/chats/3/messages?limit=50': () => [200, [draft]],
+    'POST /api/chats/3/read': () => [200, {}],
+    'POST /api/drafts/12/discard': () => [200, {...draft, meta: {...draft.meta, status: 'discarded'}}],
+  });
+  renderAt('/chats/3');
+  const group = await screen.findByRole('group', {name: 'Bot 创建员 的 Bot 草稿'});
+  await userEvent.click(within(group).getByRole('button', {name: '放弃'}));
+  await waitFor(() => {
+    const call = api.mock.calls.find(([u]) => u === '/api/drafts/12/discard');
+    expect(call?.[1]?.method).toBe('POST');
+  });
+});
