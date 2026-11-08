@@ -339,10 +339,11 @@ function MembersPanel({chat, onClose}: {chat: ChatDetail; onClose?(): void}) {
                   <button
                     type="button"
                     aria-label={m.id === me?.id ? '退出群聊' : `移除 ${m.name}`}
+                    title={m.id === me?.id ? '退出群聊' : '移出群聊'}
                     onClick={() => remove(m)}
                     className="cursor-pointer rounded p-1.5 text-slate-500 hover:bg-slate-200 hover:text-red-700"
                   >
-                    <Icon name="close" size={16} />
+                    <Icon name="userMinus" size={16} />
                   </button>
                 )}
               </div>
@@ -432,7 +433,15 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
             <>
               <ContextControl chatId={chat.id} busy={stream.busy.length > 0} group />
               <BypassButton chatId={chat.id} />
-              <Button size="sm" variant="ghost" onClick={() => setPanel((v) => !v)} aria-label="成员" aria-pressed={panel}>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setPanel((v) => !v)}
+                aria-label="成员"
+                aria-pressed={panel}
+                title={panel ? '收起成员列表' : '查看成员列表'}
+                className="aria-pressed:bg-slate-200 aria-pressed:text-slate-900"
+              >
                 <Icon name="users" size={18} />
                 <span className="hidden sm:inline">{chat.members.length}</span>
               </Button>
@@ -495,7 +504,7 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
       {panel && (
         <>
           <aside className="hidden w-72 shrink-0 border-l border-slate-200 lg:block">
-            <MembersPanel chat={chat} />
+            <MembersPanel chat={chat} onClose={() => setPanel(false)} />
           </aside>
           <div className="fixed inset-0 z-40 flex justify-end bg-black/50 lg:hidden" onClick={() => setPanel(false)}>
             <div className="h-full w-[min(20rem,100%)]" onClick={(e) => e.stopPropagation()}>
