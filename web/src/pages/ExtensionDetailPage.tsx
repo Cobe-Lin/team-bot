@@ -6,6 +6,7 @@ import type {FormEvent} from 'react';
 import {Link, useNavigate, useParams} from 'react-router';
 
 import {useAuth} from '../auth';
+import {CategoryPicker, DEFAULT_CATEGORY} from '../components/CategoryPicker';
 import {FileBrowser} from '../components/FileBrowser';
 import {Icon} from '../components/icons';
 import {Badge, Button, Card, Loading, Notice, Select, TextInput} from '../components/ui';
@@ -167,7 +168,7 @@ function MetaForm({ext, onSaved}: {ext: Extension; onSaved(): void}) {
     setError(null);
     setSaved(false);
     try {
-      await authed(`/api/extensions/${ext.id}`, {method: 'PATCH', body: form});
+      await authed(`/api/extensions/${ext.id}`, {method: 'PATCH', body: {...form, category: form.category.trim() || DEFAULT_CATEGORY}});
       setSaved(true);
       onSaved();
     } catch (err) {
@@ -179,9 +180,8 @@ function MetaForm({ext, onSaved}: {ext: Extension; onSaved(): void}) {
     <Card className="mb-4 p-4">
       <form onSubmit={submit}>
         <Notice tone="error">{error}</Notice>
-        <div className="grid gap-x-3 sm:grid-cols-3">
+        <div className="grid gap-x-3 sm:grid-cols-2">
           <TextInput label="标题" maxLength={120} value={form.title} onChange={(e) => setForm({...form, title: e.target.value})} />
-          <TextInput label="分类" maxLength={40} value={form.category} onChange={(e) => setForm({...form, category: e.target.value})} />
           <Select
             label="可见性"
             value={form.visibility}
@@ -192,6 +192,7 @@ function MetaForm({ext, onSaved}: {ext: Extension; onSaved(): void}) {
             ]}
           />
         </div>
+        <CategoryPicker value={form.category} onChange={(category) => setForm({...form, category})} />
         <div className="flex items-center justify-end gap-3">
           {saved && !dirty && <span className="text-xs text-emerald-700">已保存</span>}
           <Button type="submit" size="sm" variant="primary" disabled={!dirty}>

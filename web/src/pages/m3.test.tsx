@@ -96,6 +96,40 @@ test('admins import several skills from local agent frameworks', async () => {
   });
 });
 
+test('select-all picks visible unimported items and a new category can be created inline', async () => {
+  const items = [
+    {source: 'claude', source_label: 'Claude Code', kind: 'skill', name: 'lark-im', description: '飞书消息', imported_id: null},
+    {source: 'claude', source_label: 'Claude Code', kind: 'skill', name: 'lark-shared', description: '飞书认证', imported_id: null},
+    {source: 'claude', source_label: 'Claude Code', kind: 'skill', name: 'review', description: '代码评审', imported_id: null},
+  ];
+  const api = mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/extensions?scope=market': () => [200, []],
+    'GET /api/extensions?scope=mine': () => [200, []],
+    'GET /api/extensions/categories': () => [200, ['编程']],
+    'GET /api/extensions/local': () => [200, items],
+    'POST /api/extensions/import/local': (body) => [201, {...ext, id: 8, owner_id: 1, name: (body as {name: string}).name}],
+  });
+  renderAt('/skills');
+  await userEvent.click(await screen.findByRole('button', {name: '导入'}));
+  await userEvent.click(screen.getByRole('tab', {name: '本机框架'}));
+  await userEvent.type(await screen.findByLabelText('搜索本机 skill'), 'lark');
+  await userEvent.click(screen.getByRole('button', {name: /全选搜索结果中未导入的 2 项/}));
+  expect(screen.getByText('已选 2 项')).toBeInTheDocument();
+  const dialog = screen.getByRole('dialog');
+  await userEvent.click(within(dialog).getByRole('button', {name: '新建分类'}));
+  await userEvent.type(within(dialog).getByLabelText('新分类名称'), '飞书{Enter}');
+  expect(within(dialog).getByRole('button', {name: '飞书'})).toHaveAttribute('aria-pressed', 'true');
+  await userEvent.click(within(dialog).getByRole('button', {name: '导入 2 项'}));
+  await waitFor(() => {
+    const bodies = api.mock.calls.filter(([u]) => u === '/api/extensions/import/local').map(([, o]) => JSON.parse(String(o!.body)));
+    expect(bodies.map((b) => [b.name, b.category])).toEqual([
+      ['lark-im', '飞书'],
+      ['lark-shared', '飞书'],
+    ]);
+  });
+});
+
 test('local framework import is hidden from non-admins', async () => {
   mockApi({
     'POST /api/auth/refresh': () => [200, tokenFor({...alice, is_admin: false})],

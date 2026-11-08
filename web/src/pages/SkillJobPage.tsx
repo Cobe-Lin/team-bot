@@ -6,9 +6,10 @@ import type {FormEvent} from 'react';
 import {Link, useNavigate, useParams} from 'react-router';
 
 import {useAuth} from '../auth';
+import {CategoryPicker, DEFAULT_CATEGORY} from '../components/CategoryPicker';
 import {FileBrowser} from '../components/FileBrowser';
 import {Icon} from '../components/icons';
-import {Badge, Button, Card, Loading, Notice, Select, TextInput} from '../components/ui';
+import {Badge, Button, Card, Loading, Notice, Select} from '../components/ui';
 import {useApi} from '../hooks';
 import type {Extension, FileContent, SkillJobDetail} from '../types';
 import {encodePath} from './ExtensionDetailPage';
@@ -122,7 +123,7 @@ function AcceptForm({jobId}: {jobId: number}) {
     setBusy(true);
     setError(null);
     try {
-      const ext = await authed<Extension>(`/api/skill-jobs/${jobId}/accept`, {body: {category: category.trim() || '其他', visibility}});
+      const ext = await authed<Extension>(`/api/skill-jobs/${jobId}/accept`, {body: {category: category.trim() || DEFAULT_CATEGORY, visibility}});
       navigate(`/skills/${ext.id}`);
     } catch (err) {
       setError((err as Error).message);
@@ -135,8 +136,8 @@ function AcceptForm({jobId}: {jobId: number}) {
       <form onSubmit={submit}>
         <p className="mb-3 text-sm text-slate-600">草稿已生成。检查并按需修改下面的文件，然后保存为你的 skill。</p>
         <Notice tone="error">{error}</Notice>
+        <CategoryPicker value={category} onChange={setCategory} />
         <div className="grid gap-x-3 sm:grid-cols-2">
-          <TextInput label="分类" maxLength={40} placeholder="默认：其他" value={category} onChange={(e) => setCategory(e.target.value)} />
           <Select
             label="可见性"
             value={visibility}

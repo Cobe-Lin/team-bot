@@ -7,6 +7,7 @@ import type {FormEvent} from 'react';
 import {Link, useNavigate, useSearchParams} from 'react-router';
 
 import {useAuth} from '../auth';
+import {CategoryPicker, DEFAULT_CATEGORY} from '../components/CategoryPicker';
 import {Icon} from '../components/icons';
 import {Badge, Button, Card, EmptyState, Loading, Modal, Notice, PageHeader, Select, TextArea, TextInput} from '../components/ui';
 import {useApi} from '../hooks';
@@ -204,7 +205,7 @@ export function ExtensionsPage() {
           ))}
         </ul>
       )}
-      {importing && <ImportModal categories={categories.data ?? []} onClose={() => setImporting(false)} />}
+      {importing && <ImportModal onClose={() => setImporting(false)} />}
       {creating && <CreateModal onClose={() => setCreating(false)} />}
     </section>
   );
@@ -239,7 +240,7 @@ const localKey = (i: LocalItem) => `${i.source}/${i.kind}/${i.name}`;
  * Imports a skill or plugin from a zip, a GitHub URL, pasted SKILL.md, or
  * (admins only) the agent frameworks installed on the server host.
  */
-function ImportModal({categories, onClose}: {categories: string[]; onClose(): void}) {
+function ImportModal({onClose}: {onClose(): void}) {
   const {authed, user} = useAuth();
   const navigate = useNavigate();
   const [mode, setMode] = useState<ImportMode>('upload');
@@ -258,7 +259,7 @@ function ImportModal({categories, onClose}: {categories: string[]; onClose(): vo
     e.preventDefault();
     setBusy(true);
     setError(null);
-    const category = categoryInput.trim() || '其他';
+    const category = categoryInput.trim() || DEFAULT_CATEGORY;
     try {
       let ext: Extension;
       if (mode === 'local') {
@@ -377,15 +378,8 @@ function ImportModal({categories, onClose}: {categories: string[]; onClose(): vo
           />
         )}
         {mode === 'local' && <LocalPicker picked={picked} onPick={setPicked} onLoaded={setLocalItems} />}
-        <div className="grid gap-x-3 sm:grid-cols-2">
-          <TextInput label="分类" list="ext-categories" maxLength={40} placeholder="默认：其他" value={categoryInput} onChange={(e) => setCategory(e.target.value)} />
-          <datalist id="ext-categories">
-            {categories.map((c) => (
-              <option key={c} value={c} />
-            ))}
-          </datalist>
-          <Select label="可见性" value={visibility} onChange={(e) => setVisibility(e.target.value)} options={VISIBILITY_OPTIONS} />
-        </div>
+        <CategoryPicker value={categoryInput} onChange={setCategory} />
+        <Select label="可见性" value={visibility} onChange={(e) => setVisibility(e.target.value)} options={VISIBILITY_OPTIONS} />
         <div className="flex justify-end gap-2">
           <Button onClick={onClose}>取消</Button>
           <Button type="submit" variant="primary" disabled={busy}>
@@ -476,7 +470,19 @@ function LocalPicker({
         ))}
         {shown.length === 0 && <p className="p-4 text-center text-sm text-slate-500">没有匹配的条目</p>}
       </div>
-      <p className="mt-1 text-xs text-slate-500">已选 {picked.size} 项</p>
+      <div className="mt-1 flex flex-wrap items-center gap-3 text-xs">
+        <span className="text-slate-500">已选 {picked.size} 项</span>
+        {shown.length > 0 && (
+          <button type="button" onClick={() => onPick(new Set([...picked, ...shown.filter((i) => i.imported_id === null).map(localKey)]))} className="cursor-pointer text-slate-700 underline hover:text-slate-900">
+            全选{needle ? '搜索结果' : ''}中未导入的 {shown.filter((i) => i.imported_id === null).length} 项
+          </button>
+        )}
+        {picked.size > 0 && (
+          <button type="button" onClick={() => onPick(new Set())} className="cursor-pointer text-slate-700 underline hover:text-slate-900">
+            清空
+          </button>
+        )}
+      </div>
     </div>
   );
 }
