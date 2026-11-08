@@ -93,10 +93,9 @@ def _apply_update(
     if bot is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "bot_not_found")
     fields = {"name": draft.name, "description": draft.description}
-    if bot.system_kind is None:
-        for name in ("harness", "model", "effort"):
-            if getattr(draft, name):
-                fields[name] = getattr(draft, name)
+    for name in ("harness", "model", "effort"):
+        if getattr(draft, name):
+            fields[name] = getattr(draft, name)
     if draft.extension_ids is not None:
         fields["extension_ids"] = readable
     return update_bot(draft.bot_id, BotPatch(**fields), request, session, user)

@@ -30,7 +30,6 @@ from team_bot.harness.base import (
     TurnRequest,
 )
 from team_bot.harness.runlog import RunLog
-from team_bot.instance.settings import get_setting
 from team_bot.models import Attachment, Bot, Chat, ChatMember, Message
 
 log = logging.getLogger(__name__)
@@ -229,11 +228,6 @@ class ChatRunner:
         runlog = RunLog(state.settings.home, run.run_id)
         meta: dict = {"run_id": run.run_id, "tools": []}
         harness, model, effort = bot.harness, bot.model, bot.effort
-        if bot.system_kind:
-            # Preset bots run on whatever the admin configured for tool calls.
-            harness = get_setting(session, state.cipher, state.settings, "tool_harness") or harness
-            model = get_setting(session, state.cipher, state.settings, "tool_model")
-            effort = None
         driver = state.harnesses.get(harness)
         if driver is None:
             self._finish(session, reply, "error", meta, error=f"未知的 harness：{harness}")

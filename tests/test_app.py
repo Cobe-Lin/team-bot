@@ -1,5 +1,5 @@
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import create_engine, inspect, text
 from typer.testing import CliRunner
 
 from team_bot import __version__, migrate
@@ -40,6 +40,34 @@ def test_migrations_upgrade_to_head(tmp_path):
     url = f"sqlite:///{tmp_path / 'db.sqlite'}"
     migrate.upgrade(url)
     assert "alembic_version" in inspect(create_engine(url)).get_table_names()
+
+
+def test_system_bots_inherit_the_instance_tool_runtime(tmp_path):
+    """Upgrading keeps system bots on the harness and model they ran on before."""
+    url = f"sqlite:///{tmp_path / 'db.sqlite'}"
+    migrate.upgrade(url, "0011")
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO instance_settings (key, value, secret) VALUES"
+                " ('tool_harness', :h, 0), ('tool_model', :m, 0)"
+            ),
+            {"h": b"codex", "m": b"gpt-x"},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO bots (id, name, description, harness, visibility,"
+                " allow_reference, system_kind, danger_config, avatar_version, created_at,"
+                " updated_at) VALUES (:id, 'b', '', 'claude', 'public', 1, :kind, '{}', 0,"
+                " '2026-01-01', '2026-01-01')"
+            ),
+            [{"id": 1, "kind": "bot_creator"}, {"id": 2, "kind": None}],
+        )
+    migrate.upgrade(url)
+    with engine.connect() as conn:
+        rows = conn.execute(text("SELECT id, harness, model FROM bots ORDER BY id")).fetchall()
+    assert [tuple(r) for r in rows] == [(1, "codex", "gpt-x"), (2, "claude", None)]
 
 
 def test_cli_version():

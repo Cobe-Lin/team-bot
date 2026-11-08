@@ -14,8 +14,11 @@ def system_bot(client, headers, kind):
 
 
 def use_fake_tool_harness(client, headers, model=None):
-    body = {"tool_harness": "fake", "tool_model": model}
-    assert client.put("/api/admin/settings", json=body, headers=headers).status_code == 200
+    """Points the Bot creator at the fake harness; ``headers`` must be an admin."""
+    creator = system_bot(client, headers, "bot_creator")
+    body = {"harness": "fake", "model": model or ""}
+    resp = client.patch(f"/api/bots/{creator['id']}", json=body, headers=headers)
+    assert resp.status_code == 200, resp.text
 
 
 def call(client, headers, chat_id, tool, args):
@@ -41,6 +44,27 @@ def test_system_bots_are_seeded_once_and_admin_only(client, alice, bob):
     assert sorted(k for k in kinds if k) == ["bot_creator"]
     resp = client.patch(f"/api/bots/{creator['id']}", json={"name": "x"}, headers=bob)
     assert resp.status_code == 403
+
+
+def test_system_bot_has_its_own_runtime(client, alice, fake):
+    """Admins pick a system bot's harness and model; secrets stay off limits."""
+    creator = system_bot(client, alice, "bot_creator")
+    url = f"/api/bots/{creator['id']}"
+    body = {"harness": "fake", "model": "m1", "effort": "high"}
+    resp = client.patch(url, json=body, headers=alice)
+    assert resp.status_code == 200, resp.text
+    bot = resp.json()
+    assert (bot["harness"], bot["model"], bot["effort"]) == ("fake", "m1", "high")
+    assert client.patch(url, json={"harness": "nope"}, headers=alice).status_code == 422
+    resp = client.patch(url, json={"api_key": "k"}, headers=alice)
+    assert resp.status_code == 422 and "system_bot_readonly" in resp.text
+
+    settings = {"tool_harness": "claude", "tool_model": "instance-model"}
+    assert client.put("/api/admin/settings", json=settings, headers=alice).status_code == 200
+    chat = open_dm(client, alice, creator["id"])
+    client.post(f"/api/chats/{chat['id']}/messages", json={"content": "hi"}, headers=alice)
+    settle(client)
+    assert (fake.calls[-1].model, fake.calls[-1].effort) == ("m1", "high")
 
 
 def test_unedited_system_bot_personas_follow_the_shipped_preset(client):

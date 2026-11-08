@@ -132,7 +132,7 @@ test('admins test the image API with unsaved form values', async () => {
   expect(screen.getByText('Key 无效或没有这个模型的权限。')).toBeInTheDocument();
 });
 
-test('admins edit a system bot with only persona fields', async () => {
+test('admins edit a system bot persona and its own runtime', async () => {
   let patched: Record<string, unknown> = {};
   const sys = {...bot, id: 3, owner_id: null, owner_name: null, system_kind: 'bot_creator', can_edit: true, can_use: true};
   mockApi({
@@ -147,11 +147,13 @@ test('admins edit a system bot with only persona fields', async () => {
   expect(await screen.findByRole('button', {name: '恢复默认'})).toBeInTheDocument();
   expect(screen.queryByText('邮件')).not.toBeInTheDocument();
   expect(screen.queryByText('分享')).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Harness')).toBeInTheDocument();
+  expect(screen.queryByLabelText('API Key（可选）')).not.toBeInTheDocument();
   await userEvent.clear(screen.getByLabelText('名称'));
   await userEvent.type(screen.getByLabelText('名称'), '造物主');
   await userEvent.click(screen.getByRole('button', {name: '保存'}));
   await waitFor(() => expect(patched.name).toBe('造物主'));
-  expect(Object.keys(patched).sort()).toEqual(['danger_config', 'description', 'extension_ids', 'name']);
+  expect(Object.keys(patched).sort()).toEqual(['danger_config', 'description', 'effort', 'extension_ids', 'harness', 'model', 'name']);
 });
 
 test('a generated avatar is only a preview until the user applies it', async () => {

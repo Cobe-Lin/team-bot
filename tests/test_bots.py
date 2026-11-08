@@ -366,7 +366,7 @@ def test_admin_edits_system_bot_and_resets(client, alice, bob):
     out = client.patch(url, json={"name": "造物主", "description": "新人设"}, headers=alice)
     assert out.status_code == 200, out.text
     assert out.json()["name"] == "造物主"
-    bad = client.patch(url, json={"harness": "fake"}, headers=alice)
+    bad = client.patch(url, json={"visibility": "private"}, headers=alice)
     assert bad.status_code == 422
     private = paste_skill(client, alice)
     resp = client.patch(url, json={"extension_ids": [private["id"]]}, headers=alice)

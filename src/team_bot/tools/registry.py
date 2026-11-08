@@ -236,7 +236,9 @@ async def get_bot(state, run, args: dict) -> str:
                 f"model: {bot.model or '默认'}",
                 f"effort: {bot.effort or '默认'}",
                 f"extensions: {exts}",
-                "系统 bot：只能改名称、人设和挂载项" if bot.system_kind else "",
+                "系统 bot：只能改名称、人设、挂载项、harness、模型和推理强度"
+                if bot.system_kind
+                else "",
                 "description:",
                 bot.description or "（空）",
             ]

@@ -87,8 +87,16 @@ function toForm(bot: Bot): Form {
 function toBody(form: Form, isNew: boolean, system = false): Record<string, unknown> {
   const danger = {disabled: form.disabled, extra: form.extra.filter((x) => x.pattern.trim())};
   if (system) {
-    // System bots only accept persona, extensions and danger rules.
-    return {name: form.name, description: form.description, extension_ids: form.extension_ids, danger_config: danger};
+    // System bots accept persona, runtime, extensions and danger rules.
+    return {
+      name: form.name,
+      description: form.description,
+      harness: form.harness,
+      model: form.model,
+      effort: form.effort,
+      extension_ids: form.extension_ids,
+      danger_config: danger,
+    };
   }
   const body: Record<string, unknown> = {
     name: form.name,
@@ -460,13 +468,6 @@ export function BotEditorPage() {
           />
         </Section>
 
-        {system ? (
-          <Section title="运行时">
-            <p className="text-sm text-slate-600">
-              系统 Bot 使用 <Link className="text-indigo-600 underline" to="/admin/settings">实例设置</Link> 里的工具 Harness 和模型。
-            </p>
-          </Section>
-        ) : (
         <Section title="运行时" hint="Bot 通过服务器上已安装并登录的 CLI 运行。">
           <Select
             label="Harness"
@@ -492,28 +493,31 @@ export function BotEditorPage() {
               options={[{value: '', label: '默认'}, ...(harness?.efforts ?? []).map((m) => ({value: m.id, label: m.label}))]}
             />
           </div>
-          <TextInput
-            label="API Key（可选）"
-            type="password"
-            autoComplete="off"
-            placeholder={bot?.has_api_key ? '已设置（留空保持不变）' : '使用 CLI 自身的登录'}
-            value={form.api_key}
-            onChange={(e) => set('api_key', e.target.value)}
-            hint="加密存储，仅在运行时注入环境变量。"
-          />
-          {bot?.has_api_key && (
-            <Button
-              size="sm"
-              variant="danger"
-              onClick={() =>
-                authed<Bot>(`/api/bots/${bot.id}`, {method: 'PATCH', body: {api_key: ''}}).then(setBot, (e: Error) => setError(e.message))
-              }
-            >
-              清除 API Key
-            </Button>
+          {!system && (
+            <>
+            <TextInput
+              label="API Key（可选）"
+              type="password"
+              autoComplete="off"
+              placeholder={bot?.has_api_key ? '已设置（留空保持不变）' : '使用 CLI 自身的登录'}
+              value={form.api_key}
+              onChange={(e) => set('api_key', e.target.value)}
+              hint="加密存储，仅在运行时注入环境变量。"
+            />
+            {bot?.has_api_key && (
+              <Button
+                size="sm"
+                variant="danger"
+                onClick={() =>
+                  authed<Bot>(`/api/bots/${bot.id}`, {method: 'PATCH', body: {api_key: ''}}).then(setBot, (e: Error) => setError(e.message))
+                }
+              >
+                清除 API Key
+              </Button>
+            )}
+            </>
           )}
         </Section>
-        )}
 
         <Section
           title="Skill 与插件"

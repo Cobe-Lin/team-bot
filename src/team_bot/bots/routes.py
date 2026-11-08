@@ -224,9 +224,17 @@ def can_edit_bot(bot: Bot, user: User) -> bool:
     return bot.owner_id == user.id or (bot.system_kind is not None and user.is_admin)
 
 
-# Fields an admin may change on a system bot. Runtime comes from the instance
-# tool settings, and secrets, email and sharing do not apply to shared presets.
-_SYSTEM_FIELDS = {"name", "description", "extension_ids", "danger_config"}
+# Fields an admin may change on a system bot. Secrets, email and sharing do not
+# apply to shared presets.
+_SYSTEM_FIELDS = {
+    "name",
+    "description",
+    "extension_ids",
+    "danger_config",
+    "harness",
+    "model",
+    "effort",
+}
 
 
 def _get_editable(session: Session, bot_id: int, user: User) -> Bot:
