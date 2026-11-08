@@ -124,6 +124,49 @@ def test_bot_creator_drafts_then_creates_on_confirm(client, alice, bob, fake, in
     assert again.status_code == 409
 
 
+def test_draft_bot_carries_schedules_created_on_confirm(client, alice, fake, inproc_mcp):
+    use_fake_tool_harness(client, alice)
+    chat = open_dm(client, alice, system_bot(client, alice, "bot_creator")["id"])
+    friday = {"description": "每周五 18:00 提醒填周报", "cron": "0 18 * * 5", "instruction": "提醒"}
+    monday = {"cron": "0 12 * * 1", "instruction": "汇总周报", "timezone": "UTC"}
+    args = {"name": "周报管理员", "harness": "fake", "schedules": [friday, monday]}
+    assert "已生成草稿卡片" in call(client, alice, chat["id"], "draft_bot", args)
+    (card,) = drafts(client, alice, chat["id"])
+    assert [s["cron"] for s in card["meta"]["data"]["schedules"]] == ["0 18 * * 5", "0 12 * * 1"]
+
+    # The human dropped the Monday task on the card before confirming.
+    data = {"schedules": [friday]}
+    resp = client.post(f"/api/drafts/{card['id']}/confirm", json={"data": data}, headers=alice)
+    assert resp.status_code == 200, resp.text
+    meta = resp.json()["meta"]
+    assert len(meta["schedule_ids"]) == 1
+    (task,) = client.get(f"/api/bots/{meta['result_id']}/schedules", headers=alice).json()
+    assert (task["cron"], task["timezone"]) == ("0 18 * * 5", "Asia/Shanghai")
+    assert task["description"] == friday["description"]
+    dm = open_dm(client, alice, meta["result_id"])
+    assert task["chat_id"] == dm["id"]
+
+
+def test_draft_bot_rejects_bad_schedule(client, alice, fake, inproc_mcp):
+    use_fake_tool_harness(client, alice)
+    chat = open_dm(client, alice, system_bot(client, alice, "bot_creator")["id"])
+    bad = {"name": "x", "schedules": [{"cron": "every friday", "instruction": "提醒"}]}
+    assert "草稿字段无效" in call(client, alice, chat["id"], "draft_bot", bad)
+    assert drafts(client, alice, chat["id"]) == []
+
+
+def test_bad_schedule_edit_creates_nothing(client, alice, fake, inproc_mcp):
+    use_fake_tool_harness(client, alice)
+    chat = open_dm(client, alice, system_bot(client, alice, "bot_creator")["id"])
+    call(client, alice, chat["id"], "draft_bot", {"name": "Solo", "harness": "fake"})
+    (card,) = drafts(client, alice, chat["id"])
+    data = {"schedules": [{"cron": "61 * * * *", "instruction": "x"}]}
+    resp = client.post(f"/api/drafts/{card['id']}/confirm", json={"data": data}, headers=alice)
+    assert resp.json()["detail"] == "invalid_draft"
+    names = [b["name"] for b in client.get("/api/bots?scope=mine", headers=alice).json()]
+    assert "Solo" not in names
+
+
 def test_draft_bot_rejects_unknown_harness(client, alice, fake, inproc_mcp):
     use_fake_tool_harness(client, alice)
     chat = open_dm(client, alice, system_bot(client, alice, "bot_creator")["id"])

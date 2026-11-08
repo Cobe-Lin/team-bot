@@ -63,14 +63,23 @@ async def draft_bot(
     model: str | None = None,
     effort: str | None = None,
     extension_ids: list[int] | None = None,
+    schedules: list[dict] | None = None,
 ) -> str:
     """Proposes a NEW bot as a draft card; it is created once the user confirms.
 
     To change a bot that already exists, use ``update_bot`` instead. ``harness``
     defaults to claude. ``extension_ids`` are ids from ``list_extensions``.
+
+    Put every recurring task the user asked for in ``schedules``; they are
+    shown on the card and created with the bot, delivering to the user's DM
+    with it. Each item: ``cron`` (five-field crontab in ``timezone``),
+    ``instruction`` (the full, self-contained prompt the bot gets on each
+    run), ``description`` (the user's wording) and optional ``timezone``
+    (IANA, default Asia/Shanghai).
     """
     args = {"name": name, "description": description, "harness": harness}
     args |= {"model": model, "effort": effort, "extension_ids": extension_ids}
+    args |= {"schedules": schedules}
     return await _forward("draft_bot", args)
 
 
@@ -83,15 +92,18 @@ async def update_bot(
     model: str | None = None,
     effort: str | None = None,
     extension_ids: list[int] | None = None,
+    schedules: list[dict] | None = None,
 ) -> str:
     """Modifies an existing bot: posts a card that updates it in place on confirm.
 
     Get ``bot_id`` from ``list_my_bots`` and the current persona from
     ``get_bot``. Pass the full new ``description``; fields left as ``None``
     keep their current values. ``extension_ids`` replaces the mounted list.
+    ``schedules`` (same shape as in ``draft_bot``) are added as new tasks.
     """
     args = {"bot_id": bot_id, "name": name, "description": description, "harness": harness}
     args |= {"model": model, "effort": effort, "extension_ids": extension_ids}
+    args |= {"schedules": schedules}
     return await _forward("update_bot", args)
 
 

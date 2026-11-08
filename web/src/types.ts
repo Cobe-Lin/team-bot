@@ -300,6 +300,7 @@ export interface DraftMeta {
   status: 'pending' | 'confirmed' | 'discarded';
   data: Record<string, unknown>;
   result_id?: number;
+  schedule_ids?: number[];
   decided_by?: string;
 }
 

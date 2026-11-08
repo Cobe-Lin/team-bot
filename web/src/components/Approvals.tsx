@@ -1,51 +1,77 @@
 /**
  * @fileoverview Approval and draft cards, the per-chat bypass manager and the audit log.
  */
-import {useState} from 'react';
-import {Link} from 'react-router';
+import { useState } from "react";
+import { Link } from "react-router";
 
-import {useAuth} from '../auth';
-import {useApi} from '../hooks';
-import type {ApprovalMeta, AuditEntry, BypassGrant, ChatMessage, DraftMeta} from '../types';
-import {Icon} from './icons';
-import {Badge, Button, EmptyState, Loading, Modal, Notice, PageHeader, TextArea, TextInput} from './ui';
+import { useAuth } from "../auth";
+import { useApi } from "../hooks";
+import type {
+  ApprovalMeta,
+  AuditEntry,
+  BypassGrant,
+  ChatMessage,
+  DraftMeta,
+} from "../types";
+import { Icon } from "./icons";
+import {
+  Badge,
+  Button,
+  EmptyState,
+  Loading,
+  Modal,
+  Notice,
+  PageHeader,
+  TextArea,
+  TextInput,
+} from "./ui";
 
 /** Bypass choices offered when approving. */
 export const BYPASS_OPTIONS = [
-  {value: '', label: '仅本次'},
-  {value: '1h', label: '1 小时内免审'},
-  {value: '1d', label: '1 天内免审'},
-  {value: '7d', label: '7 天内免审'},
-  {value: 'forever', label: '永久免审'},
+  { value: "", label: "仅本次" },
+  { value: "1h", label: "1 小时内免审" },
+  { value: "1d", label: "1 天内免审" },
+  { value: "7d", label: "7 天内免审" },
+  { value: "forever", label: "永久免审" },
 ];
 
-const STATUS: Record<ApprovalMeta['status'], {label: string; tone: 'amber' | 'emerald' | 'red' | 'slate'}> = {
-  pending: {label: '等待审批', tone: 'amber'},
-  approved: {label: '已批准', tone: 'emerald'},
-  denied: {label: '已拒绝', tone: 'red'},
-  cancelled: {label: '已取消', tone: 'slate'},
+const STATUS: Record<
+  ApprovalMeta["status"],
+  { label: string; tone: "amber" | "emerald" | "red" | "slate" }
+> = {
+  pending: { label: "等待审批", tone: "amber" },
+  approved: { label: "已批准", tone: "emerald" },
+  denied: { label: "已拒绝", tone: "red" },
+  cancelled: { label: "已取消", tone: "slate" },
 };
 
 function formatTime(iso: string | null): string {
-  if (!iso) return '永久';
-  return new Date(iso).toLocaleString('zh-CN', {month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'});
+  if (!iso) return "永久";
+  return new Date(iso).toLocaleString("zh-CN", {
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
 /** A bot's request to run a dangerous operation; any human in the chat may answer. */
-export function ApprovalCard({msg}: {msg: ChatMessage}) {
-  const {authed} = useAuth();
+export function ApprovalCard({ msg }: { msg: ChatMessage }) {
+  const { authed } = useAuth();
   const meta = msg.meta as unknown as ApprovalMeta;
-  const [bypass, setBypass] = useState('');
+  const [bypass, setBypass] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const status = STATUS[meta.status] ?? STATUS.pending;
-  const pending = meta.status === 'pending';
+  const pending = meta.status === "pending";
 
   const decide = async (approve: boolean) => {
     setBusy(true);
     setError(null);
     try {
-      await authed(`/api/approvals/${meta.approval_id}`, {body: {approve, bypass: approve && bypass ? bypass : null}});
+      await authed(`/api/approvals/${meta.approval_id}`, {
+        body: { approve, bypass: approve && bypass ? bypass : null },
+      });
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -57,11 +83,17 @@ export function ApprovalCard({msg}: {msg: ChatMessage}) {
     <div
       role="group"
       aria-label={`${msg.sender_name} 请求审批`}
-      className={`mx-auto max-w-xl rounded-xl border bg-white p-3 shadow-sm sm:p-4 ${pending ? 'border-amber-300' : 'border-slate-200'}`}
+      className={`mx-auto max-w-xl rounded-xl border bg-white p-3 shadow-sm sm:p-4 ${pending ? "border-amber-300" : "border-slate-200"}`}
     >
       <div className="flex flex-wrap items-center gap-2">
-        <Icon name="shield" size={18} className={pending ? 'text-amber-600' : 'text-slate-500'} />
-        <span className="text-sm font-semibold text-slate-900">{msg.sender_name} 请求执行危险操作</span>
+        <Icon
+          name="shield"
+          size={18}
+          className={pending ? "text-amber-600" : "text-slate-500"}
+        />
+        <span className="text-sm font-semibold text-slate-900">
+          {msg.sender_name} 请求执行危险操作
+        </span>
         <Badge tone={status.tone}>{status.label}</Badge>
       </div>
       <div className="mt-2 flex flex-wrap gap-1.5">
@@ -90,57 +122,151 @@ export function ApprovalCard({msg}: {msg: ChatMessage}) {
             ))}
           </select>
           <div className="ml-auto flex gap-2">
-            <Button size="sm" variant="danger" disabled={busy} onClick={() => decide(false)}>
+            <Button
+              size="sm"
+              variant="danger"
+              disabled={busy}
+              onClick={() => decide(false)}
+            >
               拒绝
             </Button>
-            <Button size="sm" variant="primary" disabled={busy} onClick={() => decide(true)}>
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={busy}
+              onClick={() => decide(true)}
+            >
               <Icon name="check" size={14} />
               批准
             </Button>
           </div>
         </div>
       ) : (
-        meta.decided_by && <p className="mt-2 text-xs text-slate-500">由 {meta.decided_by} 处理</p>
+        meta.decided_by && (
+          <p className="mt-2 text-xs text-slate-500">
+            由 {meta.decided_by} 处理
+          </p>
+        )
       )}
     </div>
   );
 }
 
-const DRAFT_STATUS: Record<DraftMeta['status'], {label: string; tone: 'amber' | 'emerald' | 'slate'}> = {
-  pending: {label: '待确认', tone: 'amber'},
-  confirmed: {label: '已创建', tone: 'emerald'},
-  discarded: {label: '已放弃', tone: 'slate'},
+const DRAFT_STATUS: Record<
+  DraftMeta["status"],
+  { label: string; tone: "amber" | "emerald" | "slate" }
+> = {
+  pending: { label: "待确认", tone: "amber" },
+  confirmed: { label: "已创建", tone: "emerald" },
+  discarded: { label: "已放弃", tone: "slate" },
 };
 
 /** Editable fields shown on a draft card, per draft type. */
-const DRAFT_FIELDS: Record<DraftMeta['draft_type'], {key: string; label: string; long?: boolean}[]> = {
+const DRAFT_FIELDS: Record<
+  DraftMeta["draft_type"],
+  { key: string; label: string; long?: boolean }[]
+> = {
   bot: [
-    {key: 'name', label: '名称'},
-    {key: 'description', label: '人设与职责', long: true},
+    { key: "name", label: "名称" },
+    { key: "description", label: "人设与职责", long: true },
   ],
 };
 
+/** A scheduled task drafted together with a bot. */
+interface DraftSchedule {
+  description?: string;
+  cron: string;
+  timezone?: string;
+  instruction: string;
+}
+
+/** The drafted schedules, with a remove button on each while pending. */
+function DraftSchedules({
+  items,
+  onRemove,
+}: {
+  items: DraftSchedule[];
+  onRemove?: (i: number) => void;
+}) {
+  if (!items.length) return null;
+  return (
+    <section aria-label="定时任务" className="mb-3">
+      <p className="mb-1 text-sm font-medium text-slate-700">
+        定时任务（{items.length}）
+      </p>
+      <ul className="space-y-1.5">
+        {items.map((s, i) => (
+          <li
+            key={i}
+            className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2"
+          >
+            <Icon
+              name="clock"
+              size={14}
+              className="mt-0.5 shrink-0 text-slate-500"
+            />
+            <div className="min-w-0 flex-1 text-sm">
+              <p className="font-medium break-words text-slate-900">
+                {s.description || s.instruction}
+              </p>
+              <p className="text-xs text-slate-600">
+                <code>{s.cron}</code> · {s.timezone || "Asia/Shanghai"}
+              </p>
+              {s.description && (
+                <p className="mt-0.5 line-clamp-2 text-xs break-words text-slate-600">
+                  {s.instruction}
+                </p>
+              )}
+            </div>
+            {onRemove && (
+              <button
+                type="button"
+                aria-label={`移除定时任务 ${s.description || s.cron}`}
+                onClick={() => onRemove(i)}
+                className="shrink-0 cursor-pointer rounded-md p-1 text-slate-500 hover:bg-slate-200 hover:text-slate-900"
+              >
+                <Icon name="close" size={14} />
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {onRemove && (
+        <p className="mt-1 text-xs text-slate-600">
+          确认后随 Bot 一起创建，结果发到你和这个 Bot 的私聊。
+        </p>
+      )}
+    </section>
+  );
+}
+
 /** A bot proposed by the bot creator; created only after a human confirms. */
-export function DraftCard({msg}: {msg: ChatMessage}) {
-  const {authed} = useAuth();
+export function DraftCard({ msg }: { msg: ChatMessage }) {
+  const { authed } = useAuth();
   const meta = msg.meta as unknown as DraftMeta;
   const fields = DRAFT_FIELDS[meta.draft_type] ?? DRAFT_FIELDS.bot;
   const [values, setValues] = useState<Record<string, string>>(() =>
-    Object.fromEntries(fields.map((f) => [f.key, String(meta.data[f.key] ?? '')])),
+    Object.fromEntries(
+      fields.map((f) => [f.key, String(meta.data[f.key] ?? "")]),
+    ),
   );
-  const [visibility, setVisibility] = useState('private');
+  const drafted = Array.isArray(meta.data.schedules)
+    ? (meta.data.schedules as DraftSchedule[])
+    : null;
+  const [schedules, setSchedules] = useState<DraftSchedule[]>(drafted ?? []);
+  const [visibility, setVisibility] = useState("private");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const status = DRAFT_STATUS[meta.status] ?? DRAFT_STATUS.pending;
-  const pending = meta.status === 'pending';
-  const update = typeof meta.data.bot_id === 'number';
-  const target = String(meta.data.target_name ?? meta.data.name ?? '');
+  const pending = meta.status === "pending";
+  const update = typeof meta.data.bot_id === "number";
+  const target = String(meta.data.target_name ?? meta.data.name ?? "");
 
   const act = async (path: string, body?: unknown) => {
     setBusy(true);
     setError(null);
     try {
-      await authed(`/api/drafts/${msg.id}/${path}`, {method: 'POST', body});
+      await authed(`/api/drafts/${msg.id}/${path}`, { method: "POST", body });
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -151,15 +277,23 @@ export function DraftCard({msg}: {msg: ChatMessage}) {
   return (
     <div
       role="group"
-      aria-label={`${msg.sender_name} 的 Bot ${update ? '修改' : ''}草稿`}
-      className={`mx-auto max-w-xl rounded-xl border bg-white p-3 shadow-sm sm:p-4 ${pending ? 'border-indigo-300' : 'border-slate-200'}`}
+      aria-label={`${msg.sender_name} 的 Bot ${update ? "修改" : ""}草稿`}
+      className={`mx-auto max-w-xl rounded-xl border bg-white p-3 shadow-sm sm:p-4 ${pending ? "border-indigo-300" : "border-slate-200"}`}
     >
       <div className="mb-2 flex flex-wrap items-center gap-2">
-        <Icon name="bot" size={18} className={pending ? 'text-indigo-600' : 'text-slate-500'} />
+        <Icon
+          name="bot"
+          size={18}
+          className={pending ? "text-indigo-600" : "text-slate-500"}
+        />
         <span className="text-sm font-semibold text-slate-900">
-          {update ? `${msg.sender_name} 草拟了修改 Bot「${target}」` : `${msg.sender_name} 草拟了新建 Bot`}
+          {update
+            ? `${msg.sender_name} 草拟了修改 Bot「${target}」`
+            : `${msg.sender_name} 草拟了新建 Bot`}
         </span>
-        <Badge tone={status.tone}>{update && meta.status === 'confirmed' ? '已更新' : status.label}</Badge>
+        <Badge tone={status.tone}>
+          {update && meta.status === "confirmed" ? "已更新" : status.label}
+        </Badge>
       </div>
       {pending ? (
         <>
@@ -170,25 +304,37 @@ export function DraftCard({msg}: {msg: ChatMessage}) {
                 label={f.label}
                 rows={6}
                 value={values[f.key]}
-                onChange={(e) => setValues({...values, [f.key]: e.target.value})}
+                onChange={(e) =>
+                  setValues({ ...values, [f.key]: e.target.value })
+                }
               />
             ) : (
               <TextInput
                 key={f.key}
                 label={f.label}
                 value={values[f.key]}
-                onChange={(e) => setValues({...values, [f.key]: e.target.value})}
+                onChange={(e) =>
+                  setValues({ ...values, [f.key]: e.target.value })
+                }
               />
             ),
           )}
-          {typeof meta.data.harness === 'string' && (
+          {typeof meta.data.harness === "string" && (
             <p className="mb-3 text-xs text-slate-600">
               引擎 {meta.data.harness}
-              {meta.data.model ? ` · 模型 ${String(meta.data.model)}` : ''}
+              {meta.data.model ? ` · 模型 ${String(meta.data.model)}` : ""}
             </p>
           )}
+          <DraftSchedules
+            items={schedules}
+            onRemove={(i) => setSchedules(schedules.filter((_, j) => j !== i))}
+          />
           <Notice tone="error">{error}</Notice>
-          {update && <p className="mb-3 text-xs text-slate-600">确认后会直接更新这个 Bot，不会新建。未列出的配置保持不变。</p>}
+          {update && (
+            <p className="mb-3 text-xs text-slate-600">
+              确认后会直接更新这个 Bot，不会新建。未列出的配置保持不变。
+            </p>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             {!update && (
               <select
@@ -202,44 +348,76 @@ export function DraftCard({msg}: {msg: ChatMessage}) {
               </select>
             )}
             <div className="ml-auto flex gap-2">
-              <Button size="sm" disabled={busy} onClick={() => act('discard')}>
+              <Button size="sm" disabled={busy} onClick={() => act("discard")}>
                 放弃
               </Button>
-              <Button size="sm" variant="primary" disabled={busy} onClick={() => act('confirm', {data: values, visibility})}>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={busy}
+                onClick={() =>
+                  act("confirm", {
+                    data: drafted ? { ...values, schedules } : values,
+                    visibility,
+                  })
+                }
+              >
                 <Icon name="check" size={14} />
-                {update ? '确认更新' : '确认创建'}
+                {update ? "确认更新" : "确认创建"}
               </Button>
             </div>
           </div>
         </>
       ) : (
-        <div className="flex flex-wrap items-center gap-2 text-sm">
-          <span className="font-medium text-slate-900">{String(meta.data.name ?? meta.data.title ?? msg.content)}</span>
-          {meta.status === 'confirmed' && meta.result_id && (
-            <Link to={`/bots/${meta.result_id}`} className="cursor-pointer text-indigo-700 underline">
-              查看 Bot
-            </Link>
-          )}
-          {meta.decided_by && <span className="text-xs text-slate-500">由 {meta.decided_by} 处理</span>}
-        </div>
+        <>
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="font-medium text-slate-900">
+              {String(meta.data.name ?? meta.data.title ?? msg.content)}
+            </span>
+            {meta.status === "confirmed" && meta.result_id && (
+              <Link
+                to={`/bots/${meta.result_id}`}
+                className="cursor-pointer text-indigo-700 underline"
+              >
+                查看 Bot
+              </Link>
+            )}
+            {meta.decided_by && (
+              <span className="text-xs text-slate-500">
+                由 {meta.decided_by} 处理
+              </span>
+            )}
+          </div>
+          {meta.status === "confirmed" &&
+            (meta.schedule_ids?.length ?? 0) > 0 && (
+              <p className="mt-1 text-xs text-slate-600">
+                已创建 {meta.schedule_ids!.length} 个定时任务
+              </p>
+            )}
+        </>
       )}
     </div>
   );
 }
 
 /** Renders non-text message kinds; returns null for unknown ones. */
-export function MessageCard({msg}: {msg: ChatMessage}) {
-  if (msg.kind === 'approval') return <ApprovalCard msg={msg} />;
-  if (msg.kind === 'draft') return <DraftCard msg={msg} />;
+export function MessageCard({ msg }: { msg: ChatMessage }) {
+  if (msg.kind === "approval") return <ApprovalCard msg={msg} />;
+  if (msg.kind === "draft") return <DraftCard msg={msg} />;
   return null;
 }
 
 /** Header button plus modal listing the chat's bypass grants. */
-export function BypassButton({chatId}: {chatId: number}) {
+export function BypassButton({ chatId }: { chatId: number }) {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <Button size="sm" variant="ghost" onClick={() => setOpen(true)} aria-label="免审授权">
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={() => setOpen(true)}
+        aria-label="免审授权"
+      >
         <Icon name="shield" size={18} />
       </Button>
       {open && <BypassModal chatId={chatId} onClose={() => setOpen(false)} />}
@@ -247,15 +425,15 @@ export function BypassButton({chatId}: {chatId: number}) {
   );
 }
 
-function BypassModal({chatId, onClose}: {chatId: number; onClose(): void}) {
-  const {authed} = useAuth();
+function BypassModal({ chatId, onClose }: { chatId: number; onClose(): void }) {
+  const { authed } = useAuth();
   const grants = useApi<BypassGrant[]>(`/api/chats/${chatId}/bypass`);
   const [error, setError] = useState<string | null>(null);
 
   const revoke = async (g: BypassGrant) => {
     setError(null);
     try {
-      await authed(`/api/bypass/${g.id}`, {method: 'DELETE'});
+      await authed(`/api/bypass/${g.id}`, { method: "DELETE" });
       grants.reload();
     } catch (e) {
       setError((e as Error).message);
@@ -284,7 +462,11 @@ function BypassModal({chatId, onClose}: {chatId: number; onClose(): void}) {
                   {g.user_name} 授权 · 到期 {formatTime(g.expires_at)}
                 </p>
               </div>
-              <Button size="sm" onClick={() => revoke(g)} aria-label={`撤销 ${g.bot_name} ${g.label}`}>
+              <Button
+                size="sm"
+                onClick={() => revoke(g)}
+                aria-label={`撤销 ${g.bot_name} ${g.label}`}
+              >
                 撤销
               </Button>
             </li>
@@ -296,35 +478,42 @@ function BypassModal({chatId, onClose}: {chatId: number; onClose(): void}) {
 }
 
 const ACTIONS: Record<string, string> = {
-  'approval.requested': '请求审批',
-  'approval.approved': '批准',
-  'approval.denied': '拒绝',
-  'bypass.granted': '授予免审',
-  'bypass.used': '免审放行',
-  'bypass.revoked': '撤销免审',
-  'secret.read': '读取敏感变量',
-  'email.sent': '发送邮件',
+  "approval.requested": "请求审批",
+  "approval.approved": "批准",
+  "approval.denied": "拒绝",
+  "bypass.granted": "授予免审",
+  "bypass.used": "免审放行",
+  "bypass.revoked": "撤销免审",
+  "secret.read": "读取敏感变量",
+  "email.sent": "发送邮件",
 };
 
 function describe(detail: Record<string, unknown>): string {
   const parts: string[] = [];
-  if (typeof detail.summary === 'string') parts.push(detail.summary);
-  if (Array.isArray(detail.categories)) parts.push(`类别 ${detail.categories.join(', ')}`);
-  if (typeof detail.name === 'string') parts.push(detail.name);
-  if (typeof detail.duration === 'string') parts.push(`时长 ${detail.duration}`);
-  if (Array.isArray(detail.to)) parts.push(`收件人 ${detail.to.join(', ')}`);
-  return parts.join(' · ');
+  if (typeof detail.summary === "string") parts.push(detail.summary);
+  if (Array.isArray(detail.categories))
+    parts.push(`类别 ${detail.categories.join(", ")}`);
+  if (typeof detail.name === "string") parts.push(detail.name);
+  if (typeof detail.duration === "string")
+    parts.push(`时长 ${detail.duration}`);
+  if (Array.isArray(detail.to)) parts.push(`收件人 ${detail.to.join(", ")}`);
+  return parts.join(" · ");
 }
 
 /** Admin view of the audit log, newest first. */
 export function AuditPage() {
   const [before, setBefore] = useState<number | null>(null);
-  const page = useApi<AuditEntry[]>(`/api/audit?limit=100${before ? `&before=${before}` : ''}`);
+  const page = useApi<AuditEntry[]>(
+    `/api/audit?limit=100${before ? `&before=${before}` : ""}`,
+  );
   const rows = page.data;
 
   return (
     <section>
-      <PageHeader title="审计日志" subtitle="审批、免审授权、敏感变量读取与邮件发送记录。" />
+      <PageHeader
+        title="审计日志"
+        subtitle="审批、免审授权、敏感变量读取与邮件发送记录。"
+      />
       <Notice tone="error">{page.error}</Notice>
       {rows === undefined ? (
         <Loading />
@@ -345,11 +534,22 @@ export function AuditPage() {
             <tbody className="divide-y divide-slate-100">
               {rows.map((r) => (
                 <tr key={r.id}>
-                  <td className="px-3 py-2 whitespace-nowrap text-slate-600">{formatTime(r.created_at)}</td>
-                  <td className="px-3 py-2 whitespace-nowrap">{ACTIONS[r.action] ?? r.action}</td>
-                  <td className="px-3 py-2 text-slate-700">{r.actor_name ?? '—'}</td>
-                  <td className="px-3 py-2 text-slate-700">{r.bot_name ?? '—'}</td>
-                  <td className="max-w-md truncate px-3 py-2 text-slate-600" title={describe(r.detail)}>
+                  <td className="px-3 py-2 whitespace-nowrap text-slate-600">
+                    {formatTime(r.created_at)}
+                  </td>
+                  <td className="px-3 py-2 whitespace-nowrap">
+                    {ACTIONS[r.action] ?? r.action}
+                  </td>
+                  <td className="px-3 py-2 text-slate-700">
+                    {r.actor_name ?? "—"}
+                  </td>
+                  <td className="px-3 py-2 text-slate-700">
+                    {r.bot_name ?? "—"}
+                  </td>
+                  <td
+                    className="max-w-md truncate px-3 py-2 text-slate-600"
+                    title={describe(r.detail)}
+                  >
                     {describe(r.detail)}
                   </td>
                 </tr>
@@ -359,8 +559,14 @@ export function AuditPage() {
         </div>
       )}
       <div className="mt-3 flex justify-end gap-2">
-        {before !== null && <Button onClick={() => setBefore(null)}>回到最新</Button>}
-        {rows && rows.length === 100 && <Button onClick={() => setBefore(rows[rows.length - 1].id)}>更早的记录</Button>}
+        {before !== null && (
+          <Button onClick={() => setBefore(null)}>回到最新</Button>
+        )}
+        {rows && rows.length === 100 && (
+          <Button onClick={() => setBefore(rows[rows.length - 1].id)}>
+            更早的记录
+          </Button>
+        )}
       </div>
     </section>
   );
