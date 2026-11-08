@@ -221,3 +221,30 @@ def test_deleting_user_removes_their_dms(client, alice, bob, fake):
     assert client.delete(f"/api/admin/users/{bob_id}", headers=alice).status_code == 204
     with client.app.state.session_factory() as session:
         assert session.scalar(select(func.count()).select_from(Chat)) == 0
+
+
+def test_bot_sends_workspace_file(client, alice, bob, fake, inproc_mcp):
+    bot = make_bot(client, alice)
+    chat = open_dm(client, alice, bot["id"])
+    home = client.app.state.settings.home
+    workspace = home / "workspaces" / f"chat-{chat['id']}"
+    workspace.mkdir(parents=True, exist_ok=True)
+    (workspace / "chart.png").write_bytes(b"\x89PNG fake")
+    (home / "secret.txt").write_text("nope")
+
+    send(client, alice, chat["id"], '!mcp send_file {"path": "chart.png"}')
+    settle(client)
+    reply = messages(client, alice, chat["id"])[-1]
+    assert "已发送 chart.png" in reply["content"]
+    [att] = reply["meta"]["attachments"]
+    assert att["filename"] == "chart.png" and att["content_type"] == "image/png"
+    url = f"/api/chats/{chat['id']}/attachments/{att['id']}"
+    assert client.get(url, headers=alice).content == b"\x89PNG fake"
+    assert client.get(url, headers=bob).status_code == 404
+
+    for path in ("../../secret.txt", str(home / "secret.txt"), "missing.txt"):
+        send(client, alice, chat["id"], f'!mcp send_file {{"path": "{path}"}}')
+        settle(client)
+        reply = messages(client, alice, chat["id"])[-1]
+        assert "send_file error" in reply["content"]
+        assert not reply["meta"].get("attachments")

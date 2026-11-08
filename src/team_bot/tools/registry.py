@@ -7,9 +7,13 @@ whether the agent CLI routes MCP calls through its permission hook.
 """
 
 import asyncio
+import mimetypes
 import re
+import shutil
 import sys
+import uuid
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
@@ -21,7 +25,7 @@ from team_bot.danger.broker import TEAM_BOT_MCP, audit
 from team_bot.envvars.service import decrypt_value
 from team_bot.harness.base import McpServerSpec, ToolRequest
 from team_bot.mailer import Mail, Mailer, SmtpMailer
-from team_bot.models import Bot, Chat, ChatMember, EnvVar, Extension, User
+from team_bot.models import Attachment, Bot, Chat, ChatMember, EnvVar, Extension, User
 
 
 class ToolError(Exception):
@@ -96,6 +100,64 @@ async def get_secret(state, run, args: dict) -> str:
         audit(session, "secret.read", bot_id=run.bot_id, chat_id=run.chat_id, name=name)
         session.commit()
         return decrypt_value(state.cipher, var)
+
+
+#: Largest file a bot may send, matching the user upload limit.
+SEND_FILE_MAX = 50 * 1024 * 1024
+#: Files one reply may carry.
+SEND_FILE_PER_REPLY = 10
+
+
+def _workspace_file(run, raw: str) -> Path:
+    """Resolves ``raw`` to a file inside the turn's working directories.
+
+    Raises:
+        ToolError: Outside the workspace, missing, or too large.
+    """
+    roots = [Path(r).resolve() for r in (run.context.cwd, *run.context.writable_roots)]
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        path = Path(run.context.cwd) / path
+    path = path.resolve()
+    if not any(path.is_relative_to(root) for root in roots):
+        raise ToolError("只能发送工作目录里的文件")
+    if not path.is_file():
+        raise ToolError(f"文件不存在：{raw}")
+    if path.stat().st_size > SEND_FILE_MAX:
+        raise ToolError("文件超过 50MB，无法发送")
+    return path
+
+
+@tool("send_file")
+async def send_file(state, run, args: dict) -> str:
+    """Attaches a workspace file to the bot's current reply."""
+    raw = str(args.get("path", "")).strip()
+    if not raw:
+        raise ToolError("缺少文件路径")
+    if len(run.attachments) >= SEND_FILE_PER_REPLY:
+        raise ToolError(f"一条回复最多发送 {SEND_FILE_PER_REPLY} 个文件")
+    src = _workspace_file(run, raw)
+    name = Path(str(args.get("filename") or "").strip() or src.name).name[:200] or "file"
+    folder = state.settings.home / "uploads" / f"chat-{run.chat_id}"
+    folder.mkdir(parents=True, exist_ok=True)
+    dest = folder / f"{uuid.uuid4().hex[:12]}-{name}"
+    await asyncio.to_thread(shutil.copyfile, src, dest)
+    content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
+    with state.session_factory() as session:
+        att = Attachment(
+            chat_id=run.chat_id,
+            uploader_id=None,
+            message_id=run.message_id,
+            filename=name,
+            path=str(dest),
+            size=dest.stat().st_size,
+            content_type=content_type,
+        )
+        session.add(att)
+        session.commit()
+        info = {"id": att.id, "filename": name, "size": att.size, "content_type": content_type}
+    run.attachments.append(info)
+    return f"已发送 {name}，它会显示在你这条回复里，不必再贴路径。"
 
 
 _EMAIL_RE = re.compile(r"^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$")

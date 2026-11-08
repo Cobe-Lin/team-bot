@@ -169,6 +169,11 @@ def system_prompt(
         "查看或取消用 list_schedules / cancel_schedule。"
         f"\n当前时间：{utcnow().astimezone(SHANGHAI):%Y-%m-%d %H:%M %A}（Asia/Shanghai）"
     )
+    parts.append(
+        "## 发送文件\n要把你生成的图片、视频、图表或文档给用户看，调用 team-bot MCP 的"
+        " send_file 工具（路径相对工作目录），文件会作为附件显示在你这条回复里；"
+        "不要只贴本地路径，用户打不开。"
+    )
     if secrets:
         parts.append(
             "## 敏感变量\n以下变量不在环境中，需要时调用 team-bot MCP 的 get_secret 工具"

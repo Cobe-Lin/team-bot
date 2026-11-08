@@ -39,6 +39,17 @@ async def get_secret(name: str) -> str:
 
 
 @server.tool()
+async def send_file(path: str, filename: str | None = None) -> str:
+    """Shows a file from your working directory in the chat, attached to this reply.
+
+    Use it to deliver images, videos, charts, screenshots or documents you made,
+    instead of pasting a local path the user cannot open. ``path`` may be
+    relative to the working directory; ``filename`` renames it for display.
+    """
+    return await _forward("send_file", {"path": path, "filename": filename})
+
+
+@server.tool()
 async def send_email(to: list[str], subject: str, body: str) -> str:
     """Sends a plain-text email as this bot. Requires human approval."""
     return await _forward("send_email", {"to": to, "subject": subject, "body": body})

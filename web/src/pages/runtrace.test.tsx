@@ -109,3 +109,36 @@ test('reply trace streams thinking, then collapses to a summary that expands', a
   await userEvent.click(screen.getByRole('button', {name: /Bash/}));
   expect(screen.getByText('a.txt')).toBeInTheDocument();
 });
+
+test('bot files: video plays inline, images open a lightbox', async () => {
+  const files = [
+    {id: 11, filename: 'demo.mp4', size: 10, content_type: 'video/mp4'},
+    {id: 12, filename: 'chart.png', size: 10, content_type: 'image/png'},
+  ];
+  mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/chats': () => [200, [chat]],
+    'GET /api/chats/3': () => [200, detail],
+    'GET /api/chats/3/messages?limit=50': () => [
+      200,
+      [msg(4, {content: '图在这 ![架构](https://example.com/a.png)', meta: {attachments: files}})],
+    ],
+    'POST /api/chats/3/read': () => [200, {}],
+  });
+  renderAt('/chats/3');
+  const video = await screen.findByLabelText('demo.mp4');
+  expect(video.tagName).toBe('VIDEO');
+  expect(video).toHaveAttribute('controls');
+  expect(video.getAttribute('src')).toContain('/api/chats/3/attachments/11');
+
+  await userEvent.click(screen.getByRole('button', {name: '预览 chart.png'}));
+  const dialog = screen.getByRole('dialog', {name: 'chart.png'});
+  expect(within(dialog).getByRole('img')).toHaveAttribute('src', expect.stringContaining('/attachments/12'));
+  await userEvent.keyboard('{Escape}');
+  expect(screen.queryByRole('dialog')).toBeNull();
+
+  await userEvent.click(screen.getByRole('button', {name: '预览 架构'}));
+  expect(screen.getByRole('dialog', {name: '架构'})).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', {name: '关闭预览'}));
+  expect(screen.queryByRole('dialog')).toBeNull();
+});

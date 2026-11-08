@@ -10,6 +10,7 @@ import {useAuth} from '../auth';
 import {loadDraft, saveDraft} from '../drafts';
 import {BypassButton, MessageCard} from '../components/Approvals';
 import {ContextControl} from '../components/ContextControl';
+import {ImagePreview} from '../components/ImagePreview';
 import {Icon} from '../components/icons';
 import {Markdown} from '../components/Markdown';
 import {RunTrace, Spinner} from '../components/RunTrace';
@@ -191,11 +192,18 @@ function Attachments({msg, token}: {msg: ChatMessage; token: string | null}) {
       {files.map((f) => {
         const href = `/api/chats/${msg.chat_id}/attachments/${f.id}?token=${encodeURIComponent(token ?? '')}`;
         return (
-          <li key={f.id}>
+          <li key={f.id} className={f.content_type.startsWith('video/') ? 'w-full' : undefined}>
             {f.content_type.startsWith('image/') ? (
-              <a href={href} target="_blank" rel="noreferrer" className="block cursor-pointer">
-                <img src={href} alt={f.filename} className="max-h-48 max-w-full rounded-lg border border-slate-200" />
-              </a>
+              <ImagePreview src={href} alt={f.filename} className="max-h-48" />
+            ) : f.content_type.startsWith('video/') ? (
+              <video
+                src={href}
+                controls
+                preload="metadata"
+                playsInline
+                aria-label={f.filename}
+                className="max-h-80 w-full max-w-md rounded-lg border border-slate-200 bg-black"
+              />
             ) : (
               <a
                 href={href}

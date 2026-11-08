@@ -100,6 +100,7 @@ class Run:
         token: Secret the team-bot MCP proxy presents for this turn.
         trigger_user_id: Human whose message started the turn, if any.
         context: Resolved static inputs.
+        attachments: Files the bot sent with ``send_file``, shown on the reply.
     """
 
     run_id: str
@@ -110,6 +111,7 @@ class Run:
     context: TurnContext
     control: TurnControl = field(default_factory=TurnControl)
     token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
+    attachments: list[dict] = field(default_factory=list)
 
 
 async def _allow_all(_: ToolRequest) -> bool:
@@ -334,6 +336,8 @@ class ChatRunner:
         users = member_user_ids(session, run.chat_id)
         runlog = RunLog(state.settings.home, run.run_id)
         meta: dict = {"run_id": run.run_id, "tools": [], "started_at": _now()}
+        # Shared with send_file, which appends while the turn runs.
+        meta["attachments"] = run.attachments
         harness, model, effort = bot.harness, bot.model, bot.effort
         driver = state.harnesses.get(harness)
         if driver is None:
@@ -473,7 +477,11 @@ class ChatRunner:
 
     def _save(self, session: Session, reply: Message, text: str, meta: dict) -> None:
         reply.content = text
-        reply.meta = {**meta, "tools": [dict(t) for t in meta["tools"]]}
+        saved = {**meta, "tools": [dict(t) for t in meta["tools"]]}
+        files = saved.pop("attachments", None)
+        if files:
+            saved["attachments"] = [dict(f) for f in files]
+        reply.meta = saved
         session.commit()
         broadcast_update(session, self._state.hub, reply)
 
