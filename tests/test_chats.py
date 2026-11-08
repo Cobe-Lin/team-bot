@@ -54,6 +54,52 @@ def test_chat_list_unread_and_read(client, alice, fake):
     assert client.get("/api/chats", headers=alice).json()[0]["unread"] == 0
 
 
+def test_reply_finished_after_reading_is_still_unread(client, alice, fake):
+    """Reading while the bot is still writing must not swallow its reply."""
+    bot = make_bot(client, alice)
+    chat = open_dm(client, alice, bot["id"])
+    send(client, alice, chat["id"], "!sleep 0.5\nhi")
+    deadline = time.time() + 5
+    while not client.get("/api/chats", headers=alice).json()[0]["busy"]:
+        assert time.time() < deadline
+        time.sleep(0.02)
+    client.post(f"/api/chats/{chat['id']}/read", headers=alice)
+    assert client.get("/api/chats", headers=alice).json()[0]["unread"] == 1
+    settle(client)
+    listed = client.get("/api/chats", headers=alice).json()[0]
+    assert listed["unread"] == 1 and not listed["busy"]
+
+
+def test_reply_records_thinking_tools_and_timing(client, alice, fake):
+    bot = make_bot(client, alice)
+    chat = open_dm(client, alice, bot["id"])
+    send(client, alice, chat["id"], "!think 先看看目录\n!sh ls\ndone")
+    settle(client)
+    meta = messages(client, alice, chat["id"])[-1]["meta"]
+    assert meta["thinking"] == "先看看目录"
+    tool = meta["tools"][0]
+    assert tool["name"] == "Bash" and tool["ok"] is True and tool["output"] == "ran"
+    assert tool["started_at"] <= tool["finished_at"]
+    assert meta["started_at"] <= meta["finished_at"]
+
+
+def test_restart_marks_unfinished_replies_interrupted(client, alice, fake):
+    from team_bot.chats.runner import recover_interrupted
+    from team_bot.models import Message
+
+    bot = make_bot(client, alice)
+    chat = open_dm(client, alice, bot["id"])
+    send(client, alice, chat["id"], "hi")
+    settle(client)
+    with client.app.state.session_factory() as session:
+        msg = session.query(Message).filter_by(chat_id=chat["id"], bot_id=bot["id"]).one()
+        msg.status = "streaming"
+        session.commit()
+        assert recover_interrupted(session) == 1
+    reply = messages(client, alice, chat["id"])[-1]
+    assert reply["status"] == "interrupted" and "中断" in reply["meta"]["error"]
+
+
 def test_access_control(client, alice, bob, fake):
     bot = make_bot(client, alice)
     assert client.post("/api/chats", json={"bot_id": bot["id"]}, headers=bob).status_code == 404

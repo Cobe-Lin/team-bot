@@ -14,6 +14,7 @@ from team_bot.harness.base import (
     Option,
     SessionId,
     TextDelta,
+    Thinking,
     ToolFinished,
     ToolRequest,
     ToolStarted,
@@ -135,6 +136,7 @@ class CodexDriver:
         queue: asyncio.Queue[Event | None] = asyncio.Queue()
         items: dict[str, dict] = {}
         text: list[str] = []
+        summarized: set[str] = set()
         state: dict = {}
 
         async def on_command(params: dict) -> dict:
@@ -163,6 +165,12 @@ class CodexDriver:
             if method == "item/agentMessage/delta":
                 text.append(params.get("delta", ""))
                 queue.put_nowait(TextDelta(params.get("delta", "")))
+            elif method == "item/reasoning/summaryTextDelta":
+                summarized.add(params.get("itemId"))
+                queue.put_nowait(Thinking(params.get("delta", "")))
+            elif method == "item/reasoning/textDelta":
+                if params.get("itemId") not in summarized:
+                    queue.put_nowait(Thinking(params.get("delta", "")))
             elif method == "item/started":
                 item = params.get("item", {})
                 items[item.get("id")] = item

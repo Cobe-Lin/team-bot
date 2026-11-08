@@ -424,6 +424,7 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
         <ChatHeader
           chat={chat}
           busy={stream.busy}
+          connected={stream.connected}
           actions={
             <>
               <BypassButton chatId={chat.id} />

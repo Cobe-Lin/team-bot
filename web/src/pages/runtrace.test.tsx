@@ -1,0 +1,111 @@
+import {act, screen, waitFor, within} from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import {afterEach, beforeEach, expect, test, vi} from 'vitest';
+
+import {alice, mockApi, renderAt, tokenFor} from '../test-utils';
+
+/** Minimal WebSocket double that tests can push server events through. */
+class FakeSocket {
+  static OPEN = 1;
+  static last: FakeSocket | null = null;
+  onopen: (() => void) | null = null;
+  onmessage: ((e: {data: string}) => void) | null = null;
+  onclose: ((e: {code: number}) => void) | null = null;
+  readyState = 1;
+  constructor(public url: string) {
+    FakeSocket.last = this;
+    setTimeout(() => this.onopen?.(), 0);
+  }
+  send() {}
+  close() {}
+  emit(event: unknown) {
+    this.onmessage?.({data: JSON.stringify(event)});
+  }
+}
+
+beforeEach(() => vi.stubGlobal('WebSocket', FakeSocket));
+afterEach(() => vi.unstubAllGlobals());
+
+const chat = {
+  id: 3,
+  kind: 'dm',
+  title: '前端小王',
+  project_id: null,
+  project_name: null,
+  created_by: 1,
+  updated_at: '2026-11-07T00:00:00Z',
+  avatar_url: null,
+  last_message: '写好了',
+  unread: 2,
+  busy: false,
+};
+const detail = {
+  ...chat,
+  members: [
+    {user_id: 1, bot_id: null, name: 'Alice', avatar_url: null, repo_ids: [], env_var_ids: []},
+    {user_id: null, bot_id: 7, name: '前端小王', avatar_url: null, repo_ids: [], env_var_ids: []},
+  ],
+  busy_bot_ids: [],
+};
+const msg = (id: number, over: object) => ({
+  id,
+  chat_id: 3,
+  user_id: null,
+  bot_id: 7,
+  sender_name: '前端小王',
+  kind: 'text',
+  content: '',
+  meta: {},
+  status: 'done',
+  created_at: '2026-11-07T00:00:00Z',
+  ...over,
+});
+
+test('nav shows unread count while on another page', async () => {
+  mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/chats': () => [200, [chat]],
+  });
+  renderAt('/bots');
+  const nav = (await screen.findAllByRole('link', {name: /聊天/}))[0];
+  await waitFor(() => expect(within(nav).getByLabelText('2 条未读')).toBeInTheDocument());
+});
+
+test('reply trace streams thinking, then collapses to a summary that expands', async () => {
+  mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/chats': () => [200, [chat]],
+    'GET /api/chats/3': () => [200, detail],
+    'GET /api/chats/3/messages?limit=50': () => [200, []],
+    'POST /api/chats/3/read': () => [200, {}],
+  });
+  renderAt('/chats/3');
+  await screen.findByRole('textbox', {name: '消息'});
+  await waitFor(() => expect(FakeSocket.last).not.toBeNull());
+
+  const running = msg(4, {status: 'streaming', meta: {started_at: new Date().toISOString(), tools: []}});
+  act(() => {
+    FakeSocket.last!.emit({type: 'message.created', chat_id: 3, message: running});
+    FakeSocket.last!.emit({type: 'message.thinking', chat_id: 3, message_id: 4, text: '先看看'});
+    FakeSocket.last!.emit({type: 'message.thinking', chat_id: 3, message_id: 4, text: '目录'});
+  });
+  expect(await screen.findByText(/正在思考/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', {name: /正在思考/}));
+  expect(screen.getByText('先看看目录')).toBeInTheDocument();
+
+  const tools = [{id: 't1', name: 'Bash', summary: 'ls', ok: true, input: '{"command": "ls"}', output: 'a.txt'}];
+  act(() =>
+    FakeSocket.last!.emit({
+      type: 'message.updated',
+      chat_id: 3,
+      message: msg(4, {content: '写好了', meta: {thinking: '先看看目录', tools}}),
+    }),
+  );
+  const summary = await screen.findByRole('button', {name: /已思考 · 调用 1 个工具/});
+  expect(summary).toHaveAttribute('aria-expanded', 'false');
+  expect(screen.queryByText('先看看目录')).toBeNull();
+  await userEvent.click(summary);
+  expect(screen.getByText('先看看目录')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', {name: /Bash/}));
+  expect(screen.getByText('a.txt')).toBeInTheDocument();
+});

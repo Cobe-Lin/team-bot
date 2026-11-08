@@ -5,11 +5,14 @@ bot always sees everything said since it last spoke.
 """
 
 import asyncio
+import json
 import logging
 import secrets
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -21,6 +24,7 @@ from team_bot.harness.base import (
     McpServerSpec,
     SessionId,
     TextDelta,
+    Thinking,
     ToolFinished,
     ToolRequest,
     ToolStarted,
@@ -33,6 +37,48 @@ from team_bot.harness.runlog import RunLog
 from team_bot.models import Attachment, Bot, Chat, ChatMember, Message
 
 log = logging.getLogger(__name__)
+
+SAVE_EVERY = 1.5
+"""Seconds between snapshots of a streaming reply, so a reload sees recent text."""
+
+_PREVIEW = 2000
+"""Characters of tool input/output kept on the message for the UI."""
+
+_THINKING_MAX = 20000
+"""Characters of reasoning kept on the message."""
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _preview(value: object) -> str:
+    """Shortens a tool input or output for display."""
+    if not isinstance(value, str):
+        try:
+            value = json.dumps(value, ensure_ascii=False, indent=2, default=str)
+        except (TypeError, ValueError):
+            value = str(value)
+    return value if len(value) <= _PREVIEW else value[:_PREVIEW] + "\n…"
+
+
+def _private(tool_name: str) -> bool:
+    """Tools whose input/output must not be shown to every chat member."""
+    return "get_secret" in tool_name
+
+
+def recover_interrupted(session: Session) -> int:
+    """Marks replies left streaming by a previous process as interrupted.
+
+    Returns:
+        How many messages were fixed.
+    """
+    stale = list(session.scalars(select(Message).where(Message.status == "streaming")))
+    for msg in stale:
+        msg.status = "interrupted"
+        msg.meta = {**(msg.meta or {}), "error": "服务重启，本次运行已中断", "finished_at": _now()}
+    session.commit()
+    return len(stale)
 
 
 @dataclass
@@ -226,7 +272,7 @@ class ChatRunner:
         hub = state.hub
         users = member_user_ids(session, run.chat_id)
         runlog = RunLog(state.settings.home, run.run_id)
-        meta: dict = {"run_id": run.run_id, "tools": []}
+        meta: dict = {"run_id": run.run_id, "tools": [], "started_at": _now()}
         harness, model, effort = bot.harness, bot.model, bot.effort
         driver = state.harnesses.get(harness)
         if driver is None:
@@ -253,6 +299,16 @@ class ChatRunner:
         runlog.write("request", prompt=prompt, cwd=req.cwd, harness=harness, model=model)
         approver = self.approver_factory(run)
         text = ""
+        thinking = ""
+        last_save = time.monotonic()
+
+        def snapshot() -> None:
+            nonlocal last_save
+            if thinking:
+                meta["thinking"] = thinking[:_THINKING_MAX]
+            self._save(session, reply, text, meta)
+            last_save = time.monotonic()
+
         try:
             async for event in driver.run(req, approver, run.control):
                 runlog.event(event)
@@ -267,36 +323,70 @@ class ChatRunner:
                             "text": event.text,
                         },
                     )
+                elif isinstance(event, Thinking):
+                    thinking += event.text
+                    hub.publish(
+                        users,
+                        {
+                            "type": "message.thinking",
+                            "chat_id": run.chat_id,
+                            "message_id": reply.id,
+                            "text": event.text,
+                        },
+                    )
                 elif isinstance(event, SessionId):
                     member.driver_session = event.value
                     member.driver_key = ctx.driver_key
                     session.commit()
                 elif isinstance(event, ToolStarted):
-                    meta["tools"].append(
-                        {"id": event.id, "name": event.name, "summary": event.summary, "ok": None}
-                    )
-                    self._save(session, reply, text, meta)
+                    tool = {
+                        "id": event.id,
+                        "name": event.name,
+                        "summary": event.summary,
+                        "ok": None,
+                        "started_at": _now(),
+                    }
+                    if event.input and not _private(event.name):
+                        tool["input"] = _preview(event.input)
+                    meta["tools"].append(tool)
+                    snapshot()
+                    continue
                 elif isinstance(event, ToolFinished):
                     for tool in meta["tools"]:
                         if tool["id"] == event.id:
                             tool["ok"] = event.ok
-                    self._save(session, reply, text, meta)
+                            tool["finished_at"] = _now()
+                            if event.output and not _private(tool["name"]):
+                                tool["output"] = _preview(event.output)
+                    snapshot()
+                    continue
                 elif isinstance(event, TurnDone):
                     reply.content = text or event.text
-                    self._finish(session, reply, "done", meta)
+                    self._finish(session, reply, "done", meta, thinking=thinking)
                     return
                 elif isinstance(event, TurnError):
                     reply.content = text
                     status = "interrupted" if event.interrupted else "error"
-                    self._finish(session, reply, status, meta, error=event.message)
+                    self._finish(
+                        session, reply, status, meta, error=event.message, thinking=thinking
+                    )
                     return
+                if time.monotonic() - last_save >= SAVE_EVERY:
+                    snapshot()
             reply.content = text
-            self._finish(session, reply, "done", meta)
+            self._finish(session, reply, "done", meta, thinking=thinking)
         except Exception as exc:
             log.exception("driver crashed")
             runlog.write("crash", error=repr(exc))
             reply.content = text
-            self._finish(session, reply, "error", meta, error=str(exc) or type(exc).__name__)
+            self._finish(
+                session,
+                reply,
+                "error",
+                meta,
+                error=str(exc) or type(exc).__name__,
+                thinking=thinking,
+            )
 
     def _save(self, session: Session, reply: Message, text: str, meta: dict) -> None:
         reply.content = text
@@ -305,9 +395,22 @@ class ChatRunner:
         broadcast_update(session, self._state.hub, reply)
 
     def _finish(
-        self, session: Session, reply: Message, status: str, meta: dict, error: str | None = None
+        self,
+        session: Session,
+        reply: Message,
+        status: str,
+        meta: dict,
+        error: str | None = None,
+        thinking: str = "",
     ) -> None:
         reply.status = status
+        meta = {**meta, "finished_at": _now()}
+        if thinking:
+            meta["thinking"] = thinking[:_THINKING_MAX]
         if error and status == "error":
-            meta = {**meta, "error": error}
+            meta["error"] = error
+        # The finished reply is the chat's latest activity, so it sorts first.
+        chat = session.get(Chat, reply.chat_id)
+        if chat is not None:
+            chat.updated_at = datetime.now(UTC)
         self._save(session, reply, reply.content, meta)

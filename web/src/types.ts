@@ -192,6 +192,8 @@ export interface Chat {
   avatar_url: string | null;
   last_message: string;
   unread: number;
+  /** A bot is taking a turn in this chat right now. */
+  busy?: boolean;
 }
 
 /** A user or bot in a chat. */
@@ -219,6 +221,12 @@ export interface ToolCall {
   name: string;
   summary: string;
   ok: boolean | null;
+  /** Shortened tool input, when it is safe to show. */
+  input?: string;
+  /** Shortened tool output, when it is safe to show. */
+  output?: string;
+  started_at?: string;
+  finished_at?: string;
 }
 
 /** A chat message. */
@@ -234,6 +242,10 @@ export interface ChatMessage {
     attachments?: {id: number; filename: string; size: number; content_type: string}[];
     mentions?: number[];
     tools?: ToolCall[];
+    /** The agent's visible reasoning for this reply. */
+    thinking?: string;
+    started_at?: string;
+    finished_at?: string;
     error?: string;
     card?: Record<string, unknown>;
     [key: string]: unknown;

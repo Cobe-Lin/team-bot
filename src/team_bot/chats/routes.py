@@ -123,6 +123,7 @@ class ChatOut(BaseModel):
     avatar_url: str | None = None
     last_message: str = ""
     unread: int = 0
+    busy: bool = False
 
 
 class ChatDetail(ChatOut):
@@ -217,23 +218,31 @@ def chat_detail(request: Request, session: Session, chat: Chat, membership: Chat
             members.append(
                 MemberOut(id=m.id, user_id=m.user_id, bot_id=None, name=user.display_name)
             )
+    busy = request.app.state.runner.busy_bots(chat.id)
     return ChatDetail(
-        **_summary(session, chat, membership).model_dump(),
+        **_summary(session, chat, membership).model_dump(exclude={"busy"}),
         members=members,
-        busy_bot_ids=request.app.state.runner.busy_bots(chat.id),
+        busy=bool(busy),
+        busy_bot_ids=busy,
     )
 
 
 @router.get("")
-def list_chats(session: SessionDep, user: CurrentUser) -> list[ChatOut]:
-    """Lists the user's chats, most recently active first."""
+def list_chats(request: Request, session: SessionDep, user: CurrentUser) -> list[ChatOut]:
+    """Lists the user's chats, most recently active first, with live bot activity."""
     rows = session.execute(
         select(Chat, ChatMember)
         .join(ChatMember, ChatMember.chat_id == Chat.id)
         .where(ChatMember.user_id == user.id)
         .order_by(Chat.updated_at.desc())
     ).all()
-    return [_summary(session, chat, m) for chat, m in rows]
+    runner = request.app.state.runner
+    out = []
+    for chat, m in rows:
+        item = _summary(session, chat, m)
+        item.busy = bool(runner.busy_bots(chat.id))
+        out.append(item)
+    return out
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -582,10 +591,21 @@ def interrupt(
 
 @router.post("/{chat_id}/read", status_code=status.HTTP_204_NO_CONTENT)
 def mark_read(chat_id: int, session: SessionDep, user: CurrentUser) -> None:
-    """Marks every message in the chat as read."""
+    """Marks the chat read up to the first reply that is still being written.
+
+    A reply that finishes after the user left must still count as unread.
+    """
     _, membership = get_member_chat(session, chat_id, user)
+    open_reply = session.scalar(
+        select(func.min(Message.id)).where(
+            Message.chat_id == chat_id,
+            Message.status == "streaming",
+            Message.user_id.is_distinct_from(user.id),
+        )
+    )
     latest = session.scalar(select(func.max(Message.id)).where(Message.chat_id == chat_id))
-    membership.last_seen_message_id = latest or 0
+    seen = open_reply - 1 if open_reply else latest or 0
+    membership.last_seen_message_id = max(membership.last_seen_message_id, seen)
     session.commit()
 
 

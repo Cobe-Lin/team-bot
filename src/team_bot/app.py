@@ -20,7 +20,7 @@ from team_bot.bots.routes import router as bots_router
 from team_bot.chats.hub import Hub
 from team_bot.chats.routes import router as chats_router
 from team_bot.chats.routes import ws_router
-from team_bot.chats.runner import ChatRunner
+from team_bot.chats.runner import ChatRunner, recover_interrupted
 from team_bot.config import Settings, get_settings
 from team_bot.crypto import Cipher, load_master_key
 from team_bot.danger.broker import Broker
@@ -54,6 +54,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         seed_system_bots(session)
         app.state.broker.cancel_stale(session)
         app.state.skill_jobs.recover(session)
+        recover_interrupted(session)
     loop = asyncio.get_running_loop()
     app.state.hub.bind(loop)
     app.state.runner.bind(loop)

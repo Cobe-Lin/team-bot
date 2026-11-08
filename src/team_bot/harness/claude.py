@@ -13,6 +13,7 @@ from claude_agent_sdk import (
     ResultMessage,
     StreamEvent,
     SystemMessage,
+    ThinkingBlock,
     ToolPermissionContext,
     ToolResultBlock,
     ToolUseBlock,
@@ -27,6 +28,7 @@ from team_bot.harness.base import (
     Option,
     SessionId,
     TextDelta,
+    Thinking,
     ToolFinished,
     ToolStarted,
     TurnControl,
@@ -109,7 +111,7 @@ class ClaudeDriver:
     ) -> AsyncIterator[Event]:
         """Runs one turn, streaming events."""
         text: list[str] = []
-        streamed = False
+        streamed = thought = False
         try:
             async with ClaudeSDKClient(self._options(req, approver)) as client:
                 watcher = asyncio.create_task(_interrupt_on(control, client))
@@ -130,6 +132,13 @@ class ClaudeDriver:
                                 streamed = True
                                 text.append(delta["text"])
                                 yield TextDelta(delta["text"])
+                            elif (
+                                ev.get("type") == "content_block_delta"
+                                and delta.get("type") == "thinking_delta"
+                                and msg.parent_tool_use_id is None
+                            ):
+                                thought = True
+                                yield Thinking(delta.get("thinking", ""))
                         elif isinstance(msg, AssistantMessage):
                             for block in msg.content:
                                 if isinstance(block, ToolUseBlock):
@@ -137,6 +146,9 @@ class ClaudeDriver:
                                     yield ToolStarted(
                                         block.id, block.name, req_.summary, block.input
                                     )
+                                elif isinstance(block, ThinkingBlock):
+                                    if not thought and msg.parent_tool_use_id is None:
+                                        yield Thinking(block.thinking)
                                 elif not streamed and hasattr(block, "text"):
                                     text.append(block.text)
                                     yield TextDelta(block.text)

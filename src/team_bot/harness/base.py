@@ -93,6 +93,13 @@ class TextDelta:
 
 
 @dataclass(frozen=True)
+class Thinking:
+    """A chunk of the agent's visible reasoning."""
+
+    text: str
+
+
+@dataclass(frozen=True)
 class ToolStarted:
     """The agent started a tool call."""
 
@@ -133,7 +140,7 @@ class TurnError:
     interrupted: bool = False
 
 
-Event = TextDelta | ToolStarted | ToolFinished | SessionId | TurnDone | TurnError
+Event = TextDelta | Thinking | ToolStarted | ToolFinished | SessionId | TurnDone | TurnError
 
 
 class TurnControl:

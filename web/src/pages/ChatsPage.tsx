@@ -10,9 +10,11 @@ import {useAuth} from '../auth';
 import {BypassButton, MessageCard} from '../components/Approvals';
 import {Icon} from '../components/icons';
 import {Markdown} from '../components/Markdown';
+import {RunTrace, Spinner} from '../components/RunTrace';
 import {Button, EmptyState, Loading, Modal, Notice} from '../components/ui';
 import {useApi} from '../hooks';
 import {useRealtime, type RealtimeEvent} from '../realtime';
+import {UnreadBadge, useChats, useResync} from '../unread';
 import type {Bot, Chat, ChatDetail, ChatMessage} from '../types';
 import {BotAvatar} from './BotsPage';
 
@@ -98,10 +100,13 @@ function NewDmModal({open, onClose}: {open: boolean; onClose(): void}) {
 
 /** Conversation list with unread counts; refreshes on realtime activity. */
 function ChatList({activeId, extraActions}: {activeId: number | null; extraActions?: ReactNode}) {
-  const chats = useApi<Chat[]>('/api/chats');
+  const shared = useChats();
+  const own = useApi<Chat[]>(shared ? null : '/api/chats');
+  const chats = shared?.chats ?? own;
   const [picking, setPicking] = useState(false);
   const {reload} = chats;
   useRealtime((e) => {
+    if (shared) return;
     if (e.type === 'message.created' || e.type === 'chat.updated' || e.type === 'chat.removed') reload();
   });
   useEffect(() => {
@@ -150,12 +155,19 @@ function ChatList({activeId, extraActions}: {activeId: number | null; extraActio
                       <span className="shrink-0 text-xs text-slate-500">{shortTime(c.updated_at)}</span>
                     </span>
                     <span className="flex items-center justify-between gap-2">
-                      <span className="truncate text-xs text-slate-500">{c.last_message || ' '}</span>
-                      {c.unread > 0 && c.id !== activeId && (
-                        <span className="shrink-0 rounded-full bg-indigo-600 px-1.5 text-[11px] font-medium leading-4 text-white">
-                          {c.unread > 99 ? '99+' : c.unread}
+                      {c.busy ? (
+                        <span className="inline-flex min-w-0 items-center gap-1.5 text-xs text-indigo-700">
+                          <Spinner className="size-3" />
+                          <span className="truncate">正在回复…</span>
+                        </span>
+                      ) : (
+                        <span
+                          className={`truncate text-xs ${c.unread > 0 && c.id !== activeId ? 'font-medium text-slate-800' : 'text-slate-500'}`}
+                        >
+                          {c.last_message || ' '}
                         </span>
                       )}
+                      {c.id !== activeId && <UnreadBadge count={c.unread} />}
                     </span>
                   </span>
                 </Link>
@@ -166,29 +178,6 @@ function ChatList({activeId, extraActions}: {activeId: number | null; extraActio
       </div>
       <NewDmModal open={picking} onClose={() => setPicking(false)} />
     </div>
-  );
-}
-
-function ToolChips({tools}: {tools: NonNullable<ChatMessage['meta']['tools']>}) {
-  if (tools.length === 0) return null;
-  return (
-    <ul className="mb-1.5 flex flex-col gap-1">
-      {tools.map((t) => (
-        <li
-          key={t.id}
-          className="flex min-w-0 items-center gap-1.5 rounded-md bg-slate-50 px-2 py-1 font-mono text-xs text-slate-600"
-          title={t.summary}
-        >
-          <Icon
-            name={t.ok === null ? 'terminal' : t.ok ? 'check' : 'close'}
-            size={14}
-            className={t.ok === false ? 'shrink-0 text-red-600' : t.ok ? 'shrink-0 text-emerald-600' : 'shrink-0 text-slate-500'}
-          />
-          <span className="shrink-0 font-semibold">{t.name}</span>
-          <span className="truncate">{t.summary}</span>
-        </li>
-      ))}
-    </ul>
   );
 }
 
@@ -256,17 +245,14 @@ export function MessageItem({
         <div
           className={`min-w-0 max-w-full text-slate-900 ${mine ? 'rounded-3xl rounded-br-md bg-slate-100 px-4 py-2.5' : 'py-0.5'}`}
         >
-          {msg.meta.tools && <ToolChips tools={msg.meta.tools} />}
+          {!mine && <RunTrace msg={msg} />}
           {mine ? (
             <p className="whitespace-pre-wrap break-words text-sm">{msg.content}</p>
           ) : msg.content ? (
-            <Markdown>{msg.content}</Markdown>
-          ) : streaming ? (
-            <span className="inline-flex gap-1 py-1" aria-label="正在输入">
-              {[0, 1, 2].map((i) => (
-                <span key={i} className="size-1.5 animate-pulse rounded-full bg-slate-400" style={{animationDelay: `${i * 150}ms`}} />
-              ))}
-            </span>
+            <>
+              <Markdown>{msg.content}</Markdown>
+              {streaming && <span aria-hidden className="ml-0.5 inline-block h-4 w-1.5 animate-pulse rounded-sm bg-slate-400 align-text-bottom" />}
+            </>
           ) : null}
           <Attachments msg={msg} token={token} />
         </div>
@@ -275,7 +261,9 @@ export function MessageItem({
             出错了：{msg.meta.error ?? '未知错误'}
           </span>
         )}
-        {msg.status === 'interrupted' && <span className="mt-1 text-xs text-slate-500">已中断</span>}
+        {msg.status === 'interrupted' && (
+          <span className="mt-1 text-xs text-slate-500">已中断{msg.meta.error && msg.meta.error !== 'interrupted' ? `：${msg.meta.error}` : ''}</span>
+        )}
       </div>
     </div>
   );
@@ -447,15 +435,17 @@ export function useChatStream(chatId: number, initialBusy: number[]) {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => setBusy(initialBusy), [initialBusy]);
+  const [epoch, setEpoch] = useState(0);
 
   useEffect(() => {
     let live = true;
-    setMessages(null);
+    if (epoch === 0) setMessages(null);
     authed<ChatMessage[]>(`/api/chats/${chatId}/messages?limit=50`).then(
       (rows) => {
         if (!live) return;
-        setMessages(rows);
-        setHasMore(rows.length === 50);
+        // On a resync keep older pages already loaded above the latest 50.
+        setMessages((ms) => (epoch && ms ? [...ms.filter((m) => m.id < (rows[0]?.id ?? 0)), ...rows] : rows));
+        if (!epoch) setHasMore(rows.length === 50);
       },
       (e: Error) => live && setError(e.message),
     );
@@ -464,7 +454,8 @@ export function useChatStream(chatId: number, initialBusy: number[]) {
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chatId]);
+  }, [chatId, epoch]);
+  useEffect(() => setEpoch(0), [chatId]);
 
   const upsert = useCallback((msg: ChatMessage) => {
     setMessages((ms) => {
@@ -478,7 +469,7 @@ export function useChatStream(chatId: number, initialBusy: number[]) {
   }, []);
 
   const readTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useRealtime((e: RealtimeEvent) => {
+  const connected = useRealtime((e: RealtimeEvent) => {
     if (e.chat_id !== chatId && (e.message as ChatMessage | undefined)?.chat_id !== chatId) return;
     if (e.type === 'message.created' || e.type === 'message.updated') {
       upsert(e.message as ChatMessage);
@@ -490,12 +481,21 @@ export function useChatStream(chatId: number, initialBusy: number[]) {
       setMessages((ms) =>
         ms?.map((m) => (m.id === e.message_id ? {...m, content: m.content + String(e.text)} : m)) ?? ms,
       );
+    } else if (e.type === 'message.thinking') {
+      setMessages(
+        (ms) =>
+          ms?.map((m) =>
+            m.id === e.message_id ? {...m, meta: {...m.meta, thinking: (m.meta.thinking ?? '') + String(e.text)}} : m,
+          ) ?? ms,
+      );
     } else if (e.type === 'bot.status') {
       const id = Number(e.bot_id);
       setBusy((b) => (e.state === 'running' ? [...new Set([...b, id])] : b.filter((x) => x !== id)));
     }
   });
   useEffect(() => () => clearTimeout(readTimer.current), []);
+  const resync = useCallback(() => setEpoch((n) => n + 1), []);
+  useResync(connected, resync);
 
   const loadOlder = async () => {
     if (!messages?.length) return;
@@ -504,7 +504,7 @@ export function useChatStream(chatId: number, initialBusy: number[]) {
     setMessages((ms) => [...rows, ...(ms ?? [])]);
   };
 
-  return {messages, busy, hasMore, error, upsert, loadOlder};
+  return {messages, busy, hasMore, error, upsert, loadOlder, connected};
 }
 
 /** Scrollable message list that sticks to the bottom while the user is there. */
@@ -562,9 +562,22 @@ export function MessageList({
 }
 
 /** Header shared by DM and group views. */
-export function ChatHeader({chat, busy, actions}: {chat: ChatDetail; busy: number[]; actions?: ReactNode}) {
+export function ChatHeader({
+  chat,
+  busy,
+  actions,
+  connected = true,
+}: {
+  chat: ChatDetail;
+  busy: number[];
+  actions?: ReactNode;
+  connected?: boolean;
+}) {
   const working = chat.members.filter((m) => m.bot_id !== null && busy.includes(m.bot_id));
+  const seen = useRef(false);
+  if (connected) seen.current = true;
   return (
+    <>
     <div className="flex items-center gap-2 border-b border-slate-200 bg-white px-2 py-2 sm:px-4">
       <Link to="/chats" aria-label="返回会话列表" className="cursor-pointer rounded-md p-2 text-slate-600 hover:bg-slate-100 md:hidden">
         <Icon name="back" />
@@ -572,7 +585,8 @@ export function ChatHeader({chat, busy, actions}: {chat: ChatDetail; busy: numbe
       <ChatAvatar chat={chat} size={36} />
       <div className="min-w-0 flex-1">
         <p className="truncate text-sm font-semibold">{chat.title}</p>
-        <p className="truncate text-xs text-slate-500">
+        <p className={`flex items-center gap-1.5 truncate text-xs ${working.length > 0 ? 'text-indigo-700' : 'text-slate-500'}`}>
+          {working.length > 0 && <Spinner className="size-3" />}
           {working.length > 0
             ? `${working.map((m) => m.name).join('、')} 正在工作…`
             : chat.kind === 'group'
@@ -584,6 +598,13 @@ export function ChatHeader({chat, busy, actions}: {chat: ChatDetail; busy: numbe
       </div>
       {actions}
     </div>
+    {!connected && seen.current && (
+      <p role="status" className="flex items-center justify-center gap-1.5 bg-amber-50 px-3 py-1 text-xs text-amber-800">
+        <Spinner className="size-3 border-amber-200 border-t-amber-700" />
+        连接已断开，正在重连…运行状态可能不是最新
+      </p>
+    )}
+    </>
   );
 }
 
@@ -605,6 +626,7 @@ function DmView({chat}: {chat: ChatDetail}) {
       <ChatHeader
         chat={chat}
         busy={stream.busy}
+        connected={stream.connected}
         actions={
           <>
             <BypassButton chatId={chat.id} />
@@ -645,9 +667,10 @@ function DmView({chat}: {chat: ChatDetail}) {
 function ChatPane({chatId, renderGroup}: {chatId: number; renderGroup?(chat: ChatDetail, reload: () => void): ReactNode}) {
   const chat = useApi<ChatDetail>(`/api/chats/${chatId}`);
   const {reload} = chat;
-  useRealtime((e) => {
+  const connected = useRealtime((e) => {
     if (e.type === 'chat.updated' && e.chat_id === chatId) reload();
   });
+  useResync(connected, reload);
   if (chat.error) {
     return (
       <div className="p-6">

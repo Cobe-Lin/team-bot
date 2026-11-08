@@ -9,6 +9,7 @@ directives in the prompt exercise the rest of the system:
   under ``cwd`` and writes it when approved.
 * ``!mcp <tool> <json>`` calls a team-bot MCP tool via the proxy command.
 * ``!sleep <seconds>`` waits (interruptible).
+* ``!think <text>`` reports reasoning.
 * ``!fail`` ends the turn with an error.
 """
 
@@ -26,6 +27,7 @@ from team_bot.harness.base import (
     Option,
     SessionId,
     TextDelta,
+    Thinking,
     ToolFinished,
     ToolRequest,
     ToolStarted,
@@ -104,6 +106,8 @@ class FakeDriver:
                     return
                 except TimeoutError:
                     pass
+            elif word == "!think":
+                yield Thinking(arg)
             elif word == "!fail":
                 yield TurnError("fake failure")
                 return

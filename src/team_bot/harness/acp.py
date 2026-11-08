@@ -27,6 +27,7 @@ from team_bot.harness.base import (
     Option,
     SessionId,
     TextDelta,
+    Thinking,
     ToolFinished,
     ToolKind,
     ToolRequest,
@@ -378,6 +379,10 @@ class AcpDriver:
                 if content.get("type") == "text":
                     text.append(content.get("text", ""))
                     queue.put_nowait(TextDelta(content.get("text", "")))
+            elif kind == "agent_thought_chunk":
+                content = upd.get("content") or {}
+                if content.get("type") == "text" and content.get("text"):
+                    queue.put_nowait(Thinking(content["text"]))
             elif kind == "tool_call":
                 tid = upd.get("toolCallId", "")
                 calls[tid] = {**calls.get(tid, {}), **upd}
