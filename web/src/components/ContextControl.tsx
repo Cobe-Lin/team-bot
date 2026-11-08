@@ -62,7 +62,7 @@ export function ContextControl({chatId, messages, busy, group = false}: {chatId:
       {share !== null && usage && (
         <span
           title={`上下文已用 ${formatTokens(usage.context_tokens!)} / ${formatTokens(usage.context_window!)} tokens`}
-          className={`hidden items-center gap-1.5 rounded-full px-2 py-1 text-xs tabular-nums sm:inline-flex ${
+          className={`hidden items-center gap-1.5 rounded-full px-2 py-1 text-xs tabular-nums xl:inline-flex ${
             warn ? 'bg-amber-50 text-amber-800' : 'text-slate-600'
           }`}
           data-testid="context-meter"
