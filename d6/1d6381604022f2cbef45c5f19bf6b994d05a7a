@@ -1,0 +1,32 @@
+tests/test_harness.py
+  s_91539652c6fb69::t_fb3b6f5c112287 113,115-134,140-153
+  s_91539652c6fb69::t_97ddea0f6758f0 135-139
+src/team_bot/harness/acp.py
+  s_91539652c6fb69::t_c0584a22ececcb 17,65-74,104-107,112-135,141-175,250-253,266-267,277-278,305-316,322-338,404,421,424,440-441,444-445
+  s_91539652c6fb69::t_144ed6ddb08888 38,209-216
+  s_91539652c6fb69::t_680059e034155b 136-140,319-321,427-432
+  s_91539652c6fb69::t_8be60ef6ed5a77 208,355,359-363,383-385
+tests/fakes/fake_acp.py
+  s_91539652c6fb69::t_680059e034155b 40-43
+  s_91539652c6fb69::t_97ddea0f6758f0 74-75,77-79
+  s_91539652c6fb69::t_144ed6ddb08888 65-66,76
+  s_91539652c6fb69::t_fb3b6f5c112287 4,7-8,34-39,44-56,104-108
+tests/test_bots.py
+  s_91539652c6fb69::t_680059e034155b 310
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d61d6381604022f2cbef45c5f19bf6b994d05a7a",
+  "prompts": {},
+  "sessions": {
+    "s_91539652c6fb69": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "99f5fd49-9ce6-44ab-aa2a-b86b213b575b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
