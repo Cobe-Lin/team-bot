@@ -165,9 +165,40 @@ def test_avatar_identicon_upload_and_generate(client, alice):
         return PNG
 
     client.app.state.image_generator = fake_gen
+    assert client.post(f"{url}/apply", headers=alice).status_code == 404
     gen = client.post(f"{url}/generate", json={"hint": "cat"}, headers=alice)
     assert gen.status_code == 200, gen.text
     assert calls[0][:2] == ("http://img.test/v1", "k") and "Coder" in calls[0][2]
+    assert gen.json()["preview"].startswith("data:image/png;base64,")
+    # Generating only previews: the current avatar stays until it is applied.
+    assert client.get(f"/api/bots/{bot['id']}", headers=alice).json()["avatar_url"].endswith("v=1")
+    assert client.delete(f"{url}/pending", headers=alice).status_code == 204
+    assert client.post(f"{url}/apply", headers=alice).status_code == 404
+    client.post(f"{url}/generate", json={}, headers=alice)
+    applied = client.post(f"{url}/apply", headers=alice)
+    assert applied.status_code == 200 and applied.json()["avatar_url"].endswith("v=2")
+    assert client.get(url).content.startswith(b"\x89PNG")
+    assert client.post(f"{url}/apply", headers=alice).status_code == 404
+
+
+def test_fit_subject_crops_a_small_figure():
+    import io
+
+    from PIL import Image, ImageDraw
+
+    from team_bot.bots.avatar import AVATAR_SIZE, fit_subject
+
+    img = Image.new("RGB", (1024, 1024), (235, 235, 235))
+    ImageDraw.Draw(img).ellipse((420, 420, 620, 620), fill=(120, 160, 220))
+    raw = io.BytesIO()
+    img.save(raw, "JPEG")
+    out = Image.open(io.BytesIO(fit_subject(raw.getvalue())))
+    assert out.size == (AVATAR_SIZE, AVATAR_SIZE)
+    # The figure (about 20% of the canvas before) now spans most of the avatar.
+    row = [out.getpixel((x, AVATAR_SIZE // 2)) for x in range(AVATAR_SIZE)]
+    covered = sum(1 for p in row if p[2] > p[0] + 30)
+    assert covered > AVATAR_SIZE * 0.7
+    assert fit_subject(b"not an image") == b"not an image"
 
 
 def test_delete(client, alice):
@@ -266,22 +297,59 @@ def test_danger_rules_match(tmp_path):
     )
 
 
-def test_known_acp_agents_include_kimi_deepseek_zcode():
-    from team_bot.harness.acp import known_acp_drivers
+def test_known_acp_agents_include_kimi_deepseek_zcode_codebuddy(monkeypatch, tmp_path):
+    from team_bot.harness import acp
+    from team_bot.harness.base import TurnRequest
 
-    drivers = {d.name: d for d in known_acp_drivers()}
+    monkeypatch.setattr(acp.shutil, "which", lambda b: f"/bin/{b}")
+    drivers = {d.name: d for d in acp.known_acp_drivers()}
     assert drivers["kimi"].argv == ["kimi", "acp"]
     assert drivers["deepseek"].argv == ["deepseek", "serve", "--acp"]
     assert drivers["zcode"].argv == ["zcode-acp-server"]
     assert drivers["zcode"].version_argv == ["zcode", "--version"]
+    cb = drivers["codebuddy"]
+    assert cb.argv == ["codebuddy", "--acp"]
+    req = TurnRequest("hi", str(tmp_path), model="glm-5.1", effort="high")
+    assert cb.command_for(req) == ["codebuddy", "--acp", "--model", "glm-5.1", "--effort", "high"]
+    assert cb.command_for(TurnRequest("hi", str(tmp_path), model="default")) == cb.argv
+    assert drivers["kimi"].command_for(req) == ["kimi", "acp"]
+
+
+def test_zcode_falls_back_to_the_desktop_app_cli(monkeypatch, tmp_path):
+    from team_bot.harness import acp
+
+    bundled = tmp_path / "zcode.cjs"
+    bundled.write_text("")
+    monkeypatch.setattr(acp, "ZCODE_BUNDLED", bundled)
+    monkeypatch.setattr(acp.shutil, "which", lambda b: None if b == "zcode" else f"/bin/{b}")
+    zcode = next(d for d in acp.known_acp_drivers() if d.name == "zcode")
+    assert zcode.version_argv == ["node", str(bundled), "--version"]
+
+
+def test_parse_help_catalog():
+    from team_bot.harness.acp import parse_help_catalog
+
+    text = (
+        "  --model <model>   Model for the current session. Please provide the model ID.\n"
+        "      Currently supported: (auto, glm-5.1, kimi-k2.5)\n"
+        "  --effort <level>  Reasoning effort level (low, medium, high)\n"
+    )
+    cat = parse_help_catalog(text)
+    assert [m.id for m in cat.models] == ["auto", "glm-5.1", "kimi-k2.5"]
+    assert cat.default_model == "auto" and cat.models[0].label == "自动"
+    assert [e.id for e in cat.efforts] == ["low", "medium", "high"]
+    assert parse_help_catalog("no lists").default_model == "default"
 
 
 async def test_bridge_detect_requires_bridge_binary(monkeypatch):
     from team_bot.harness import acp
 
     monkeypatch.setattr(acp.shutil, "which", lambda b: None if b == "zcode-acp-server" else b)
-    status = await acp.AcpDriver("zcode", "ZCode", "zcode-acp-server", "zcode --version").detect()
+    status = await acp.AcpDriver(
+        "zcode", "ZCode", "zcode-acp-server", "zcode --version", install_hint=acp.ZCODE_HINT
+    ).detect()
     assert status.available is False and "zcode-acp-server" in status.detail
+    assert "npm i -g zcode-acp-server" in status.detail
 
 
 def system_bot(client, headers, kind="bot_creator"):

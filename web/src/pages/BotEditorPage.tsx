@@ -166,37 +166,60 @@ function CheckList<T extends {id: number}>({
   );
 }
 
+/**
+ * Avatar upload and AI generation. A generated avatar is only a candidate:
+ * it replaces the current one when the user picks「使用这张头像」.
+ */
 function AvatarEditor({bot, onChange}: {bot: Bot; onChange(b: Bot): void}) {
   const {authed} = useAuth();
   const features = useApi<{ai_avatar: boolean}>('/api/admin/settings/features');
   const fileRef = useRef<HTMLInputElement>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<'upload' | 'generate' | 'apply' | null>(null);
   const [hint, setHint] = useState('');
+  const [preview, setPreview] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const base = `/api/bots/${bot.id}/avatar`;
 
-  async function run(fn: () => Promise<Bot>) {
-    setBusy(true);
+  async function run(kind: 'upload' | 'generate' | 'apply', fn: () => Promise<void>) {
+    setBusy(kind);
     setError(null);
     try {
-      onChange(await fn());
+      await fn();
     } catch (e) {
       setError((e as Error).message);
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   }
 
   function upload(file: File) {
     const data = new FormData();
     data.append('file', file);
-    void run(() => authed<Bot>(`/api/bots/${bot.id}/avatar`, {body: data}));
+    void run('upload', async () => onChange(await authed<Bot>(base, {body: data})));
+  }
+
+  const generate = () =>
+    void run('generate', async () => {
+      const r = await authed<{preview: string}>(`${base}/generate`, {body: {hint}});
+      setPreview(r.preview);
+    });
+
+  const apply = () =>
+    void run('apply', async () => {
+      onChange(await authed<Bot>(`${base}/apply`, {method: 'POST'}));
+      setPreview(null);
+    });
+
+  function discard() {
+    setPreview(null);
+    void authed(`${base}/pending`, {method: 'DELETE'}).catch(() => undefined);
   }
 
   return (
     <div className="mb-4">
       <Notice tone="error">{error}</Notice>
       <div className="flex flex-wrap items-center gap-3">
-        <BotAvatar bot={bot} size={64} />
+        <BotAvatar bot={bot} size={96} />
         <input
           ref={fileRef}
           type="file"
@@ -209,7 +232,7 @@ function AvatarEditor({bot, onChange}: {bot: Bot; onChange(b: Bot): void}) {
             e.target.value = '';
           }}
         />
-        <Button size="sm" disabled={busy} onClick={() => fileRef.current?.click()}>
+        <Button size="sm" disabled={busy !== null} onClick={() => fileRef.current?.click()}>
           <Icon name="upload" size={14} />
           上传头像
         </Button>
@@ -222,17 +245,32 @@ function AvatarEditor({bot, onChange}: {bot: Bot; onChange(b: Bot): void}) {
               onChange={(e) => setHint(e.target.value)}
               className="min-w-0 flex-1 rounded-lg border border-slate-300 px-2.5 py-1 text-base sm:max-w-48 sm:text-sm"
             />
-            <Button
-              size="sm"
-              disabled={busy}
-              onClick={() => void run(() => authed<Bot>(`/api/bots/${bot.id}/avatar/generate`, {body: {hint}}))}
-            >
+            <Button size="sm" disabled={busy !== null} onClick={generate}>
               <Icon name="sparkles" size={14} />
-              {busy ? '生成中…' : 'AI 生成'}
+              {busy === 'generate' ? '生成中…' : 'AI 生成'}
             </Button>
           </>
         )}
       </div>
+      {preview && (
+        <div role="group" aria-label="生成的头像预览" className="mt-3 flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 bg-slate-50 p-3">
+          <img src={preview} alt="生成的头像预览" width={160} height={160} className="size-40 shrink-0 rounded-full bg-white object-cover" />
+          <div className="min-w-0 flex-1">
+            <p className="mb-2 text-sm text-slate-700">这是生成的候选头像，确认后才会替换当前头像。</p>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="primary" disabled={busy !== null} onClick={apply}>
+                {busy === 'apply' ? '应用中…' : '使用这张头像'}
+              </Button>
+              <Button size="sm" disabled={busy !== null} onClick={generate}>
+                {busy === 'generate' ? '生成中…' : '重新生成'}
+              </Button>
+              <Button size="sm" variant="ghost" disabled={busy !== null} onClick={discard}>
+                放弃
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

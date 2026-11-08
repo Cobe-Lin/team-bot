@@ -2,9 +2,11 @@
 
 import base64
 import hashlib
+import io
 from pathlib import Path
 
 import httpx
+from PIL import Image, ImageChops
 
 _PALETTE = ["#4f46e5", "#0891b2", "#059669", "#d97706", "#db2777", "#7c3aed", "#2563eb", "#dc2626"]
 MAX_UPLOAD = 2 * 1024 * 1024
@@ -47,8 +49,9 @@ def sniff_ext(data: bytes) -> str | None:
 def avatar_prompt(name: str, description: str) -> str:
     """Builds the image prompt for a bot."""
     return (
-        "A friendly, minimal flat-style avatar icon for a team assistant bot, "
-        "centered character on a soft solid background, no text. "
+        "A friendly, minimal flat-style avatar for a team assistant bot. "
+        "Close-up head-and-shoulders portrait: the character fills about 80% of the "
+        "square frame, edge to edge, little empty space, soft solid background, no text. "
         f"Bot name: {name}. Role: {description[:300]}"
     )
 
@@ -100,6 +103,54 @@ async def generate_image(base_url: str, api_key: str, model: str | None, prompt:
                 raise RuntimeError(f"下载生成的图片失败：{exc}") from exc
             return img.content
     raise RuntimeError("接口没有返回图片（data 里既没有 b64_json 也没有 url）")
+
+
+AVATAR_SIZE = 512
+"""Side length of generated avatars after trimming, in pixels."""
+
+
+def fit_subject(data: bytes, margin: float = 0.1) -> bytes:
+    """Crops a generated image to its subject so it fills the avatar.
+
+    Image models often draw a small figure in the middle of a large empty
+    canvas, which looks tiny once shrunk to an avatar. The background colour
+    is taken from the corners; the crop is a square around everything that
+    differs from it, plus ``margin`` on each side.
+
+    Args:
+        data: Encoded image bytes.
+        margin: Padding around the subject, as a fraction of its size.
+
+    Returns:
+        A ``AVATAR_SIZE`` square PNG, or ``data`` unchanged if it cannot be decoded.
+    """
+    try:
+        img = Image.open(io.BytesIO(data)).convert("RGB")
+    except Exception:  # noqa: BLE001 - keep the original on any decoding problem
+        return data
+    w, h = img.size
+    corners = [img.getpixel(xy) for xy in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1))]
+    bg = tuple(sorted(c[i] for c in corners)[1] for i in range(3))
+    diff = ImageChops.difference(img, Image.new("RGB", img.size, bg)).convert("L")
+    box = diff.point(lambda v: 255 if v > 28 else 0).getbbox()
+    if box is None:
+        box = (0, 0, w, h)
+    cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    side = max(box[2] - box[0], box[3] - box[1]) * (1 + 2 * margin)
+    side = max(min(side, max(w, h)), min(w, h) * 0.25)
+    left, top = round(cx - side / 2), round(cy - side / 2)
+    canvas = Image.new("RGB", (round(side), round(side)), bg)
+    canvas.paste(img, (-left, -top))
+    out = io.BytesIO()
+    canvas.resize((AVATAR_SIZE, AVATAR_SIZE), Image.Resampling.LANCZOS).save(
+        out, "PNG", optimize=True
+    )
+    return out.getvalue()
+
+
+def pending_path(home: Path, bot_id: int) -> Path:
+    """Where a generated avatar waits until the user accepts it."""
+    return home / "avatars" / "pending" / f"bot-{bot_id}"
 
 
 def save_avatar(home: Path, bot_id: int, data: bytes, ext: str) -> str:

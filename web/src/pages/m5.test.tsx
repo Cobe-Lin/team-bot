@@ -153,3 +153,30 @@ test('admins edit a system bot with only persona fields', async () => {
   await waitFor(() => expect(patched.name).toBe('造物主'));
   expect(Object.keys(patched).sort()).toEqual(['danger_config', 'description', 'extension_ids', 'name']);
 });
+
+test('a generated avatar is only a preview until the user applies it', async () => {
+  const mine = {...bot, id: 8, is_owner: true, can_edit: true, owner_id: 1, env_var_ids: [], has_api_key: false};
+  const api = mockApi({
+    ...common,
+    'GET /api/admin/settings/features': () => [200, {ai_avatar: true}],
+    'GET /api/bots/8': () => [200, mine],
+    'POST /api/bots/8/avatar/generate': () => [200, {preview: 'data:image/png;base64,AAAA'}],
+    'DELETE /api/bots/8/avatar/pending': () => [204, null],
+    'POST /api/bots/8/avatar/apply': () => [200, {...mine, avatar_url: '/api/bots/8/avatar?v=1'}],
+  });
+  const called = (path: string) => api.mock.calls.some(([u]) => u === path);
+  renderAt('/bots/8');
+  await userEvent.click(await screen.findByRole('button', {name: /AI 生成/}));
+  expect(await screen.findByRole('img', {name: '生成的头像预览'})).toHaveAttribute('src', 'data:image/png;base64,AAAA');
+  expect(called('/api/bots/8/avatar/apply')).toBe(false);
+
+  await userEvent.click(screen.getByRole('button', {name: '放弃'}));
+  expect(screen.queryByRole('img', {name: '生成的头像预览'})).not.toBeInTheDocument();
+  await waitFor(() => expect(called('/api/bots/8/avatar/pending')).toBe(true));
+  expect(called('/api/bots/8/avatar/apply')).toBe(false);
+
+  await userEvent.click(screen.getByRole('button', {name: /AI 生成/}));
+  await userEvent.click(await screen.findByRole('button', {name: '使用这张头像'}));
+  await waitFor(() => expect(called('/api/bots/8/avatar/apply')).toBe(true));
+  await waitFor(() => expect(screen.queryByRole('img', {name: '生成的头像预览'})).not.toBeInTheDocument());
+});

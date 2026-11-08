@@ -1,5 +1,6 @@
 """Bot market API."""
 
+import base64
 from datetime import datetime
 from typing import Annotated, Literal
 
@@ -461,6 +462,7 @@ def delete_bot(bot_id: int, request: Request, session: SessionDep, user: Current
     bot = _get_owned(session, bot_id, user)
     if bot.avatar_file:
         (request.app.state.settings.home / "avatars" / bot.avatar_file).unlink(missing_ok=True)
+    avatars.pending_path(request.app.state.settings.home, bot.id).unlink(missing_ok=True)
     session.delete(bot)
     session.commit()
 
@@ -524,11 +526,17 @@ class GenerateIn(BaseModel):
     hint: str = Field(default="", max_length=300)
 
 
-@router.post("/{bot_id}/avatar/generate", response_model=BotOut)
+class AvatarPreview(BaseModel):
+    """A generated avatar the user has not accepted yet."""
+
+    preview: str
+
+
+@router.post("/{bot_id}/avatar/generate", response_model=AvatarPreview)
 async def generate_avatar(
     bot_id: int, body: GenerateIn, request: Request, session: SessionDep, user: CurrentUser
-) -> BotOut:
-    """Generates an avatar with the configured images API."""
+) -> AvatarPreview:
+    """Generates a candidate avatar; it only replaces the current one via ``/avatar/apply``."""
     bot = _get_editable(session, bot_id, user)
     cipher, settings = request.app.state.cipher, request.app.state.settings
     base = get_setting(session, cipher, settings, "image_api_base")
@@ -541,8 +549,33 @@ async def generate_avatar(
         data = await request.app.state.image_generator(base, key, model, prompt)
     except Exception as exc:  # noqa: BLE001 - reported to the user
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail="image_generation_failed") from exc
+    if avatars.sniff_ext(data) is None:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail="image_generation_failed")
+    data = avatars.fit_subject(data)
+    ext = avatars.sniff_ext(data) or "png"
+    pending = avatars.pending_path(settings.home, bot.id)
+    pending.parent.mkdir(parents=True, exist_ok=True)
+    pending.write_bytes(data)
+    mime = next(t for t, e in avatars.IMAGE_TYPES.items() if e == ext)
+    return AvatarPreview(preview=f"data:{mime};base64,{base64.b64encode(data).decode()}")
+
+
+@router.post("/{bot_id}/avatar/apply", response_model=BotOut)
+def apply_avatar(bot_id: int, request: Request, session: SessionDep, user: CurrentUser) -> BotOut:
+    """Makes the last generated candidate the bot's avatar."""
+    bot = _get_editable(session, bot_id, user)
+    pending = avatars.pending_path(request.app.state.settings.home, bot.id)
+    data = pending.read_bytes() if pending.is_file() else b""
     ext = avatars.sniff_ext(data)
     if ext is None:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail="image_generation_failed")
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="no_pending_avatar")
     _store_avatar(request, session, bot, data, ext)
+    pending.unlink()
     return bot_out(request, session, bot, user)
+
+
+@router.delete("/{bot_id}/avatar/pending", status_code=status.HTTP_204_NO_CONTENT)
+def discard_avatar(bot_id: int, request: Request, session: SessionDep, user: CurrentUser) -> None:
+    """Drops a generated candidate without touching the current avatar."""
+    bot = _get_editable(session, bot_id, user)
+    avatars.pending_path(request.app.state.settings.home, bot.id).unlink(missing_ok=True)
