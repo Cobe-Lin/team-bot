@@ -16,11 +16,17 @@ server = MCPServer("team-bot")
 
 
 async def _forward(tool: str, args: dict) -> str:
-    url = os.environ["TEAM_BOT_URL"].rstrip("/") + f"/api/internal/mcp/{tool}"
+    base = os.environ["TEAM_BOT_URL"].rstrip("/")
     headers = {"Authorization": f"Bearer {os.environ['TEAM_BOT_RUN_TOKEN']}"}
-    async with httpx.AsyncClient(timeout=None) as client:
-        resp = await client.post(url, json=args, headers=headers)
-    data = resp.json() if resp.content else {}
+    try:
+        async with httpx.AsyncClient(timeout=None) as client:
+            resp = await client.post(f"{base}/api/internal/mcp/{tool}", json=args, headers=headers)
+    except httpx.HTTPError as exc:
+        raise ToolError(f"连不上 team-bot 服务（{base}）：{exc!r}") from exc
+    try:
+        data = resp.json() if resp.content else {}
+    except ValueError as exc:
+        raise ToolError(f"{base} 返回的不是 team-bot 响应（HTTP {resp.status_code}）") from exc
     if resp.status_code != 200 or "error" in data:
         raise ToolError(data.get("error") or data.get("detail") or f"HTTP {resp.status_code}")
     return data["text"]

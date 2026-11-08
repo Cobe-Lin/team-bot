@@ -5,7 +5,7 @@ from typer.testing import CliRunner
 from team_bot import __version__, migrate
 from team_bot.app import create_app
 from team_bot.cli import app as cli_app
-from team_bot.config import Settings
+from team_bot.config import Settings, get_settings
 
 
 def test_health(tmp_path):
@@ -61,3 +61,21 @@ def test_cli_verify_user(settings, client, monkeypatch):
     login = {"email": "b@x.com", "password": "12345678"}
     assert client.post("/api/auth/login", json=login).status_code == 200
     assert CliRunner().invoke(cli_app, ["verify-user", "ghost@x.com"]).exit_code == 1
+
+
+def test_cli_start_port_reaches_internal_url(tmp_path, monkeypatch):
+    """Bots reach the server via internal_url, so ``--port`` must change it too."""
+    monkeypatch.setenv("TEAM_BOT_HOME", str(tmp_path))
+    monkeypatch.delenv("TEAM_BOT_PORT", raising=False)
+    monkeypatch.setattr("team_bot.cli.migrate_db", lambda: None)
+    seen = {}
+    monkeypatch.setattr(
+        "team_bot.cli.uvicorn.run", lambda *a, **kw: seen.update(url=get_settings().internal_url)
+    )
+    get_settings.cache_clear()
+    try:
+        result = CliRunner().invoke(cli_app, ["start", "--port", "8766"])
+    finally:
+        get_settings.cache_clear()
+    assert result.exit_code == 0, result.output
+    assert seen["url"] == "http://127.0.0.1:8766"

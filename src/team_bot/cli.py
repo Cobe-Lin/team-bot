@@ -59,6 +59,13 @@ def start(
     migrate_db()
     host = host or settings.host
     port = port or settings.port
+    if (host, port) != (settings.host, settings.port):
+        # Bot helper processes reach the server through settings.internal_url,
+        # so the CLI overrides must land in settings, not only in uvicorn.
+        os.environ["TEAM_BOT_HOST"] = host
+        os.environ["TEAM_BOT_PORT"] = str(port)
+        get_settings.cache_clear()
+        settings = get_settings()
     if not (settings.web_dist / "index.html").is_file():
         typer.secho("Frontend not built; run `pnpm -C web build` to serve the UI.", fg="yellow")
     proc = None
