@@ -34,6 +34,18 @@ def test_static_assets_served(tmp_path):
     resp = client.get("/assets/app.js")
     assert resp.status_code == 200
     assert resp.text == "console.log(1)"
+    assert "immutable" in resp.headers["cache-control"]
+    assert client.get("/chats/1").headers["cache-control"] == "no-cache"
+
+
+def test_large_responses_are_gzipped(tmp_path):
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text("<html>app</html>")
+    (dist / "assets" / "app.js").write_text("console.log(1);" * 500)
+    client = TestClient(create_app(Settings(home=tmp_path, web_dist=dist)))
+    resp = client.get("/assets/app.js", headers={"Accept-Encoding": "gzip"})
+    assert resp.headers["content-encoding"] == "gzip"
 
 
 def test_migrations_upgrade_to_head(tmp_path):
@@ -107,3 +119,10 @@ def test_cli_start_port_reaches_internal_url(tmp_path, monkeypatch):
         get_settings.cache_clear()
     assert result.exit_code == 0, result.output
     assert seen["url"] == "http://127.0.0.1:8766"
+
+
+def test_projects_live_under_the_data_dir_by_default(tmp_path, monkeypatch):
+    monkeypatch.delenv("TEAM_BOT_PROJECTS_ROOT", raising=False)
+    assert Settings(home=tmp_path, _env_file=None).projects_root == tmp_path / "projects"
+    custom = Settings(home=tmp_path, projects_root=tmp_path / "elsewhere", _env_file=None)
+    assert custom.projects_root == tmp_path / "elsewhere"

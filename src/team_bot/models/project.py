@@ -13,7 +13,7 @@ class Project(Base):
 
     Attributes:
         owner_id: Creator, who manages repos and project-scoped settings.
-        path: Absolute project root, by default ``~/team-bot/projects/<name>``.
+        path: Absolute project root, by default ``~/.team-bot/projects/<name>``.
         danger_config: Project-level danger rule overrides, see ``danger.py``.
     """
 

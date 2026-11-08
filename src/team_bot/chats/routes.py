@@ -32,6 +32,7 @@ from team_bot.chats.service import (
     open_dm,
     post_message,
     quote_meta,
+    trim_trace,
 )
 from team_bot.models import (
     Attachment,
@@ -488,7 +489,17 @@ def list_messages(
     if before:
         query = query.where(Message.id < before)
     rows = list(session.scalars(query.order_by(Message.id.desc()).limit(limit)))
-    return [message_dict(session, m) for m in reversed(rows)]
+    return [trim_trace(message_dict(session, m)) for m in reversed(rows)]
+
+
+@router.get("/{chat_id}/messages/{message_id}")
+def get_message(chat_id: int, message_id: int, session: SessionDep, user: CurrentUser) -> dict:
+    """Returns one message in full, including the process left out of pages."""
+    get_member_chat(session, chat_id, user)
+    msg = session.get(Message, message_id)
+    if msg is None or msg.chat_id != chat_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="message_not_found")
+    return message_dict(session, msg)
 
 
 def wake_targets(session: Session, chat: Chat, mentions: list[int], content: str) -> list[int]:

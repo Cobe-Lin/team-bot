@@ -6,7 +6,7 @@ All settings use the ``TEAM_BOT_`` prefix, e.g. ``TEAM_BOT_DATABASE_URL``.
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -38,7 +38,8 @@ class Settings(BaseSettings):
         smtp_ssl: Whether to connect over implicit TLS (usually port 465).
         encryption_key: Base64 AES-256 master key for stored secrets. Generated
             into ``home/keyfile`` if unset.
-        projects_root: Where quick-created projects live.
+        projects_root: Where quick-created projects live. Defaults to
+            ``home/projects``, apart from the code so updates never touch it.
         image_api_base: OpenAI-compatible images API base URL for AI avatars.
         image_api_key: Key for the images API. Never commit it; use ``.env``
             or the admin settings page.
@@ -66,12 +67,18 @@ class Settings(BaseSettings):
     smtp_starttls: bool = True
     smtp_ssl: bool = False
     encryption_key: str | None = None
-    projects_root: Path = Field(default_factory=lambda: Path.home() / "team-bot" / "projects")
+    projects_root: Path | None = None
     image_api_base: str | None = None
     image_api_key: str | None = None
     image_model: str | None = None
     login_rate_limit: int = 10
     fake_harness: bool = False
+
+    @model_validator(mode="after")
+    def _default_projects_root(self) -> "Settings":
+        if self.projects_root is None:
+            self.projects_root = self.home / "projects"
+        return self
 
     @property
     def resolved_database_url(self) -> str:

@@ -5,6 +5,7 @@
  */
 import {useEffect, useState} from 'react';
 
+import {useAuth} from '../auth';
 import type {ChatMessage, ToolCall} from '../types';
 import {contextShare, formatTokens} from './ContextControl';
 import {Icon} from './icons';
@@ -51,7 +52,7 @@ function ToolRow({tool, now}: {tool: ToolCall; now: number}) {
   const running = tool.ok === null;
   const end = tool.finished_at ? Date.parse(tool.finished_at) : now;
   const took = since(tool.started_at, end);
-  const hasDetail = Boolean(tool.input || tool.output);
+  const hasDetail = Boolean(tool.input || tool.output || tool.has_output);
   return (
     <li className="min-w-0">
       <button
@@ -87,6 +88,7 @@ function ToolRow({tool, now}: {tool: ToolCall; now: number}) {
         <div className="mt-1 mb-2 ml-6 space-y-1.5">
           {tool.input && <Detail label="输入" text={tool.input} />}
           {tool.output && <Detail label="输出" text={tool.output} />}
+          {!tool.output && tool.has_output && <p className="text-[11px] text-slate-500">正在加载输出…</p>}
         </div>
       )}
     </li>
@@ -137,13 +139,31 @@ function currentStep(msg: ChatMessage): string {
 export function RunTrace({msg}: {msg: ChatMessage}) {
   const running = msg.status === 'streaming';
   const now = useNow(running);
+  const {authed} = useAuth();
   const [open, setOpen] = useState(false);
+  // History pages leave out tool outputs and long reasoning; the full
+  // message is fetched the first time its process is opened.
+  const [full, setFull] = useState<ChatMessage['meta'] | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   // Fold the process away once the answer is in, like the big chat apps.
   useEffect(() => {
     if (!running) setOpen(false);
   }, [running]);
-  const tools = msg.meta.tools ?? [];
-  const thinking = msg.meta.thinking ?? '';
+  const trimmed = Boolean(msg.meta.trimmed) && !full;
+  useEffect(() => {
+    if (!open || !trimmed) return;
+    let live = true;
+    setLoadFailed(false);
+    authed<ChatMessage>(`/api/chats/${msg.chat_id}/messages/${msg.id}`)
+      .then((m) => live && setFull(m.meta))
+      .catch(() => live && setLoadFailed(true));
+    return () => {
+      live = false;
+    };
+  }, [open, trimmed, authed, msg.chat_id, msg.id]);
+  const meta = full ?? msg.meta;
+  const tools = meta.tools ?? [];
+  const thinking = meta.thinking ?? '';
   const start = msg.meta.started_at ?? msg.created_at;
   const end = !running && msg.meta.finished_at ? Date.parse(msg.meta.finished_at) : now;
   const took = since(start, end);
@@ -194,8 +214,10 @@ export function RunTrace({msg}: {msg: ChatMessage}) {
           {thinking && (
             <p className="max-h-72 overflow-y-auto text-xs leading-relaxed whitespace-pre-wrap break-words text-slate-600">
               {thinking}
+              {trimmed && '…'}
             </p>
           )}
+          {loadFailed && <p className="text-xs text-red-700">完整过程加载失败，请收起后重试</p>}
           {tools.length > 0 && (
             <ul className="space-y-0.5">
               {tools.map((t) => (

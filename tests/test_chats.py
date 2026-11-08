@@ -75,12 +75,31 @@ def test_reply_records_thinking_tools_and_timing(client, alice, fake):
     chat = open_dm(client, alice, bot["id"])
     send(client, alice, chat["id"], "!think 先看看目录\n!sh ls\ndone")
     settle(client)
-    meta = messages(client, alice, chat["id"])[-1]["meta"]
-    assert meta["thinking"] == "先看看目录"
+    reply = messages(client, alice, chat["id"])[-1]
+    # History pages leave tool outputs out; the message itself has them.
+    slim = reply["meta"]
+    assert slim["trimmed"] is True and slim["thinking"] == "先看看目录"
+    assert "output" not in slim["tools"][0] and slim["tools"][0]["has_output"] is True
+    resp = client.get(f"/api/chats/{chat['id']}/messages/{reply['id']}", headers=alice)
+    meta = resp.json()["meta"]
+    assert "trimmed" not in meta and meta["thinking"] == "先看看目录"
     tool = meta["tools"][0]
     assert tool["name"] == "Bash" and tool["ok"] is True and tool["output"] == "ran"
     assert tool["started_at"] <= tool["finished_at"]
     assert meta["started_at"] <= meta["finished_at"]
+
+
+def test_trim_trace_shortens_long_reasoning_only_when_finished():
+    from team_bot.chats.service import THINKING_PREVIEW, trim_trace
+
+    long = {"status": "done", "meta": {"thinking": "想" * 1000, "tools": []}}
+    slim = trim_trace(long)["meta"]
+    assert slim["trimmed"] and len(slim["thinking"]) == THINKING_PREVIEW
+    assert len(long["meta"]["thinking"]) == 1000
+    short = {"status": "done", "meta": {"thinking": "想", "tools": [{"id": "t", "input": "x"}]}}
+    assert trim_trace(short) is short
+    streaming = {"status": "streaming", "meta": {"thinking": "想" * 1000}}
+    assert trim_trace(streaming) is streaming
 
 
 def test_restart_marks_unfinished_replies_interrupted(client, alice, fake):
@@ -106,6 +125,8 @@ def test_access_control(client, alice, bob, fake):
     chat = open_dm(client, alice, bot["id"])
     assert client.get(f"/api/chats/{chat['id']}", headers=bob).status_code == 404
     assert client.get(f"/api/chats/{chat['id']}/messages", headers=bob).status_code == 404
+    assert client.get(f"/api/chats/{chat['id']}/messages/1", headers=bob).status_code == 404
+    assert client.get(f"/api/chats/{chat['id']}/messages/99999", headers=alice).status_code == 404
     resp = client.post(f"/api/chats/{chat['id']}/messages", json={"content": "x"}, headers=bob)
     assert resp.status_code == 404
     client.patch(

@@ -60,6 +60,36 @@ def message_dict(session: Session, msg: Message) -> dict:
     }
 
 
+THINKING_PREVIEW = 300
+"""Characters of reasoning kept on a message in history pages."""
+
+
+def trim_trace(data: dict) -> dict:
+    """Drops the bulky parts of a finished reply's process for history pages.
+
+    Tool outputs and long reasoning make up most of a page's bytes yet are
+    only seen when the process is expanded, so they are left out and marked
+    with ``meta.trimmed``; the client fetches the full message on demand.
+    Replies still streaming are returned as they are.
+    """
+    meta = data["meta"]
+    if data["status"] == "streaming" or not (meta.get("tools") or meta.get("thinking")):
+        return data
+    thinking = meta.get("thinking") or ""
+    tools = meta.get("tools") or []
+    if len(thinking) <= THINKING_PREVIEW and not any(t.get("output") for t in tools):
+        return data
+    slim = dict(meta, trimmed=True)
+    if thinking:
+        slim["thinking"] = thinking[:THINKING_PREVIEW]
+    slim["tools"] = [
+        {k: v for k, v in t.items() if k != "output"}
+        | ({"has_output": True} if t.get("output") else {})
+        for t in tools
+    ]
+    return dict(data, meta=slim)
+
+
 QUOTE_EXCERPT = 200
 """Characters of a quoted message shown in the quoting bubble."""
 

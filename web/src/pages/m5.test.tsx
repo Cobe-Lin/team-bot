@@ -182,3 +182,56 @@ test('a generated avatar is only a preview until the user applies it', async () 
   await waitFor(() => expect(called('/api/bots/8/avatar/apply')).toBe(true));
   await waitFor(() => expect(screen.queryByRole('img', {name: '生成的头像预览'})).not.toBeInTheDocument());
 });
+
+test('the bot editor lists only enabled skills and adds more from a picker', async () => {
+  let patched: Record<string, unknown> = {};
+  const ext = (id: number, name: string, description: string) => ({
+    id,
+    owner_id: 1,
+    owner_name: 'Alice',
+    kind: 'skill',
+    name,
+    title: name,
+    description,
+    category: '',
+    visibility: 'private',
+    source: 'created',
+    source_url: null,
+  });
+  const exts = [ext(1, 'review', '代码评审'), ext(2, 'billing', '账单查询'), ext(3, 'notes', '笔记')];
+  const mine = {
+    ...bot,
+    id: 8,
+    is_owner: true,
+    can_edit: true,
+    owner_id: 1,
+    env_var_ids: [],
+    has_api_key: false,
+    extensions: [{id: 1, kind: 'skill', name: 'review', title: 'review'}],
+  };
+  mockApi({
+    ...common,
+    'GET /api/extensions?scope=all': () => [200, exts],
+    'GET /api/bots/8': () => [200, mine],
+    'PATCH /api/bots/8': (body) => {
+      patched = body as Record<string, unknown>;
+      return [200, mine];
+    },
+  });
+  renderAt('/bots/8');
+  const list = await screen.findByRole('list', {name: '已启用的 Skill 与插件'});
+  expect(list).toHaveTextContent('review');
+  expect(screen.queryByText('billing')).not.toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole('button', {name: '添加'}));
+  expect(screen.queryByRole('button', {name: '添加 review'})).not.toBeInTheDocument();
+  await userEvent.type(screen.getByLabelText('搜索 Skill 与插件'), '账单');
+  expect(screen.queryByRole('button', {name: '添加 notes'})).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', {name: '添加 billing'}));
+  expect(list).toHaveTextContent('billing');
+  await userEvent.click(screen.getByRole('button', {name: '移除 review'}));
+  expect(list).not.toHaveTextContent('review');
+
+  await userEvent.click(screen.getByRole('button', {name: '保存'}));
+  await waitFor(() => expect(patched.extension_ids).toEqual([2]));
+});

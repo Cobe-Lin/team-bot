@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -80,6 +81,9 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
     settings = settings or get_settings()
     settings.home.mkdir(parents=True, exist_ok=True)
     app = FastAPI(title="team-bot", version=__version__, lifespan=_lifespan)
+    # Phones reach the instance over a tailnet or the internet, where the
+    # bundle and message pages are the bulk of each load.
+    app.add_middleware(GZipMiddleware, minimum_size=1000)
     app.state.settings = settings
     app.state.engine = make_engine(settings.resolved_database_url)
     app.state.session_factory = make_session_factory(app.state.engine)
@@ -133,6 +137,23 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
     return app
 
 
+class _ImmutableFiles(StaticFiles):
+    """Static files whose names carry a content hash, cached for a year.
+
+    A rebuild changes the names, and ``index.html`` (never cached) points at
+    the new ones, so a reload still picks up a new version at once.
+    """
+
+    def file_response(self, *args, **kwargs):  # noqa: D102
+        resp = super().file_response(*args, **kwargs)
+        resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return resp
+
+
+_NO_CACHE = {"Cache-Control": "no-cache"}
+_DAY_CACHE = {"Cache-Control": "public, max-age=86400"}
+
+
 def _mount_frontend(app: FastAPI, settings: Settings) -> None:
     """Serves the built SPA, falling back to ``index.html`` for client routes."""
     dist = settings.web_dist
@@ -140,7 +161,7 @@ def _mount_frontend(app: FastAPI, settings: Settings) -> None:
     if not index.is_file():
         return
     if (dist / "assets").is_dir():
-        app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
+        app.mount("/assets", _ImmutableFiles(directory=dist / "assets"), name="assets")
 
     @app.get("/{path:path}", include_in_schema=False)
     def spa(path: str) -> FileResponse:
@@ -148,5 +169,6 @@ def _mount_frontend(app: FastAPI, settings: Settings) -> None:
             raise HTTPException(status_code=404)
         candidate = (dist / path).resolve()
         if path and candidate.is_file() and candidate.is_relative_to(dist.resolve()):
-            return FileResponse(candidate)
-        return FileResponse(index)
+            images = candidate.suffix in {".png", ".jpg", ".svg", ".webp"}
+            return FileResponse(candidate, headers=_DAY_CACHE if images else _NO_CACHE)
+        return FileResponse(index, headers=_NO_CACHE)

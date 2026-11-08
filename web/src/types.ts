@@ -225,6 +225,8 @@ export interface ToolCall {
   input?: string;
   /** Shortened tool output, when it is safe to show. */
   output?: string;
+  /** Set on history pages, which leave the output out; fetch the message for it. */
+  has_output?: boolean;
   started_at?: string;
   finished_at?: string;
 }
@@ -253,6 +255,8 @@ export interface ChatMessage {
     tools?: ToolCall[];
     /** The agent's visible reasoning for this reply. */
     thinking?: string;
+    /** History page copy: outputs and long reasoning were left out. */
+    trimmed?: boolean;
     started_at?: string;
     finished_at?: string;
     error?: string;

@@ -34,7 +34,7 @@ Settings are read from environment variables (or `.env`) with the `TEAM_BOT_` pr
 | `TEAM_BOT_SMTP_HOST` / `_PORT` / `_USER` / `_PASSWORD` / `_FROM` | unset / `587` | Instance SMTP; when unset, emails are printed to the server console |
 | `TEAM_BOT_SMTP_STARTTLS` / `TEAM_BOT_SMTP_SSL` | `true` / `false` | SMTP transport security |
 | `TEAM_BOT_ENCRYPTION_KEY` | generated into `TEAM_BOT_HOME/keyfile` | 32-byte urlsafe-base64 key encrypting API keys, env vars and SMTP passwords |
-| `TEAM_BOT_PROJECTS_ROOT` | `~/team-bot/projects` | Where quick-created projects live |
+| `TEAM_BOT_PROJECTS_ROOT` | `~/.team-bot/projects` (under `TEAM_BOT_HOME`) | Where quick-created projects live |
 | `TEAM_BOT_WEB_DIST` | `web/dist` | Built frontend served at `/` |
 | `TEAM_BOT_IMAGE_API_BASE` / `_KEY` / `_MODEL` | unset | OpenAI-compatible images API for AI avatars; the admin settings page overrides these |
 | `TEAM_BOT_LOGIN_RATE_LIMIT` | `10` | Failed logins allowed per email + IP every 15 minutes (0 disables) |

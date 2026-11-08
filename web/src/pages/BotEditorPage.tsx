@@ -138,7 +138,7 @@ function Section({title, hint, children}: {title: string; hint?: ReactNode; chil
   );
 }
 
-/** Checkbox list for multi-select of extensions or env vars. */
+/** Checkbox list for multi-select of env vars. */
 function CheckList<T extends {id: number}>({
   items,
   selected,
@@ -171,6 +171,126 @@ function CheckList<T extends {id: number}>({
         </li>
       ))}
     </ul>
+  );
+}
+
+function ExtensionLabel({ext}: {ext: Pick<Extension, 'kind' | 'name'> & {description?: string}}) {
+  return (
+    <span className="flex min-w-0 flex-1 items-center gap-2 text-sm">
+      <Badge tone={ext.kind === 'plugin' ? 'indigo' : 'slate'}>{ext.kind === 'plugin' ? '插件' : 'Skill'}</Badge>
+      <span className="min-w-0 flex-1 truncate">
+        <span className="font-medium">{ext.name}</span>
+        {ext.description && <span className="text-slate-500"> · {ext.description}</span>}
+      </span>
+    </span>
+  );
+}
+
+/**
+ * The bot's enabled skills and plugins, with an「添加」panel that appends
+ * from everything the user can mount.
+ */
+function ExtensionPicker({
+  available,
+  mounted,
+  selected,
+  onChange,
+}: {
+  available: Extension[];
+  /** The bot's saved extensions, for names of ones no longer listed. */
+  mounted: Bot['extensions'];
+  selected: number[];
+  onChange(ids: number[]): void;
+}) {
+  const [adding, setAdding] = useState(false);
+  const [query, setQuery] = useState('');
+  const byId = new Map<number, Pick<Extension, 'id' | 'kind' | 'name'> & {description?: string}>(mounted.map((e) => [e.id, e]));
+  for (const e of available) byId.set(e.id, e);
+  const enabled = selected.map((id) => byId.get(id)).filter((e) => e !== undefined);
+  const q = query.trim().toLowerCase();
+  const candidates = available.filter(
+    (e) => !selected.includes(e.id) && (!q || `${e.name} ${e.description ?? ''}`.toLowerCase().includes(q)),
+  );
+  const none = available.every((e) => selected.includes(e.id));
+
+  return (
+    <div className="space-y-2">
+      {enabled.length === 0 ? (
+        <p className="text-sm text-slate-500">还没有启用 Skill 或插件。</p>
+      ) : (
+        <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200" aria-label="已启用的 Skill 与插件">
+          {enabled.map((e) => (
+            <li key={e.id} className="flex items-center gap-2 py-1.5 pr-1.5 pl-3">
+              <ExtensionLabel ext={e} />
+              <button
+                type="button"
+                onClick={() => onChange(selected.filter((id) => id !== e.id))}
+                aria-label={`移除 ${e.name}`}
+                title="移除"
+                className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-red-600"
+              >
+                <Icon name="close" size={16} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {!adding ? (
+        <Button size="sm" onClick={() => setAdding(true)} disabled={available.length === 0}>
+          <Icon name="plus" size={14} />
+          添加
+        </Button>
+      ) : (
+        <div className="rounded-lg border border-slate-200 bg-slate-50 p-2">
+          <div className="flex items-center gap-2">
+            <input
+              type="search"
+              aria-label="搜索 Skill 与插件"
+              placeholder="搜索名称或描述"
+              autoFocus
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-base outline-none focus:border-slate-400 focus:ring-2 focus:ring-slate-200 sm:text-sm"
+            />
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setAdding(false);
+                setQuery('');
+              }}
+            >
+              完成
+            </Button>
+          </div>
+          {candidates.length === 0 ? (
+            <p className="px-1 pt-2 text-sm text-slate-500">{none ? '已全部启用。' : '没有匹配的条目。'}</p>
+          ) : (
+            <ul className="mt-2 max-h-64 divide-y divide-slate-100 overflow-y-auto rounded-md border border-slate-200 bg-white">
+              {candidates.map((e) => (
+                <li key={e.id}>
+                  <button
+                    type="button"
+                    onClick={() => onChange([...selected, e.id])}
+                    aria-label={`添加 ${e.name}`}
+                    className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left hover:bg-slate-50"
+                  >
+                    <ExtensionLabel ext={e} />
+                    <Icon name="plus" size={16} className="shrink-0 text-indigo-600" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      {available.length === 0 && (
+        <p className="text-sm text-slate-500">
+          还没有可用的 Skill 或插件，去 <Link className="text-indigo-600 underline" to="/skills">Skill 与插件</Link> 导入或创建。
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -523,24 +643,11 @@ export function BotEditorPage() {
           title="Skill 与插件"
           hint={`Claude Code 引擎原生加载 Skill 和插件；其他引擎只会在系统提示词里列出 Skill。${system ? '系统 Bot 只能挂载公开的条目。' : ''}`}
         >
-          <CheckList
-            items={(extensions.data ?? []).filter((e) => !system || e.visibility === 'public')}
+          <ExtensionPicker
+            available={(extensions.data ?? []).filter((e) => !system || e.visibility === 'public')}
+            mounted={bot?.extensions ?? []}
             selected={form.extension_ids}
             onChange={(ids) => set('extension_ids', ids)}
-            empty={
-              <>
-                还没有可用的 Skill 或插件，去 <Link className="text-indigo-600 underline" to="/skills">Skill 与插件</Link> 导入或创建。
-              </>
-            }
-            render={(e) => (
-              <span className="flex min-w-0 flex-1 items-center gap-2">
-                <Badge tone={e.kind === 'plugin' ? 'indigo' : 'slate'}>{e.kind === 'plugin' ? '插件' : 'Skill'}</Badge>
-                <span className="min-w-0 flex-1 truncate">
-                  <span className="font-medium">{e.name}</span>
-                  {e.description && <span className="text-slate-500"> · {e.description}</span>}
-                </span>
-              </span>
-            )}
           />
         </Section>
 

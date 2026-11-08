@@ -110,6 +110,33 @@ test('reply trace streams thinking, then collapses to a summary that expands', a
   expect(screen.getByText('a.txt')).toBeInTheDocument();
 });
 
+test('a trimmed history reply fetches its full process when opened', async () => {
+  let fetched = 0;
+  const slim = {thinking: '先看看', trimmed: true, tools: [{id: 't1', name: 'Bash', summary: 'ls', ok: true, has_output: true}]};
+  const full = {thinking: '先看看目录结构再动手', tools: [{id: 't1', name: 'Bash', summary: 'ls', ok: true, output: 'a.txt'}]};
+  mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/chats': () => [200, [chat]],
+    'GET /api/chats/3': () => [200, detail],
+    'GET /api/chats/3/messages?limit=50': () => [200, [msg(4, {content: '写好了', meta: slim})]],
+    'GET /api/chats/3/messages/4': () => {
+      fetched += 1;
+      return [200, msg(4, {content: '写好了', meta: full})];
+    },
+    'POST /api/chats/3/read': () => [200, {}],
+  });
+  renderAt('/chats/3');
+  const summary = await screen.findByRole('button', {name: /已思考 · 调用 1 个工具/});
+  expect(fetched).toBe(0);
+  await userEvent.click(summary);
+  expect(await screen.findByText('先看看目录结构再动手')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', {name: /Bash/}));
+  expect(screen.getByText('a.txt')).toBeInTheDocument();
+  await userEvent.click(summary);
+  await userEvent.click(summary);
+  expect(fetched).toBe(1);
+});
+
 test('bot files: video plays inline, images open a lightbox', async () => {
   const files = [
     {id: 11, filename: 'demo.mp4', size: 10, content_type: 'video/mp4'},
