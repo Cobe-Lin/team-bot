@@ -11,9 +11,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from team_bot.auth.deps import CurrentUser, SessionDep
+from team_bot.auth.deps import AdminUser, CurrentUser, SessionDep
 from team_bot.db import utcnow
-from team_bot.extensions import store
+from team_bot.extensions import local, store
 from team_bot.extensions.service import (
     can_edit_extension,
     can_read_extension,
@@ -94,6 +94,25 @@ class GithubIn(MetaIn):
     """Import from a GitHub repository or folder URL."""
 
     url: str = Field(min_length=1, max_length=500)
+
+
+class LocalIn(MetaIn):
+    """Import a skill or plugin found by the local framework scan."""
+
+    source: str = Field(min_length=1, max_length=20)
+    kind: Kind
+    name: str = Field(min_length=1, max_length=64)
+
+
+class LocalItemOut(BaseModel):
+    """A skill or plugin installed for a local agent framework."""
+
+    source: str
+    source_label: str
+    kind: str
+    name: str
+    description: str
+    imported_id: int | None
 
 
 class PasteIn(MetaIn):
@@ -295,6 +314,66 @@ def import_paste(
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return ext_out(session, ext, user, notes)
+
+
+def _local_url(item: local.LocalItem) -> str:
+    return f"local:{item.source}/{item.kind}/{item.name}"
+
+
+@router.get("/local", response_model=list[LocalItemOut])
+def list_local(session: SessionDep, admin: AdminUser) -> list[LocalItemOut]:
+    """Lists skills and plugins installed for local agent frameworks.
+
+    Covers Claude Code, Codex, opencode, Cursor and Gemini CLI on the server
+    host. Admin only, because it reads the host's home directory.
+    """
+    items = local.scan()
+    urls = [_local_url(i) for i in items]
+    imported = dict(
+        session.execute(
+            select(Extension.source_url, Extension.id).where(
+                Extension.owner_id == admin.id,
+                Extension.source == "local",
+                Extension.source_url.in_(urls),
+            )
+        ).all()
+    )
+    return [
+        LocalItemOut(
+            source=i.source,
+            source_label=local.SOURCE_LABELS[i.source],
+            kind=i.kind,
+            name=i.name,
+            description=i.description,
+            imported_id=imported.get(url),
+        )
+        for i, url in zip(items, urls, strict=True)
+    ]
+
+
+@router.post("/import/local", response_model=ExtensionOut, status_code=status.HTTP_201_CREATED)
+def import_local(
+    body: LocalIn, request: Request, session: SessionDep, admin: AdminUser
+) -> ExtensionOut:
+    """Imports one item found by the local scan.
+
+    The item is re-resolved by scanning, so no client-supplied path is read.
+    """
+    home = _home(request)
+    tmp = store.staging_dir(home)
+    try:
+        try:
+            item = local.find(body.source, body.kind, body.name)
+            root = tmp / "item"
+            local.copy_item(item.path, root)
+        except store.ExtensionError as exc:
+            raise _error(exc) from exc
+        ext, notes = create_from_dir(
+            session, home, root, admin, body, "local", _local_url(item), kind=body.kind
+        )
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return ext_out(session, ext, admin, notes)
 
 
 @router.get("/{ext_id}", response_model=ExtensionDetail)

@@ -2,7 +2,7 @@
  * @fileoverview Skill and plugin market: browse, import, and create skills
  * from a description via the built-in skill-creator.
  */
-import {useState} from 'react';
+import {useEffect, useState} from 'react';
 import type {FormEvent} from 'react';
 import {Link, useNavigate, useSearchParams} from 'react-router';
 
@@ -10,7 +10,7 @@ import {useAuth} from '../auth';
 import {Icon} from '../components/icons';
 import {Badge, Button, Card, EmptyState, Loading, Modal, Notice, PageHeader, Select, TextArea, TextInput} from '../components/ui';
 import {useApi} from '../hooks';
-import type {Extension, SkillJob} from '../types';
+import type {Extension, LocalItem, SkillJob} from '../types';
 
 type Tab = 'market' | 'mine' | 'jobs';
 
@@ -230,17 +230,25 @@ function JobList({jobs}: {jobs: SkillJob[] | undefined}) {
   );
 }
 
-type ImportMode = 'upload' | 'github' | 'paste';
+type ImportMode = 'upload' | 'github' | 'paste' | 'local';
 
-/** Imports a skill or plugin from a zip, a GitHub URL, or pasted SKILL.md. */
+/** Stable key of a local framework item. */
+const localKey = (i: LocalItem) => `${i.source}/${i.kind}/${i.name}`;
+
+/**
+ * Imports a skill or plugin from a zip, a GitHub URL, pasted SKILL.md, or
+ * (admins only) the agent frameworks installed on the server host.
+ */
 function ImportModal({categories, onClose}: {categories: string[]; onClose(): void}) {
-  const {authed} = useAuth();
+  const {authed, user} = useAuth();
   const navigate = useNavigate();
   const [mode, setMode] = useState<ImportMode>('upload');
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [localItems, setLocalItems] = useState<LocalItem[]>([]);
   const [file, setFile] = useState<File | null>(null);
   const [url, setUrl] = useState('');
   const [content, setContent] = useState('');
-  const [category, setCategory] = useState('');
+  const [categoryInput, setCategory] = useState('');
   const [visibility, setVisibility] = useState('private');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -250,9 +258,31 @@ function ImportModal({categories, onClose}: {categories: string[]; onClose(): vo
     e.preventDefault();
     setBusy(true);
     setError(null);
+    const category = categoryInput.trim() || '其他';
     try {
       let ext: Extension;
-      if (mode === 'upload') {
+      if (mode === 'local') {
+        const chosen = localItems.filter((i) => picked.has(localKey(i)));
+        if (chosen.length === 0) throw new Error('请至少选择一项');
+        const failed: string[] = [];
+        let last: Extension | null = null;
+        for (const i of chosen) {
+          try {
+            last = await authed<Extension>('/api/extensions/import/local', {
+              body: {source: i.source, kind: i.kind, name: i.name, category, visibility},
+            });
+          } catch (err) {
+            failed.push(`${i.name}：${(err as Error).message}`);
+          }
+        }
+        if (failed.length) throw new Error(`以下条目导入失败：${failed.join('；')}`);
+        if (chosen.length > 1 || !last) {
+          navigate('/skills?tab=mine');
+          onClose();
+          return;
+        }
+        ext = last;
+      } else if (mode === 'upload') {
         if (!file) throw new Error('请选择文件');
         const form = new FormData();
         form.append('file', file);
@@ -293,12 +323,13 @@ function ImportModal({categories, onClose}: {categories: string[]; onClose(): vo
   return (
     <Modal open title="导入 Skill 或插件" onClose={onClose} wide>
       <form onSubmit={submit}>
-        <div role="tablist" className="mb-4 inline-flex rounded-lg bg-slate-100 p-0.5">
+        <div role="tablist" className="mb-4 inline-flex max-w-full flex-wrap rounded-lg bg-slate-100 p-0.5">
           {(
             [
               ['upload', '上传文件'],
               ['github', 'GitHub'],
               ['paste', '粘贴 SKILL.md'],
+              ...(user?.is_admin ? ([['local', '本机框架']] as const) : []),
             ] as const
           ).map(([id, label]) => (
             <button
@@ -345,8 +376,9 @@ function ImportModal({categories, onClose}: {categories: string[]; onClose(): vo
             onChange={(e) => setContent(e.target.value)}
           />
         )}
+        {mode === 'local' && <LocalPicker picked={picked} onPick={setPicked} onLoaded={setLocalItems} />}
         <div className="grid gap-x-3 sm:grid-cols-2">
-          <TextInput label="分类" list="ext-categories" maxLength={40} placeholder="例如：编程" value={category} onChange={(e) => setCategory(e.target.value)} />
+          <TextInput label="分类" list="ext-categories" maxLength={40} placeholder="默认：其他" value={categoryInput} onChange={(e) => setCategory(e.target.value)} />
           <datalist id="ext-categories">
             {categories.map((c) => (
               <option key={c} value={c} />
@@ -357,11 +389,95 @@ function ImportModal({categories, onClose}: {categories: string[]; onClose(): vo
         <div className="flex justify-end gap-2">
           <Button onClick={onClose}>取消</Button>
           <Button type="submit" variant="primary" disabled={busy}>
-            {busy ? '导入中…' : '导入'}
+            {busy ? '导入中…' : mode === 'local' && picked.size > 1 ? `导入 ${picked.size} 项` : '导入'}
           </Button>
         </div>
       </form>
     </Modal>
+  );
+}
+
+/**
+ * Lists skills and plugins installed for Claude Code, Codex, opencode and
+ * other frameworks on the server host, grouped by framework, for multi-select.
+ */
+function LocalPicker({
+  picked,
+  onPick,
+  onLoaded,
+}: {
+  picked: Set<string>;
+  onPick(next: Set<string>): void;
+  onLoaded(items: LocalItem[]): void;
+}) {
+  const items = useApi<LocalItem[]>('/api/extensions/local');
+  const [q, setQ] = useState('');
+  const all = items.data;
+
+  useEffect(() => {
+    if (all) onLoaded(all);
+  }, [all, onLoaded]);
+
+  if (all === undefined) return items.error ? <Notice tone="error">{items.error}</Notice> : <Loading />;
+  if (all.length === 0) {
+    return (
+      <EmptyState title="没有发现本机 skill">
+        会扫描服务器所在机器的 ~/.claude/skills、Claude Code 已安装插件、~/.codex/skills、~/.agents/skills、~/.config/opencode/skills、~/.cursor/skills 和 ~/.gemini/skills。
+      </EmptyState>
+    );
+  }
+  const needle = q.trim().toLowerCase();
+  const shown = all.filter((i) => !needle || `${i.name} ${i.description}`.toLowerCase().includes(needle));
+  const groups = [...new Set(shown.map((i) => i.source_label))];
+
+  function toggle(key: string) {
+    const next = new Set(picked);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    onPick(next);
+  }
+
+  return (
+    <div className="mb-4">
+      <p className="mb-2 text-xs text-slate-500">
+        来自服务器所在机器上已安装的 agent 框架。导入会复制一份到市场，之后与原文件互不影响；插件的 hooks 会被移除。
+      </p>
+      <input
+        type="search"
+        aria-label="搜索本机 skill"
+        placeholder="搜索名称或描述"
+        value={q}
+        onChange={(e) => setQ(e.target.value)}
+        className="mb-2 block w-full rounded-lg border border-slate-300 px-3 py-1.5 text-base outline-none focus:border-slate-400 focus:ring-2 focus:ring-slate-200 sm:text-sm"
+      />
+      <div className="max-h-72 overflow-y-auto rounded-xl border border-slate-200">
+        {groups.map((g) => (
+          <fieldset key={g} className="border-b border-slate-200 last:border-b-0">
+            <legend className="sticky top-0 w-full bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-600">{g}</legend>
+            {shown
+              .filter((i) => i.source_label === g)
+              .map((i) => {
+                const key = localKey(i);
+                return (
+                  <label key={key} className="flex cursor-pointer items-start gap-2 px-3 py-2 hover:bg-slate-50">
+                    <input type="checkbox" className="mt-0.5 cursor-pointer" checked={picked.has(key)} onChange={() => toggle(key)} />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono text-sm break-all text-slate-900">{i.name}</span>
+                        {i.kind === 'plugin' && <KindBadge kind="plugin" />}
+                        {i.imported_id !== null && <Badge tone="emerald">已导入</Badge>}
+                      </span>
+                      <span className="line-clamp-2 text-xs text-slate-600">{i.description}</span>
+                    </span>
+                  </label>
+                );
+              })}
+          </fieldset>
+        ))}
+        {shown.length === 0 && <p className="p-4 text-center text-sm text-slate-500">没有匹配的条目</p>}
+      </div>
+      <p className="mt-1 text-xs text-slate-500">已选 {picked.size} 项</p>
+    </div>
   );
 }
 

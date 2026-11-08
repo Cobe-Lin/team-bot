@@ -72,7 +72,8 @@ export function ExtensionDetailPage() {
           <p className="mt-1 text-sm text-slate-600">{x.description}</p>
           <p className="mt-1 text-xs text-slate-500">
             {x.is_preset ? '内置' : `作者 ${x.owner_name ?? '-'}`}
-            {x.source_url && (
+            {x.source_url?.startsWith('local:') && <>{` · 来自本机 ${x.source_url.slice(6)}`}</>}
+            {x.source_url?.startsWith('http') && (
               <>
                 {' · '}
                 <a href={x.source_url} target="_blank" rel="noreferrer" className="cursor-pointer underline">

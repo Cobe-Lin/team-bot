@@ -3,6 +3,16 @@
  */
 
 /** A skill or Claude Code plugin in the extension market. */
+/** A skill or plugin installed for a local agent framework on the server host. */
+export interface LocalItem {
+  source: string;
+  source_label: string;
+  kind: 'skill' | 'plugin';
+  name: string;
+  description: string;
+  imported_id: number | null;
+}
+
 export interface Extension {
   id: number;
   owner_id: number | null;

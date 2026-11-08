@@ -20,8 +20,8 @@ class Extension(Base):
         description: What it does and when to use it.
         category: Free-form category for the market.
         visibility: ``private`` or ``public``.
-        source: ``upload``, ``github``, ``paste``, ``created`` or ``preset``.
-        source_url: GitHub URL for imports from GitHub.
+        source: ``upload``, ``github``, ``paste``, ``local``, ``created`` or ``preset``.
+        source_url: GitHub URL, or ``local:<framework>/<kind>/<name>`` for local imports.
         preset_key: Stable key of a built-in preset, for idempotent seeding.
         forked_from_id: Extension this one was copied from.
     """

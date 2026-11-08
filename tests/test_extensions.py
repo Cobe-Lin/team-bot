@@ -312,3 +312,64 @@ def test_skill_job_recover_marks_stale_jobs_failed(client, alice):
         client.app.state.skill_jobs.recover(session)
         job = session.query(SkillJob).one()
         assert (job.status, job.error) == ("failed", "服务重启中断")
+
+
+def write_skill(folder: Path, name: str, **extra: str) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "SKILL.md").write_text(SKILL_MD.format(name=name))
+    for rel, text in extra.items():
+        (folder / rel).write_text(text)
+
+
+def test_local_framework_scan_and_import(client, alice, bob, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    shared = tmp_path / "shared" / "linked"
+    write_skill(shared, "linked", **{"ref.md": "via symlink"})
+    (home / ".claude" / "skills").mkdir(parents=True)
+    (home / ".claude" / "skills" / "linked").symlink_to(shared)
+    write_skill(home / ".claude" / "skills" / "_backup", "hidden")
+    (home / ".claude" / "skills" / "broken").mkdir()
+    write_skill(home / ".codex" / "skills" / "codex-one", "codex-one")
+    write_skill(home / ".agents" / "skills" / "agent-one", "agent-one")
+    write_skill(home / ".config" / "opencode" / "skills" / "oc-one", "oc-one")
+    plugin = home / ".claude" / "plugins" / "cache" / "mkt" / "tools" / "1.0"
+    (plugin / ".claude-plugin").mkdir(parents=True)
+    (plugin / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": "tools", "description": "d", "hooks": {"a": 1}})
+    )
+    (plugin / "hooks").mkdir()
+    index = {"version": 2, "plugins": {"tools@mkt": [{"installPath": str(plugin)}]}}
+    (home / ".claude" / "plugins" / "installed_plugins.json").write_text(json.dumps(index))
+
+    assert client.get("/api/extensions/local", headers=bob).status_code == 403
+    items = client.get("/api/extensions/local", headers=alice).json()
+    keys = [(i["source"], i["kind"], i["name"]) for i in items]
+    assert keys == [
+        ("claude", "plugin", "tools"),
+        ("claude", "skill", "linked"),
+        ("codex", "skill", "agent-one"),
+        ("codex", "skill", "codex-one"),
+        ("opencode", "skill", "oc-one"),
+    ]
+    assert items[0]["source_label"] == "Claude Code" and items[0]["imported_id"] is None
+
+    body = {"source": "claude", "kind": "skill", "name": "linked", "category": "本机"}
+    resp = client.post("/api/extensions/import/local", json=body, headers=alice)
+    assert resp.status_code == 201, resp.text
+    ext = resp.json()
+    assert (ext["source"], ext["source_url"]) == ("local", "local:claude/skill/linked")
+    root = ext_root(client, ext["id"])
+    assert (root / "ref.md").read_text() == "via symlink" and not (root / "ref.md").is_symlink()
+
+    body = {"source": "claude", "kind": "plugin", "name": "tools"}
+    plug = client.post("/api/extensions/import/local", json=body, headers=alice).json()
+    assert plug["notes"] == ["hooks_removed"]
+
+    items = client.get("/api/extensions/local", headers=alice).json()
+    assert {i["name"]: i["imported_id"] for i in items}["linked"] == ext["id"]
+    body = {"source": "claude", "kind": "skill", "name": "../etc"}
+    resp = client.post("/api/extensions/import/local", json=body, headers=alice)
+    assert resp.status_code == 422 and resp.json()["detail"] == "local_not_found"

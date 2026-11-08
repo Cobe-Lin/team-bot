@@ -122,7 +122,7 @@ function AcceptForm({jobId}: {jobId: number}) {
     setBusy(true);
     setError(null);
     try {
-      const ext = await authed<Extension>(`/api/skill-jobs/${jobId}/accept`, {body: {category, visibility}});
+      const ext = await authed<Extension>(`/api/skill-jobs/${jobId}/accept`, {body: {category: category.trim() || '其他', visibility}});
       navigate(`/skills/${ext.id}`);
     } catch (err) {
       setError((err as Error).message);
@@ -136,7 +136,7 @@ function AcceptForm({jobId}: {jobId: number}) {
         <p className="mb-3 text-sm text-slate-600">草稿已生成。检查并按需修改下面的文件，然后保存为你的 skill。</p>
         <Notice tone="error">{error}</Notice>
         <div className="grid gap-x-3 sm:grid-cols-2">
-          <TextInput label="分类" maxLength={40} placeholder="例如：写作" value={category} onChange={(e) => setCategory(e.target.value)} />
+          <TextInput label="分类" maxLength={40} placeholder="默认：其他" value={category} onChange={(e) => setCategory(e.target.value)} />
           <Select
             label="可见性"
             value={visibility}

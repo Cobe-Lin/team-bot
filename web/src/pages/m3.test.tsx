@@ -61,6 +61,52 @@ test('pasting a SKILL.md imports it', async () => {
   });
 });
 
+test('admins import several skills from local agent frameworks', async () => {
+  const items = [
+    {source: 'claude', source_label: 'Claude Code', kind: 'skill', name: 'review', description: '代码评审', imported_id: 7},
+    {source: 'codex', source_label: 'Codex', kind: 'skill', name: 'billing', description: '账单查询', imported_id: null},
+    {source: 'opencode', source_label: 'opencode', kind: 'skill', name: 'notes', description: '笔记', imported_id: null},
+  ];
+  const api = mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/extensions?scope=market': () => [200, []],
+    'GET /api/extensions?scope=mine': () => [200, []],
+    'GET /api/extensions/categories': () => [200, []],
+    'GET /api/extensions/local': () => [200, items],
+    'POST /api/extensions/import/local': (body) => [201, {...ext, id: 8, owner_id: 1, name: (body as {name: string}).name}],
+  });
+  renderAt('/skills');
+  await userEvent.click(await screen.findByRole('button', {name: '导入'}));
+  await userEvent.click(screen.getByRole('tab', {name: '本机框架'}));
+  expect(await screen.findByText('Codex')).toBeInTheDocument();
+  expect(screen.getByText('已导入')).toBeInTheDocument();
+  await userEvent.type(screen.getByLabelText('搜索本机 skill'), '账单');
+  expect(screen.queryByText('review')).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole('checkbox'));
+  await userEvent.clear(screen.getByLabelText('搜索本机 skill'));
+  await userEvent.click(screen.getAllByRole('checkbox')[2]);
+  const dialog = screen.getByRole('dialog');
+  await userEvent.click(within(dialog).getByRole('button', {name: '导入 2 项'}));
+  await waitFor(() => {
+    const bodies = api.mock.calls.filter(([u]) => u === '/api/extensions/import/local').map(([, o]) => JSON.parse(String(o!.body)));
+    expect(bodies.map((b) => [b.source, b.name])).toEqual([
+      ['codex', 'billing'],
+      ['opencode', 'notes'],
+    ]);
+  });
+});
+
+test('local framework import is hidden from non-admins', async () => {
+  mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor({...alice, is_admin: false})],
+    'GET /api/extensions?scope=market': () => [200, []],
+    'GET /api/extensions/categories': () => [200, []],
+  });
+  renderAt('/skills');
+  await userEvent.click(await screen.findByRole('button', {name: '导入'}));
+  expect(screen.queryByRole('tab', {name: '本机框架'})).not.toBeInTheDocument();
+});
+
 test('describing a need starts a skill-creator job', async () => {
   const job = {id: 5, prompt: '写周报', status: 'done', error: null, extension_id: null, created_at: '', finished_at: null};
   const api = mockApi({

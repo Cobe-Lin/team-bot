@@ -50,6 +50,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   preset_files_readonly: '内置插件的文件不能修改，可以 Fork 一份再改',
   manifest_required: 'SKILL.md 或 plugin.json 不能删除',
   kind_mismatch: '类型不符：这里需要 Skill，而内容是插件（或相反）',
+  local_not_found: '本机没有找到这个 skill 或插件，可能已被移除',
   no_skill_or_plugin: '没有找到 SKILL.md 或 .claude-plugin/plugin.json',
   skill_missing_name_or_description: 'SKILL.md 的 frontmatter 需要 name 和 description',
   invalid_frontmatter: 'SKILL.md 的 frontmatter 格式不正确',
