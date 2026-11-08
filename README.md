@@ -56,6 +56,25 @@ for approval requests, bot drafts and `@` mentions in group chats. Web Push need
 
 ### Reaching a local server from your phone
 
+Both options below are only for a server running on your own computer; a cloud
+deployment already has its own address and needs neither.
+
+**Tailscale (recommended)** — a fixed `https://<computer>.<tailnet>.ts.net` address that
+only your own devices can reach:
+
+```sh
+uv run team-bot start --tailscale
+```
+
+Install [Tailscale](https://tailscale.com/download) on the computer and the phone and log
+in to the same account (on macOS `brew install --cask tailscale-app`). The first time,
+team-bot prints a link to enable Tailscale Serve for your tailnet; open it once and the
+address starts working. Open it on the phone and "Add to Home Screen" to install the PWA
+with push notifications. The serve configuration is removed when team-bot stops. The
+computer itself can keep using `http://127.0.0.1:<port>`.
+
+**Cloudflare quick tunnel** — a public URL, without installing anything on the phone:
+
 ```sh
 uv run team-bot start --tunnel
 ```

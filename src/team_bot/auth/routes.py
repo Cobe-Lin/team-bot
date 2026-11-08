@@ -52,6 +52,20 @@ def _send_verification(
         background.add_task(send_quietly, request.app.state.mailer, mail)
 
 
+def _secure_cookie(request: Request) -> bool:
+    """Whether the refresh cookie needs ``Secure``.
+
+    A browser on the server's own machine may use plain ``http://localhost``
+    even when the instance also has an https address (``--tunnel``,
+    ``--tailscale``); a ``Secure`` cookie would not be kept there.
+    """
+    if request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https":
+        return True
+    if request.url.hostname in ("localhost", "127.0.0.1", "::1"):
+        return False
+    return _settings(request).resolved_public_url.startswith("https://")
+
+
 def _start_session(
     request: Request, response: Response, tokens: TokenService, user: User
 ) -> TokenResponse:
@@ -63,7 +77,7 @@ def _start_session(
         path=_COOKIE_PATH,
         httponly=True,
         samesite="strict",
-        secure=_settings(request).resolved_public_url.startswith("https://"),
+        secure=_secure_cookie(request),
     )
     settings = _settings(request)
     return TokenResponse(

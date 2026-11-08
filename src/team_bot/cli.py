@@ -11,6 +11,7 @@ from team_bot.auth import service
 from team_bot.config import get_settings
 from team_bot.db import make_engine, make_session_factory
 from team_bot.models import User
+from team_bot.tailscale import TailscaleError, start_serve
 from team_bot.tunnel import TunnelError, start_tunnel
 
 app = typer.Typer(help="team-bot: human-like bots for your team.", no_args_is_help=True)
@@ -53,6 +54,11 @@ def start(
     tunnel: bool = typer.Option(
         False, help="Expose the server on a public https URL via a Cloudflare quick tunnel."
     ),
+    tailscale: bool = typer.Option(
+        False,
+        help="Serve on this machine's fixed https://….ts.net address, reachable only from "
+        "your own Tailscale devices (e.g. your phone). Not needed for cloud deployments.",
+    ),
 ) -> None:
     """Migrates the database and starts the server."""
     settings = get_settings()
@@ -68,7 +74,21 @@ def start(
         settings = get_settings()
     if not (settings.web_dist / "index.html").is_file():
         typer.secho("Frontend not built; run `pnpm -C web build` to serve the UI.", fg="yellow")
+    if tunnel and tailscale:
+        typer.secho("Use either --tunnel or --tailscale, not both.", fg="red", err=True)
+        raise typer.Exit(2)
     proc = None
+    if tailscale:
+        try:
+            proc, url = start_serve(
+                port, lambda msg, ok: typer.secho(msg, fg="green" if ok else "yellow")
+            )
+        except TailscaleError as exc:
+            typer.secho(str(exc), fg="red", err=True)
+            raise typer.Exit(1) from exc
+        if not settings.public_url:
+            os.environ["TEAM_BOT_PUBLIC_URL"] = url
+            get_settings.cache_clear()
     if tunnel:
         try:
             proc, url = start_tunnel(port)
