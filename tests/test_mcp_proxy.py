@@ -1,0 +1,58 @@
+"""The stdio MCP proxy that bots launch, run as a real subprocess."""
+
+import json
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+
+class _Stub(BaseHTTPRequestHandler):
+    """Answers ``/api/internal/mcp/{tool}`` like the team-bot server."""
+
+    calls: list[tuple[str, str, dict]] = []
+
+    def do_POST(self):  # noqa: N802 - BaseHTTPRequestHandler API
+        """Echoes ``list_extensions`` and refuses everything else."""
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
+        tool = self.path.rsplit("/", 1)[-1]
+        _Stub.calls.append((tool, self.headers["Authorization"], body))
+        if tool == "list_extensions":
+            status, data = 200, {"text": "#3 lark-im"}
+        else:
+            status, data = 200, {"error": "操作未获批准"}
+        raw = json.dumps(data).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def log_message(self, *_args):
+        """Keeps test output quiet."""
+
+
+async def test_proxy_lists_tools_and_forwards_calls():
+    """Guards against MCP SDK upgrades breaking every bot tool at import time."""
+    httpd = HTTPServer(("127.0.0.1", 0), _Stub)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "team_bot.mcp_proxy"],
+        env={"TEAM_BOT_URL": f"http://127.0.0.1:{httpd.server_port}", "TEAM_BOT_RUN_TOKEN": "tok"},
+    )
+    try:
+        async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+            await session.initialize()
+            names = {t.name for t in (await session.list_tools()).tools}
+            assert {"draft_bot", "list_extensions", "get_secret", "create_schedule"} <= names
+            ok = await session.call_tool("list_extensions", {})
+            assert not ok.is_error and ok.content[0].text == "#3 lark-im"
+            denied = await session.call_tool("get_secret", {"name": "X"})
+            assert denied.is_error and "操作未获批准" in denied.content[0].text
+    finally:
+        httpd.shutdown()
+    assert _Stub.calls[0] == ("list_extensions", "Bearer tok", {})
+    assert _Stub.calls[1][0] == "get_secret"

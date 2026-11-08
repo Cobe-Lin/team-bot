@@ -4,7 +4,8 @@ import json
 
 from helpers import last_reply, messages, open_dm, paste_skill, settle
 
-from team_bot.bots.presets import seed_system_bots
+from team_bot.bots.presets import persona_digest, seed_system_bots
+from team_bot.models import Bot
 
 
 def system_bot(client, headers, kind):
@@ -40,6 +41,27 @@ def test_system_bots_are_seeded_once_and_admin_only(client, alice, bob):
     assert sorted(k for k in kinds if k) == ["bot_creator"]
     resp = client.patch(f"/api/bots/{creator['id']}", json={"name": "x"}, headers=bob)
     assert resp.status_code == 403
+
+
+def test_unedited_system_bot_personas_follow_the_shipped_preset(client):
+    """Old installs pick up persona changes; admin edits survive restarts."""
+    factory = client.app.state.session_factory
+
+    def creator(session):
+        return session.query(Bot).filter_by(system_kind="bot_creator").one()
+
+    with factory() as session:
+        bot = creator(session)
+        bot.description = "调用 list_specs 查看规范"
+        bot.preset_digest = persona_digest(bot.description)
+        session.commit()
+        seed_system_bots(session)
+        assert "list_extensions" in creator(session).description
+
+        creator(session).description = "管理员改过的人设"
+        session.commit()
+        seed_system_bots(session)
+        assert creator(session).description == "管理员改过的人设"
 
 
 def test_bot_creator_drafts_then_creates_on_confirm(client, alice, bob, fake, inproc_mcp):

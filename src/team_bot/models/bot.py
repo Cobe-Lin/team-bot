@@ -25,6 +25,8 @@ class Bot(Base):
         forked_from_id: Bot this one was copied from.
         system_kind: Key of a preset system bot (``bot_creator``, ...).
         danger_config: ``{"disabled": [rule ids], "extra": [rules]}`` overrides.
+        preset_digest: Digest of the shipped persona last applied to a system
+            bot; while the persona still matches it, startup upgrades it.
         avatar_file: Avatar filename under ``home/avatars``.
         avatar_version: Bumped on avatar changes for cache busting.
     """
@@ -50,6 +52,7 @@ class Bot(Base):
     )
     system_kind: Mapped[str | None] = mapped_column(String(32), unique=True, default=None)
     danger_config: Mapped[dict] = mapped_column(JSON, default=dict)
+    preset_digest: Mapped[str | None] = mapped_column(String(64), default=None)
     avatar_file: Mapped[str | None] = mapped_column(String(128), default=None)
     avatar_version: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)

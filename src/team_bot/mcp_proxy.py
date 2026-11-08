@@ -9,9 +9,10 @@ to approve, so there is no request timeout.
 import os
 
 import httpx
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
-server = FastMCP("team-bot")
+server = MCPServer("team-bot")
 
 
 async def _forward(tool: str, args: dict) -> str:
@@ -21,7 +22,7 @@ async def _forward(tool: str, args: dict) -> str:
         resp = await client.post(url, json=args, headers=headers)
     data = resp.json() if resp.content else {}
     if resp.status_code != 200 or "error" in data:
-        raise RuntimeError(data.get("error") or data.get("detail") or f"HTTP {resp.status_code}")
+        raise ToolError(data.get("error") or data.get("detail") or f"HTTP {resp.status_code}")
     return data["text"]
 
 
