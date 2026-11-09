@@ -55,6 +55,9 @@ async def test_proxy_lists_tools_and_forwards_calls():
                 "get_secret",
                 "create_schedule",
                 "send_file",
+                "read_chat_history",
+                "search_chat",
+                "read_message",
             } <= names
             ok = await session.call_tool("list_extensions", {})
             assert not ok.is_error and ok.content[0].text == "#3 lark-im"

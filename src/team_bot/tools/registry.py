@@ -17,7 +17,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 
 from team_bot.bots.service import get_smtp
 from team_bot.chats.service import post_message
@@ -472,3 +472,181 @@ async def cancel_schedule(state, run, args: dict) -> str:
         session.commit()
     state.scheduler.remove(schedule_id)
     return f"已取消定时任务 id={schedule_id}"
+
+
+# --- Chat history -----------------------------------------------------------
+#
+# Bots get the same view of their chat as its human members: the whole history,
+# including messages from before the bot joined or before a "new topic", and
+# other bots' process (tool calls and reasoning). Private tools such as
+# get_secret never have their input or output recorded, so they cannot leak.
+
+#: Characters of each message shown in a listing.
+_LIST_CHARS = 500
+#: Most messages one listing returns.
+_LIST_MAX = 50
+#: Characters of a message's text returned by ``read_message``.
+_READ_CHARS = 20000
+#: Characters of reasoning returned by ``read_message``.
+_READ_THINKING = 2000
+#: Characters of each tool input or output returned by ``read_message``.
+_READ_TOOL_IO = 800
+_SHANGHAI = ZoneInfo("Asia/Shanghai")
+
+
+def _limit(args: dict, default: int = 20) -> int:
+    try:
+        return max(1, min(_LIST_MAX, int(args.get("limit") or default)))
+    except (TypeError, ValueError) as exc:
+        raise ToolError("limit 无效") from exc
+
+
+def _message_id(args: dict, key: str) -> int | None:
+    raw = args.get(key)
+    if raw in (None, ""):
+        return None
+    try:
+        return int(str(raw).lstrip("#"))
+    except ValueError as exc:
+        raise ToolError(f"{key} 无效") from exc
+
+
+def _visible(run):
+    """Messages of the turn's chat a bot may read: all but its own live reply."""
+    from team_bot.models import Message
+
+    return select(Message).where(Message.chat_id == run.chat_id, Message.id != run.message_id)
+
+
+def _label(session, msg) -> str:
+    """``#id 时间 发送者`` header of a message."""
+    from team_bot.chats.service import sender_name
+
+    when = msg.created_at.astimezone(_SHANGHAI).strftime("%m-%d %H:%M")
+    head = f"#{msg.id} {when} {sender_name(session, msg)}"
+    if msg.kind != "text":
+        head += f"（{'系统消息' if msg.kind == 'system' else '卡片'}）"
+    if msg.status == "streaming":
+        head += "（正在回复）"
+    return head
+
+
+def _summary_line(session, msg) -> str:
+    meta = msg.meta or {}
+    text = " ".join(msg.content.split())
+    if len(text) > _LIST_CHARS:
+        text = text[:_LIST_CHARS] + f"…（共 {len(msg.content)} 字）"
+    extras = []
+    if meta.get("quote"):
+        extras.append(f"引用 #{meta['quote'].get('id')}")
+    if meta.get("attachments"):
+        extras.append(f"{len(meta['attachments'])} 个附件")
+    if meta.get("tools") or meta.get("thinking"):
+        extras.append(f"处理过程 {len(meta.get('tools') or [])} 步")
+    tail = f" [{'，'.join(extras)}]" if extras else ""
+    return f"{_label(session, msg)}: {text or '（无文字）'}{tail}"
+
+
+def _listing(session, rows: list, empty: str, more: str) -> str:
+    if not rows:
+        return empty
+    lines = [_summary_line(session, m) for m in rows]
+    lines.append(more + "；用 read_message 查看某条的全文、附件和处理过程。")
+    return "\n".join(lines)
+
+
+@tool("read_chat_history")
+async def read_chat_history(state, run, args: dict) -> str:
+    """Pages backwards through the current chat, oldest of the page first."""
+    from team_bot.models import Message
+
+    before = _message_id(args, "before_id")
+    limit = _limit(args)
+    with state.session_factory() as session:
+        query = _visible(run)
+        if before is not None:
+            query = query.where(Message.id < before)
+        rows = list(session.scalars(query.order_by(Message.id.desc()).limit(limit)))[::-1]
+        if rows:
+            earlier = session.scalar(
+                select(func.count()).select_from(
+                    _visible(run).where(Message.id < rows[0].id).subquery()
+                )
+            )
+            more = (
+                f"更早还有 {earlier} 条，继续翻用 before_id={rows[0].id}"
+                if earlier
+                else "已经到会话开头"
+            )
+        else:
+            more = ""
+        return _listing(session, rows, "这之前没有消息了", more)
+
+
+@tool("search_chat")
+async def search_chat(state, run, args: dict) -> str:
+    """Finds messages of the current chat containing every keyword, newest first."""
+    from team_bot.models import Message
+
+    words = str(args.get("query", "")).split()
+    if not words:
+        raise ToolError("query 不能为空")
+    limit = _limit(args)
+    with state.session_factory() as session:
+        query = _visible(run)
+        for word in words[:5]:
+            escaped = word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            query = query.where(Message.content.ilike(f"%{escaped}%", escape="\\"))
+        rows = list(session.scalars(query.order_by(Message.id.desc()).limit(limit + 1)))
+        more = "可能还有更早的匹配，换更具体的关键词" if len(rows) > limit else "没有更多匹配"
+        return _listing(
+            session, rows[:limit][::-1], f"没有找到包含「{' '.join(words)}」的消息", more
+        )
+
+
+@tool("read_message")
+async def read_message(state, run, args: dict) -> str:
+    """Returns one message of the current chat in full, with its process."""
+    from team_bot.chats.runner import _private
+    from team_bot.models import Message
+
+    message_id = _message_id(args, "message_id")
+    if message_id is None:
+        raise ToolError("message_id 不能为空")
+    with state.session_factory() as session:
+        msg = session.scalar(_visible(run).where(Message.id == message_id))
+        if msg is None:
+            raise ToolError(f"本会话里没有消息 #{message_id}")
+        meta = msg.meta or {}
+        body = msg.content.strip() or "（无文字）"
+        if len(body) > _READ_CHARS:
+            body = body[:_READ_CHARS] + "…（内容过长，已截断）"
+        parts = [f"{_label(session, msg)}:\n{body}"]
+        if quote := meta.get("quote"):
+            parts.append(f"[引用了 #{quote.get('id')}，可再用 read_message 查看]")
+        ids = [a["id"] for a in meta.get("attachments", []) if "id" in a]
+        if ids:
+            rows = session.scalars(select(Attachment).where(Attachment.id.in_(ids)))
+            parts.append("附件：\n" + "\n".join(f"- {a.filename}: {a.path}" for a in rows))
+        if thinking := (meta.get("thinking") or "").strip():
+            if len(thinking) > _READ_THINKING:
+                thinking = thinking[:_READ_THINKING] + "…"
+            parts.append(f"思考过程（节选）：\n{thinking}")
+        steps = []
+        for i, step in enumerate(meta.get("tools") or [], 1):
+            name = step.get("name", "?")
+            status = {True: "成功", False: "失败"}.get(step.get("ok"), "未完成")
+            line = f"{i}. {name}（{status}）"
+            if not _private(name):
+                for key, title in (("input", "输入"), ("output", "输出")):
+                    value = str(step.get(key) or "").strip()
+                    if value:
+                        if len(value) > _READ_TOOL_IO:
+                            value = value[:_READ_TOOL_IO] + "…"
+                        line += f"\n   {title}：{value}"
+            steps.append(line)
+        if steps:
+            parts.append("处理过程：\n" + "\n".join(steps))
+        if error := meta.get("error"):
+            parts.append(f"出错：{error}")
+        return "\n\n".join(parts)

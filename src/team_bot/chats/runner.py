@@ -57,6 +57,12 @@ _HISTORY_SCAN = 400
 QUOTE_CHARS = 20000
 """Characters of a quoted message handed to the bot."""
 
+INBOUND_MAX = 30
+"""Most unseen messages handed to the bot in full; older ones are only pointed at."""
+
+INBOUND_CHARS = 30000
+"""Characters of unseen messages handed to the bot in full."""
+
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
@@ -378,13 +384,31 @@ class ChatRunner:
 
     @classmethod
     def _prompt(cls, session: Session, chat: Chat, inbound: list[Message]) -> str:
-        lines = []
-        for msg in inbound:
+        """Renders the unseen messages, newest kept in full.
+
+        A long backlog (say a bot mentioned after a busy afternoon) is cut to
+        the newest ``INBOUND_MAX`` messages within ``INBOUND_CHARS``; the rest
+        are pointed at so the bot can read them with its chat-history tools.
+        """
+        lines: list[str] = []
+        size = 0
+        for msg in reversed(inbound):
             text = cls._quote(session, msg) + msg.content + cls._attachment_lines(session, msg)
             if chat.kind == "dm" and len(inbound) == 1:
                 return text
-            lines.append(f"{sender_name(session, msg)}: {text}")
-        return "\n\n".join(lines)
+            line = f"{sender_name(session, msg)}: {text}"
+            if lines and (len(lines) >= INBOUND_MAX or size + len(line) > INBOUND_CHARS):
+                break
+            lines.append(line)
+            size += len(line)
+        skipped = inbound[: len(inbound) - len(lines)]
+        if skipped:
+            first = inbound[len(skipped)].id
+            lines.append(
+                f"[前面还有 {len(skipped)} 条新消息未列出（#{skipped[0].id}–#{skipped[-1].id}），"
+                f"需要时用 read_chat_history（before_id={first}）或 read_message 查看]"
+            )
+        return "\n\n".join(reversed(lines))
 
     @staticmethod
     def _history(session: Session, member: ChatMember, upto: int) -> tuple[str, int]:

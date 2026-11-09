@@ -166,6 +166,14 @@ def system_prompt(
         info += "\n可操作的仓库：" + "、".join(f"{r.name}（{r.path}）" for r in repos)
     parts.append(f"## 会话信息\n{info}")
     parts.append(
+        "## 查看聊天记录\n你看到的只是发给你的新消息。缺少上下文时（比如有人说「按上面说的」"
+        "「帮他看看」、提到你没见过的文件或结论，或者你是中途被叫进来的），"
+        "先用 team-bot MCP 的工具像翻聊天记录一样自己找，不要猜，也不要急着反问："
+        "search_chat 按关键词查找，read_chat_history 往前翻页，"
+        "read_message 查看某条消息的全文、附件以及其他 Bot 的处理过程（调用了哪些工具、结果如何）。"
+        "找到需要的信息就开工；翻过之后仍然不清楚，再向对方确认。"
+    )
+    parts.append(
         "## 定时任务\n有人让你在将来某个时间或周期性地做事时，调用 team-bot MCP 的"
         " create_schedule 工具（cron 五段式，默认 Asia/Shanghai 时区；instruction 要写成"
         "到时你能独立执行的完整指令），每次运行的结果会发到当前会话。"

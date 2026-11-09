@@ -157,5 +157,38 @@ async def cancel_schedule(schedule_id: int) -> str:
     return await _forward("cancel_schedule", {"schedule_id": schedule_id})
 
 
+@server.tool()
+async def read_chat_history(before_id: int | None = None, limit: int = 20) -> str:
+    """Reads earlier messages of the current chat, like scrolling up.
+
+    Covers the whole chat, including what was said before you joined or before
+    a new topic. Returns up to ``limit`` (max 50) messages older than
+    ``before_id`` (default: the newest), oldest first, each as
+    ``#id time sender: text``; long texts are shortened. Call again with the
+    returned ``before_id`` to keep going back.
+    """
+    return await _forward("read_chat_history", {"before_id": before_id, "limit": limit})
+
+
+@server.tool()
+async def search_chat(query: str, limit: int = 20) -> str:
+    """Finds messages of the current chat containing all the given keywords.
+
+    ``query`` is space-separated keywords (case-insensitive substring match).
+    Use it to locate an earlier request, decision, file or link by name.
+    """
+    return await _forward("search_chat", {"query": query, "limit": limit})
+
+
+@server.tool()
+async def read_message(message_id: int) -> str:
+    """Reads one message of the current chat in full.
+
+    Includes its quote, attachments (with local paths), and for bot replies
+    the process: tool calls with their input and output, and reasoning.
+    """
+    return await _forward("read_message", {"message_id": message_id})
+
+
 if __name__ == "__main__":
     server.run()
