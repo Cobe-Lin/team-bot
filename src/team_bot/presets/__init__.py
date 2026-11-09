@@ -23,6 +23,12 @@ def load_presets(kind: str) -> dict[str, tuple[dict[str, str], str]]:
     return out
 
 
+def preset_avatar(kind: str, key: str) -> Path | None:
+    """The ``presets/<kind>/<key>.png`` shipped as a default avatar, if any."""
+    path = Path(str(resources.files("team_bot.presets").joinpath(kind, f"{key}.png")))
+    return path if path.is_file() else None
+
+
 def preset_plugins() -> dict[str, Path]:
     """Returns ``{name: directory}`` of the plugins under ``presets/plugins``."""
     root = Path(str(resources.files("team_bot.presets").joinpath("plugins")))

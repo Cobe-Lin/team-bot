@@ -285,3 +285,16 @@ def test_update_bot_changes_only_the_fields_given(client, alice, bob, fake, inpr
     assert (bot["harness"], bot["model"]) == ("fake", "m1")
     names = [b["name"] for b in client.get("/api/bots", headers=bob).json() if b["is_owner"]]
     assert names == ["Writer"]
+
+
+def test_tool_bot_ships_a_default_avatar(client, alice):
+    """The 后台助手 shows its preset image until someone uploads another."""
+    bot = tool_bot(client, alice)
+    assert bot["avatar_url"].endswith("p")
+    resp = client.get(bot["avatar_url"])
+    assert resp.status_code == 200 and resp.content.startswith(b"\x89PNG")
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 32
+    files = {"file": ("a.png", png, "image/png")}
+    resp = client.post(f"/api/bots/{bot['id']}/avatar", files=files, headers=alice)
+    assert resp.status_code == 200 and not resp.json()["avatar_url"].endswith("p")
+    assert client.get(resp.json()["avatar_url"]).content == png

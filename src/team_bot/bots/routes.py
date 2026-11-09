@@ -2,6 +2,7 @@
 
 import base64
 from datetime import datetime
+from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, UploadFile, status
@@ -27,7 +28,7 @@ from team_bot.danger.rules import RULES_BY_ID, catalog
 from team_bot.extensions.service import can_read_extension, mounted
 from team_bot.instance.settings import get_setting
 from team_bot.models import Bot, BotEnvBinding, EnvVar, Extension, HarnessAccount, User
-from team_bot.presets import load_presets
+from team_bot.presets import load_presets, preset_avatar
 
 router = APIRouter(prefix="/api/bots", tags=["bots"])
 
@@ -170,7 +171,14 @@ class BotOut(BaseModel):
 
 def avatar_url(bot: Bot) -> str:
     """Returns the cache-busted avatar URL."""
-    return f"/api/bots/{bot.id}/avatar?v={bot.avatar_version}"
+    # A shipped preset avatar gets its own version, so browsers drop a cached identicon.
+    preset = not bot.avatar_file and _preset_avatar(bot)
+    return f"/api/bots/{bot.id}/avatar?v={bot.avatar_version}{'p' if preset else ''}"
+
+
+def _preset_avatar(bot: Bot) -> Path | None:
+    """The default avatar shipped for a system bot, if any."""
+    return preset_avatar("bots", bot.system_kind) if bot.system_kind else None
 
 
 def bot_out(request: Request, session: Session, bot: Bot, user: User) -> BotOut:
@@ -535,6 +543,8 @@ def get_avatar(bot_id: int, request: Request, session: SessionDep) -> Response:
         path = request.app.state.settings.home / "avatars" / bot.avatar_file
         if path.is_file():
             return FileResponse(path, headers=headers)
+    if preset := _preset_avatar(bot):
+        return FileResponse(preset, headers=headers)
     return Response(
         avatars.identicon_svg(f"bot-{bot.id}-{bot.name}"),
         media_type="image/svg+xml",
