@@ -42,6 +42,7 @@ from team_bot.harness.routes import router as harness_router
 from team_bot.instance.settings import get_setting
 from team_bot.instance.settings import router as instance_router
 from team_bot.mailer import Mailer, mailer_from_settings
+from team_bot.projects.clone import Cloner
 from team_bot.projects.routes import router as projects_router
 from team_bot.push.routes import router as push_router
 from team_bot.push.service import Pusher
@@ -70,14 +71,17 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         seed_system_bots(session, _legacy_tool_bot(app, session))
         app.state.broker.cancel_stale(session)
         app.state.skill_jobs.recover(session)
+        app.state.cloner.recover(session)
         recover_interrupted(session)
     loop = asyncio.get_running_loop()
     app.state.hub.bind(loop)
     app.state.runner.bind(loop)
+    app.state.cloner.bind(loop)
     app.state.scheduler.start()
     yield
     app.state.scheduler.shutdown()
     await app.state.skill_jobs.shutdown()
+    await app.state.cloner.shutdown()
     await app.state.installer.aclose()
     await app.state.logins.aclose()
     await app.state.runner.shutdown()
@@ -125,6 +129,7 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
     app.state.skill_jobs = SkillJobRunner(app.state)
     app.state.logins = Logins()
     app.state.server_logins = {}
+    app.state.cloner = Cloner(app.state)
     app.state.github_fetcher = ext_store.fetch_github_tarball
     app.state.hub.listeners.append(app.state.pusher.on_message)
     app.state.runner.approver_factory = app.state.broker.approver

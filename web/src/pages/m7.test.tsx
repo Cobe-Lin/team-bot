@@ -68,11 +68,58 @@ test('projects page quick-creates a project', async () => {
   renderAt('/projects');
   await userEvent.click(await screen.findByRole('button', {name: /新建项目/}));
   const dialog = await screen.findByRole('dialog');
-  await userEvent.type(within(dialog).getByLabelText('名称'), 'shop');
+  await userEvent.type(within(dialog).getByLabelText('项目名称'), 'shop');
+  expect(within(dialog).getByLabelText('目录名')).toHaveValue('shop');
   await userEvent.click(within(dialog).getByRole('button', {name: '创建'}));
   expect(await screen.findByText('/p/shop/shop')).toBeInTheDocument();
   const call = api.mock.calls.find(([u, i]) => u === '/api/projects' && (i as RequestInit).method === 'POST');
-  expect(JSON.parse(String(call![1]!.body))).toMatchObject({name: 'shop'});
+  expect(JSON.parse(String(call![1]!.body))).toMatchObject({name: 'shop', dir: 'shop', repos: []});
+});
+
+test('new project takes a display name, a dir and repo addresses', async () => {
+  const api = mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/projects': () => [200, []],
+    'POST /api/projects': () => [201, project],
+  });
+  renderAt('/projects');
+  await userEvent.click(await screen.findByRole('button', {name: /新建项目/}));
+  const dialog = await screen.findByRole('dialog');
+  await userEvent.type(within(dialog).getByLabelText('项目名称'), '网店 二期');
+  expect(within(dialog).getByLabelText('目录名')).toHaveValue('');
+  await userEvent.type(within(dialog).getByLabelText('目录名'), 'shop2');
+  await userEvent.click(within(dialog).getByRole('button', {name: '添加仓库'}));
+  await userEvent.type(within(dialog).getByLabelText('仓库 1 地址'), 'git@github.com:acme/web-app.git');
+  expect(within(dialog).getByLabelText('仓库 1 目录名')).toHaveAttribute('placeholder', 'web-app');
+  await userEvent.click(within(dialog).getByRole('button', {name: '添加仓库'}));
+  await userEvent.type(within(dialog).getByLabelText('仓库 2 目录名'), 'docs');
+  await userEvent.click(within(dialog).getByRole('button', {name: '创建'}));
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  const call = api.mock.calls.find(([u, i]) => u === '/api/projects' && (i as RequestInit).method === 'POST');
+  expect(JSON.parse(String(call![1]!.body))).toEqual({
+    name: '网店 二期',
+    dir: 'shop2',
+    description: '',
+    path: null,
+    repos: [
+      {url: 'git@github.com:acme/web-app.git', name: null},
+      {url: null, name: 'docs'},
+    ],
+  });
+});
+
+test('failed clones show the reason and can be retried', async () => {
+  const failed = {...project, repos: [{id: 9, name: 'app', path: '/p/shop/app', is_git: false, url: 'https://x.com/o/app.git', status: 'failed', error: 'fatal: repository not found'}]};
+  const api = mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/projects': () => [200, [failed]],
+    'POST /api/projects/5/repos/9/clone': () => [200, {...failed.repos[0], status: 'cloning', error: null}],
+  });
+  renderAt('/projects');
+  expect(await screen.findByText('fatal: repository not found')).toBeInTheDocument();
+  expect(screen.getByText('clone 失败')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', {name: '重试 clone app'}));
+  await waitFor(() => expect(api.mock.calls.some(([u]) => u === '/api/projects/5/repos/9/clone')).toBe(true));
 });
 
 test('group chat binds a repo and autocompletes mentions', async () => {

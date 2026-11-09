@@ -27,8 +27,148 @@ def test_quick_create_project_with_git(client, alice, tmp_path):
 
     resp = client.post("/api/projects", json={"name": "shop"}, headers=alice)
     assert resp.status_code == 409
-    resp = client.post("/api/projects", json={"name": "../evil"}, headers=alice)
+    resp = client.post("/api/projects", json={"name": "../evil", "dir": "../evil"}, headers=alice)
     assert resp.json()["detail"] == "invalid_name"
+    # A display name that is not directory-safe needs an explicit dir.
+    resp = client.post("/api/projects", json={"name": "网店 二期"}, headers=alice)
+    assert resp.json()["detail"] == "dir_required"
+
+
+def test_project_name_and_dir_are_separate(client, alice, bob, tmp_path):
+    project = make_project(client, alice, name="网店 二期", dir="shop2")
+    assert project["name"] == "网店 二期"
+    assert Path(project["path"]) == (tmp_path / "projects" / "shop2").resolve()
+    # Directories are unique across users; names only per owner.
+    resp = client.post("/api/projects", json={"name": "x", "dir": "shop2"}, headers=bob)
+    assert resp.status_code == 409 and resp.json()["detail"] == "dir_exists"
+    make_project(client, bob, name="网店 二期", dir="bob-shop")
+
+    pid = project["id"]
+    resp = client.patch(f"/api/projects/{pid}", json={"name": "网店三期"}, headers=alice)
+    assert resp.status_code == 200 and resp.json()["name"] == "网店三期"
+    assert resp.json()["path"] == project["path"]
+
+
+def _fake_clone(calls):
+    async def clone(url, dest):
+        calls.append(url)
+        if "broken" in url:
+            raise RuntimeError("fatal: repository not found")
+        (dest / ".git").mkdir(parents=True)
+
+    return clone
+
+
+def test_create_project_with_several_repos(client, alice, tmp_path):
+    calls = []
+    client.app.state.cloner.clone = _fake_clone(calls)
+    project = make_project(
+        client,
+        alice,
+        name="商城",
+        dir="mall",
+        repos=[
+            {"url": "https://github.com/acme/web-app.git"},
+            {"url": "git@github.com:acme/api.git", "name": "backend"},
+            {"name": "docs"},
+        ],
+    )
+    root = Path(project["path"])
+    assert not (root / ".git").exists()
+    repos = {r["name"]: r for r in project["repos"]}
+    assert set(repos) == {"web-app", "backend", "docs"}
+    assert repos["web-app"]["status"] == "cloning"
+    assert repos["docs"]["status"] == "ready" and repos["docs"]["is_git"]
+
+    client.portal.call(client.app.state.cloner.drain)
+    repos = {
+        r["name"]: r
+        for r in client.get(f"/api/projects/{project['id']}", headers=alice).json()["repos"]
+    }
+    assert repos["web-app"]["status"] == "ready" and repos["web-app"]["is_git"]
+    assert repos["backend"]["url"] == "git@github.com:acme/api.git"
+    assert (root / "backend" / ".git").exists()
+    assert sorted(calls) == ["git@github.com:acme/api.git", "https://github.com/acme/web-app.git"]
+    assert not [p for p in root.iterdir() if p.name.startswith(".team-bot-clone")]
+
+
+def test_bad_repo_leaves_no_project(client, alice, tmp_path):
+    for repos, code in [
+        ([{"url": "https://user:token@github.com/a/b.git"}], "repo_url_has_secret"),
+        ([{"url": "ext::sh -c touch% /tmp/x"}], "invalid_repo_url"),
+        ([{"url": "file:///etc"}], "invalid_repo_url"),
+        ([{"url": "/srv/code"}], "invalid_repo_url"),
+        ([{"url": "--upload-pack=x"}], "invalid_repo_url"),
+        ([{"name": "a"}, {"url": "https://x.com/o/a.git"}], "duplicate_repo"),
+        ([{}], "repo_name_required"),
+    ]:
+        resp = client.post(
+            "/api/projects", json={"name": "p", "dir": "p", "repos": repos}, headers=alice
+        )
+        assert resp.status_code in (409, 422) and resp.json()["detail"] == code, (repos, resp.text)
+    assert not (tmp_path / "projects" / "p").exists()
+    assert client.get("/api/projects", headers=alice).json() == []
+
+
+def test_clone_failure_and_retry(client, alice):
+    calls = []
+    client.app.state.cloner.clone = _fake_clone(calls)
+    project = make_project(client, alice)
+    pid = project["id"]
+    resp = client.post(
+        f"/api/projects/{pid}/repos", json={"url": "https://example.com/broken.git"}, headers=alice
+    )
+    assert resp.status_code == 201 and resp.json()["status"] == "cloning"
+    rid = resp.json()["id"]
+    client.portal.call(client.app.state.cloner.drain)
+    repo = next(
+        r
+        for r in client.get(f"/api/projects/{pid}", headers=alice).json()["repos"]
+        if r["id"] == rid
+    )
+    assert repo["status"] == "failed" and "not found" in repo["error"]
+    assert not Path(repo["path"]).exists()
+
+    other = project["repos"][0]["id"]
+    resp = client.post(f"/api/projects/{pid}/repos/{other}/clone", headers=alice)
+    assert resp.status_code == 409
+
+    async def ok(url, dest):
+        (dest / ".git").mkdir(parents=True)
+
+    client.app.state.cloner.clone = ok
+    resp = client.post(f"/api/projects/{pid}/repos/{rid}/clone", headers=alice)
+    assert resp.status_code == 200 and resp.json()["status"] == "cloning"
+    client.portal.call(client.app.state.cloner.drain)
+    repo = next(
+        r
+        for r in client.get(f"/api/projects/{pid}", headers=alice).json()["repos"]
+        if r["id"] == rid
+    )
+    assert repo["status"] == "ready" and repo["error"] is None and repo["is_git"]
+
+
+def test_recover_marks_interrupted_clones_failed(client, alice):
+    from team_bot.models import Repo
+
+    project = make_project(client, alice)
+    state = client.app.state
+    with state.session_factory() as session:
+        repo = Repo(
+            project_id=project["id"],
+            name="half",
+            path=str(Path(project["path"]) / "half"),
+            url="https://x.com/o/half.git",
+            status="cloning",
+        )
+        session.add(repo)
+        session.commit()
+        staging = Path(project["path"]) / f".team-bot-clone-{repo.id}"
+        staging.mkdir()
+        state.cloner.recover(session)
+        session.refresh(repo)
+        assert repo.status == "failed" and repo.error
+    assert not staging.exists()
 
 
 def test_repos_add_and_path_rules(client, alice, bob, tmp_path):

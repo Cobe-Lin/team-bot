@@ -13,7 +13,9 @@ class Project(Base):
 
     Attributes:
         owner_id: Creator, who manages repos and project-scoped settings.
-        path: Absolute project root, by default ``~/.team-bot/projects/<name>``.
+        name: Display name; any text, unique per owner.
+        path: Absolute project root, by default ``~/.team-bot/projects/<dir>``
+            where the directory name is chosen separately from ``name``.
         danger_config: Project-level danger rule overrides, see ``danger.py``.
     """
 
@@ -34,6 +36,9 @@ class Repo(Base):
 
     Attributes:
         path: Absolute path on the server.
+        url: Remote it was cloned from, when added by address.
+        status: ``ready``, or ``cloning`` / ``failed`` while a clone runs or
+            after it failed (``error`` says why).
     """
 
     __tablename__ = "repos"
@@ -45,4 +50,7 @@ class Repo(Base):
     )
     name: Mapped[str] = mapped_column(String(64))
     path: Mapped[str] = mapped_column(String(1024))
+    url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="ready", server_default="ready")
+    error: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)

@@ -114,7 +114,10 @@ def test_history_pages_backwards_and_stays_in_the_chat(client, alice, bob, fake)
 
     # Another chat's messages are out of reach.
     other = make_group(
-        client, bob, make_project(client, bob)["id"], bot_ids=[make_bot(client, bob)["id"]]
+        client,
+        bob,
+        make_project(client, bob, name="bobs")["id"],
+        bot_ids=[make_bot(client, bob)["id"]],
     )
     secret = send(client, bob, other["id"], "别人的群消息")
     out = _ask(

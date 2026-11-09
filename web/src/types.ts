@@ -103,6 +103,11 @@ export interface Repo {
   name: string;
   path: string;
   is_git: boolean;
+  /** Remote address when the repo was cloned. */
+  url?: string | null;
+  /** `cloning` while a background clone runs; `failed` keeps the reason in `error`. */
+  status?: 'ready' | 'cloning' | 'failed';
+  error?: string | null;
 }
 
 /** A danger rule from the built-in catalog. */
