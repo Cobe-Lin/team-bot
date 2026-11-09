@@ -205,11 +205,20 @@ class Catalog:
 
 @dataclass(frozen=True)
 class DriverStatus:
-    """Whether a driver's CLI is usable on this machine."""
+    """Whether a driver's CLI is usable on this machine.
+
+    Attributes:
+        available: The CLI runs.
+        version: First line of its version output.
+        detail: Path of the CLI, or why it is unavailable.
+        found: The executable is on PATH, even if it does not run; such a CLI
+            needs repairing rather than installing.
+    """
 
     available: bool
     version: str | None = None
     detail: str = ""
+    found: bool = False
 
 
 class HarnessDriver(Protocol):

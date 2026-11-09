@@ -6,19 +6,39 @@ group chats, and let them work directly in your repos using the agent CLIs you a
 
 > Status: early development. See [docs/design.md](docs/design.md) for the v1 design.
 
-## Quick start (development)
+## Quick start
 
-Requirements: [uv](https://docs.astral.sh/uv/), Node 24+, pnpm.
+Requirements: macOS or Linux, Node.js 20+ (the installer uses Homebrew to add it when
+missing). Everything else is installed for you.
 
 ```sh
-uv sync                      # backend dependencies
-pnpm -C web install          # frontend dependencies
-pnpm -C web build            # build the UI served by the backend
-uv run team-bot start        # http://127.0.0.1:8765
+git clone <this repo> team-bot && cd team-bot
+./scripts/install.sh         # installs uv if needed, the `team-bot` command, and the UI
+team-bot start               # http://127.0.0.1:8765; the first account becomes the admin
 ```
 
-Frontend hot reload: run `uv run team-bot start` and `pnpm -C web dev` (http://127.0.0.1:5173,
-proxies `/api` to the backend).
+`team-bot start` builds the web UI by itself whenever it is missing or older than its
+sources (pass `--no-build` to skip), so after a `git pull` just start it again.
+`team-bot doctor` checks Python, Node.js, the UI build and every harness, and says how to fix
+what is missing.
+
+### Installing harnesses
+
+Bots run on agent CLIs installed on the server ("harnesses"): Claude Code, Codex, Gemini CLI,
+Qwen Code, OpenCode, Kimi Code, DeepSeek Harness (`dsh`), CodeBuddy Code and ZCode. At least
+one is needed. An admin can install any missing one from **实例设置 → Harness** (instance
+settings): click 安装 (install) and team-bot runs its `npm install -g …` on the server, showing
+the log, then the one sign-in step left for that CLI (for example running `claude` once, or
+setting `DEEPSEEK_API_KEY`). The bot editor offers the same button when the selected harness is
+not installed yet. If npm cannot write its global directory, the page explains how to fix it.
+
+### Development
+
+```sh
+uv sync && pnpm -C web install
+uv run team-bot start        # backend on :8765
+pnpm -C web dev              # UI with hot reload on :5173, proxies /api to the backend
+```
 
 ## Configuration
 

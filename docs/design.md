@@ -79,9 +79,11 @@
 |---|---|---|---|
 | claude | Claude Agent SDK（Python）驱动 `claude` CLI | SDK session id / `--resume` | `can_use_tool` 回调 → broker |
 | codex | `codex app-server`（stdio JSON-RPC） | codex thread id | app-server 发来的 approval 请求 → broker；沙箱 `workspace-write` |
-| acp | Agent Client Protocol（stdio JSON-RPC），覆盖 gemini / qwen / opencode 等 | ACP session id | `session/request_permission` → broker |
+| acp | Agent Client Protocol（stdio JSON-RPC），覆盖 gemini / qwen / opencode / kimi / deepseek（`dsh acp`）/ codebuddy / zcode | ACP session id | `session/request_permission` → broker |
 
 - 启动时探测本机已安装 CLI 及登录状态；下拉只列可用 harness，不可用的置灰并给出原因。
+- 一键安装：每个内置驱动有固定的安装配方（`harness/install.py`，均为 `npm install -g <包>`，不拼接用户输入）。管理员在「实例设置 → Harness」或 Bot 编辑页点安装，服务器后台执行并保留日志，前端轮询进度；完成后重新探测，并提示剩余的登录步骤。没有 npm、EACCES、装完仍不在 PATH 等情况给出具体修复建议。
+- 安装与启动：`scripts/install.sh` 一条命令装好 uv、`team-bot` 命令与前端；`team-bot start` 在前端缺失或源码更新时自动构建；`team-bot doctor` 体检环境与各 harness。
 - 模型列表与思考强度按驱动提供（claude：模型 + thinking 档位；codex：模型 + reasoning effort；acp：取 agent 声明的配置项）。
 - 驱动统一输出规范化事件流（文本增量、工具调用、审批请求、完成、错误），按会话记录为 NDJSON，便于回放与调试。
 - 统一接口 `HarnessDriver`，预留 HarnessRouter 后端。

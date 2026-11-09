@@ -9,6 +9,7 @@ import {Link, useNavigate, useParams} from 'react-router';
 import {useAuth} from '../auth';
 import {BotSchedules} from '../components/BotSchedules';
 import {DangerRulesEditor} from '../components/DangerRules';
+import {HarnessInstallHint} from '../components/HarnessList';
 import {Icon} from '../components/icons';
 import {Markdown} from '../components/Markdown';
 import {Badge, Button, Card, Loading, Notice, PageHeader, Select, TextArea, TextInput, Toggle} from '../components/ui';
@@ -588,7 +589,7 @@ export function BotEditorPage() {
           />
         </Section>
 
-        <Section title="运行时" hint="Bot 通过服务器上已安装并登录的 CLI 运行。">
+        <Section title="运行时" hint="Bot 通过服务器上已安装并登录的 CLI 运行；未安装的可以一键安装。">
           <Select
             label="Harness"
             value={form.harness}
@@ -596,9 +597,13 @@ export function BotEditorPage() {
             options={(harnesses.data ?? [{name: form.harness, label: form.harness, available: true} as Harness]).map((h) => ({
               value: h.name,
               label: h.available ? `${h.label}${h.version ? ` · ${h.version}` : ''}` : `${h.label}（未安装）`,
-              disabled: !h.available,
+              // Missing ones stay selectable when they can be installed right here.
+              disabled: !h.available && !h.install_command,
             }))}
           />
+          {harnesses.data && (
+            <HarnessInstallHint harnesses={harnesses.data} selected={form.harness} onChanged={harnesses.reload} />
+          )}
           <div className="grid gap-x-4 sm:grid-cols-2">
             <Select
               label="模型"

@@ -328,7 +328,7 @@ def test_known_acp_agents_include_kimi_deepseek_zcode_codebuddy(monkeypatch, tmp
     monkeypatch.setattr(acp.shutil, "which", lambda b: f"/bin/{b}")
     drivers = {d.name: d for d in acp.known_acp_drivers()}
     assert drivers["kimi"].argv == ["kimi", "acp"]
-    assert drivers["deepseek"].argv == ["deepseek", "serve", "--acp"]
+    assert drivers["deepseek"].argv == ["dsh", "acp"]
     assert drivers["zcode"].argv == ["zcode-acp-server"]
     assert drivers["zcode"].version_argv == ["zcode", "--version"]
     assert drivers["zcode"].session_catalog and drivers["zcode"].env == {"ZCODE_ACP_MODE": "build"}

@@ -1,8 +1,8 @@
 """Driver for agents speaking the Agent Client Protocol (ACP) over stdio.
 
 ACP agents include ``gemini --experimental-acp``, ``qwen --acp``,
-``opencode acp``, ``kimi acp`` (Kimi Code), ``deepseek serve --acp``
-(DeepSeek-TUI), ``codebuddy --acp`` (Tencent CodeBuddy Code, the agent inside
+``opencode acp``, ``kimi acp`` (Kimi Code), ``dsh acp``
+(DeepSeek Harness), ``codebuddy --acp`` (Tencent CodeBuddy Code, the agent inside
 WorkBuddy) and ``zcode-acp-server`` (community bridge for Zhipu ZCode).
 The bot's system prompt is prepended to the first prompt of a session, since
 ACP has no system-prompt field.
@@ -88,7 +88,14 @@ def _known_agents() -> list[dict]:
         {"name": "qwen", "label": "Qwen Code", "command": "qwen --acp"},
         {"name": "opencode", "label": "OpenCode", "command": "opencode acp"},
         {"name": "kimi", "label": "Kimi Code", "command": "kimi acp"},
-        {"name": "deepseek", "label": "DeepSeek TUI", "command": "deepseek serve --acp"},
+        {
+            "name": "deepseek",
+            "label": "DeepSeek Harness",
+            # The automation-only ACP server; it offers model and reasoning
+            # effort as session config options.
+            "command": "dsh acp",
+            "session_catalog": True,
+        },
         {
             "name": "codebuddy",
             "label": "CodeBuddy Code（WorkBuddy）",
@@ -111,6 +118,17 @@ def _known_agents() -> list[dict]:
     ]
 
 
+def _flatten(options: list) -> list[dict]:
+    """Select options with ACP option groups (``{group, options}``) expanded."""
+    out: list[dict] = []
+    for o in options:
+        if isinstance(o, dict) and isinstance(o.get("options"), list):
+            out.extend(x for x in o["options"] if isinstance(x, dict))
+        elif isinstance(o, dict):
+            out.append(o)
+    return out
+
+
 def _config_options(session: dict) -> dict[str, dict]:
     """Model and effort selectors from a ``session/new`` result.
 
@@ -131,8 +149,8 @@ def _config_options(session: dict) -> dict[str, dict]:
         if role and role not in found and opt.get("type") == "select":
             choices = [
                 (str(o["value"]), str(o.get("name") or o["value"]))
-                for o in opt.get("options") or []
-                if isinstance(o, dict) and "value" in o
+                for o in _flatten(opt.get("options") or [])
+                if "value" in o
             ]
             if choices:
                 found[role] = {
@@ -286,7 +304,9 @@ class AcpDriver:
         else:
             status = await probe_cli(*self.version_argv)
         if not status.available and self.install_hint:
-            return DriverStatus(False, status.version, f"{status.detail}。{self.install_hint}")
+            return DriverStatus(
+                False, status.version, f"{status.detail}。{self.install_hint}", status.found
+            )
         return status
 
     async def catalog(self) -> Catalog:

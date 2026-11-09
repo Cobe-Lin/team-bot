@@ -20,6 +20,7 @@ API_KEY_ENV = {
     "claude": "ANTHROPIC_API_KEY",
     "codex": "OPENAI_API_KEY",
     "gemini": "GEMINI_API_KEY",
+    "deepseek": "DEEPSEEK_API_KEY",
 }
 """Environment variable each harness reads its API key from."""
 

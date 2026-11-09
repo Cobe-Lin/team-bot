@@ -24,11 +24,25 @@ async def probe_cli(binary: str, *args: str, timeout: float = 10) -> DriverStatu
         proc = await asyncio.create_subprocess_exec(
             path,
             *args,
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
         )
+    except OSError as exc:
+        return DriverStatus(False, detail=f"{path} 无法运行：{exc}", found=True)
+    try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout)
-    except (OSError, TimeoutError) as exc:
-        return DriverStatus(False, detail=f"`{binary}` failed to start: {exc}")
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        cmd = " ".join([binary, *args])
+        return DriverStatus(
+            False, detail=f"找到了 {path}，但 `{cmd}` {timeout:g} 秒内没有响应", found=True
+        )
     lines = out.decode(errors="replace").strip().splitlines()
-    return DriverStatus(proc.returncode == 0, version=lines[0] if lines else None, detail=path)
+    version = lines[0] if lines else None
+    if proc.returncode != 0:
+        return DriverStatus(
+            False, version, f"找到了 {path}，但运行失败（退出码 {proc.returncode}）", found=True
+        )
+    return DriverStatus(True, version=version, detail=path, found=True)

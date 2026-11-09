@@ -158,6 +158,25 @@ export interface Harness {
   efforts: {id: string; label: string}[];
   default_model: string | null;
   default_effort: string | null;
+  /** The CLI is on PATH; with `available` false it is present but does not run. */
+  found?: boolean;
+  /** Command the install button runs; `null` when it can't be installed from the UI. */
+  install_command?: string | null;
+  /** What to do after installing (log in, set an API key). */
+  login_hint?: string | null;
+  /** Latest install job since the server started. */
+  install?: HarnessInstall | null;
+}
+
+/** An install run of a harness CLI on the server. */
+export interface HarnessInstall {
+  name: string;
+  command: string;
+  status: 'running' | 'succeeded' | 'failed';
+  log: string[];
+  error: string | null;
+  started_at: number;
+  finished_at: number | null;
 }
 
 /** Instance-wide admin settings. */

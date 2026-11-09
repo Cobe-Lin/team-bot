@@ -154,6 +154,45 @@ def test_parse_session_catalog_legacy_models():
     assert parse_session_catalog({}).default_model == "default"
 
 
+def test_parse_session_catalog_grouped_options():
+    """DeepSeek Harness nests its models in ACP option groups."""
+    from team_bot.harness.acp import parse_session_catalog
+
+    flash, pro = '["ds","v4-flash"]', '["ds","v4-pro"]'
+    cat = parse_session_catalog(
+        {
+            "configOptions": [
+                {
+                    "id": "model",
+                    "category": "model",
+                    "type": "select",
+                    "currentValue": flash,
+                    "options": [
+                        {
+                            "group": "ds",
+                            "name": "DeepSeek",
+                            "options": [
+                                {"value": flash, "name": "V4 Flash"},
+                                {"value": pro, "name": "V4 Pro"},
+                            ],
+                        }
+                    ],
+                },
+                {
+                    "id": "reasoning_effort",
+                    "category": "thought_level",
+                    "type": "select",
+                    "currentValue": "high",
+                    "options": [{"value": "off", "name": "Off"}, {"value": "high", "name": "High"}],
+                },
+            ]
+        }
+    )
+    assert [(o.id, o.label) for o in cat.models] == [(flash, "V4 Flash"), (pro, "V4 Pro")]
+    assert cat.default_model == flash
+    assert [o.id for o in cat.efforts] == ["off", "high"] and cat.default_effort == "high"
+
+
 async def test_registry_describe():
     reg = HarnessRegistry([FakeDriver()])
     [info] = await reg.describe()

@@ -34,6 +34,7 @@ from team_bot.extensions.jobs import SkillJobRunner
 from team_bot.extensions.jobs import router as skill_jobs_router
 from team_bot.extensions.routes import router as extensions_router
 from team_bot.extensions.service import seed_extension_presets
+from team_bot.harness.install import Installer
 from team_bot.harness.registry import default_registry
 from team_bot.harness.routes import router as harness_router
 from team_bot.instance.settings import router as instance_router
@@ -63,6 +64,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
     app.state.scheduler.shutdown()
     await app.state.skill_jobs.shutdown()
+    await app.state.installer.aclose()
     await app.state.runner.shutdown()
 
 
@@ -96,6 +98,7 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
     app.state.mailer = mailer or mailer_from_settings(settings)
     app.state.cipher = Cipher(load_master_key(settings.encryption_key, settings.home))
     app.state.harnesses = default_registry(fake=settings.fake_harness)
+    app.state.installer = Installer()
     app.state.image_generator = generate_image
     app.state.hub = Hub()
     app.state.runner = ChatRunner(app.state)
