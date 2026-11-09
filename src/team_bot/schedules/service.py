@@ -29,8 +29,57 @@ class ParseError(Exception):
     """The description could not be turned into a schedule."""
 
 
+WEEKDAYS = ("sun", "mon", "tue", "wed", "thu", "fri", "sat")
+"""Day names in standard cron order: 0 (and 7) is Sunday."""
+
+
+def _weekday(token: str) -> int:
+    token = token.strip().lower()
+    if token in WEEKDAYS:
+        return WEEKDAYS.index(token)
+    if token.isdigit() and int(token) <= 7:
+        return int(token) % 7
+    raise ValueError(f"invalid day of week {token!r}")
+
+
+def cron_weekdays(field: str) -> str:
+    """Rewrites a standard cron day-of-week field as explicit day names.
+
+    APScheduler 3 numbers weekdays from Monday (0 = Monday), while crontab,
+    the UI and the models that write schedules count from Sunday (0 = Sunday,
+    1 = Monday). Passing numbers straight through would move every task a
+    day later, so ``1`` becomes ``mon`` here.
+
+    Raises:
+        ValueError: If the field is not a valid day-of-week expression.
+    """
+    if field in ("*", "?"):
+        return "*"
+    days: set[int] = set()
+    for part in field.split(","):
+        spec, _, step_text = part.partition("/")
+        step = int(step_text) if step_text.isdigit() and int(step_text) > 0 else None
+        if step_text and step is None:
+            raise ValueError(f"invalid step in {part!r}")
+        if spec == "*":
+            first, last = 0, 6
+        elif "-" in spec:
+            start, end = spec.split("-", 1)
+            first, last = _weekday(start), _weekday(end)
+            if end.strip() == "7":
+                last = 7
+        else:
+            first = last = _weekday(spec)
+            if step:
+                last = 6
+        if last < first:
+            last += 7  # wraps past Saturday, e.g. ``sat-sun`` or ``5-1``
+        days.update(day % 7 for day in range(first, last + 1, step or 1))
+    return ",".join(WEEKDAYS[day] for day in sorted(days))
+
+
 def make_trigger(cron: str, timezone: str) -> CronTrigger:
-    """Builds a cron trigger.
+    """Builds a cron trigger from a standard five-field crontab expression.
 
     Raises:
         ValueError: If the expression or time zone is invalid.
@@ -39,9 +88,18 @@ def make_trigger(cron: str, timezone: str) -> CronTrigger:
         zone = ZoneInfo(timezone)
     except (ZoneInfoNotFoundError, ValueError) as exc:
         raise ValueError(f"unknown time zone {timezone}") from exc
-    if len(cron.split()) != 5:
+    fields = cron.split()
+    if len(fields) != 5:
         raise ValueError("cron must have five fields")
-    return CronTrigger.from_crontab(cron, timezone=zone)
+    minute, hour, day, month, weekday = fields
+    return CronTrigger(
+        minute=minute,
+        hour=hour,
+        day=day,
+        month=month,
+        day_of_week=cron_weekdays(weekday),
+        timezone=zone,
+    )
 
 
 def next_run(cron: str, timezone: str) -> datetime | None:

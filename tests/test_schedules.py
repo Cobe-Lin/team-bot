@@ -229,3 +229,39 @@ def test_bot_schedules_hidden_for_private_bots(client, alice, bob, fake):
     create(client, bob, bot_id=bot["id"])
     (s,) = client.get(f"/api/bots/{bot['id']}/schedules", headers=bob).json()
     assert s["owner_name"] == "Bob" and s["can_manage"] is True
+
+
+@pytest.mark.parametrize(
+    ("cron", "expected"),
+    [
+        ("0 12 * * 1", "2026-11-09 12:00 Monday"),
+        ("0 18 * * 5", "2026-11-13 18:00 Friday"),
+        ("0 9 * * 0", "2026-11-15 09:00 Sunday"),
+        ("0 9 * * 7", "2026-11-15 09:00 Sunday"),
+        ("30 8 * * 1-5", "2026-11-09 08:30 Monday"),
+        ("0 10 * * 6,0", "2026-11-14 10:00 Saturday"),
+        ("0 10 * * sat-sun", "2026-11-14 10:00 Saturday"),
+    ],
+)
+def test_cron_weekdays_count_from_sunday(cron, expected):
+    """Standard cron numbers weekdays from Sunday; APScheduler from Monday."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from team_bot.schedules.service import make_trigger
+
+    zone = ZoneInfo("Asia/Shanghai")
+    sunday = datetime(2026, 11, 8, 13, 0, tzinfo=zone)
+    fire = make_trigger(cron, "Asia/Shanghai").get_next_fire_time(None, sunday)
+    assert f"{fire.astimezone(zone):%Y-%m-%d %H:%M %A}" == expected
+
+
+def test_cron_weekday_field_rejects_garbage():
+    from team_bot.schedules.service import cron_weekdays
+
+    assert cron_weekdays("*") == "*"
+    assert cron_weekdays("*/2") == "sun,tue,thu,sat"
+    assert cron_weekdays("5-1") == "sun,mon,fri,sat"
+    for bad in ("8", "mon-", "x", "1/0"):
+        with pytest.raises(ValueError):
+            cron_weekdays(bad)
