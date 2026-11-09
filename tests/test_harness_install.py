@@ -80,6 +80,37 @@ def test_failed_install_explains_why(client, alice):
     assert _wait(client, alice)["error"] == "还需要桌面端"
 
 
+def test_post_install_step_runs_and_can_fail(client, alice):
+    driver = _Missing()
+    _setup(client, [sys.executable, "-c", "pass"], driver)
+
+    async def fetch(job, registry):
+        job.add("fetched the extra CLI")
+        driver.installed = True
+        registry.replace(driver)
+
+    client.app.state.installer = Installer(
+        {"fake": Recipe((sys.executable, "-c", "pass"), "login", then=fetch)}
+    )
+    client.post("/api/harnesses/fake/install", headers=alice)
+    job = _wait(client, alice)
+    assert job["status"] == "succeeded" and "fetched the extra CLI" in job["log"]
+
+    async def broken(job, registry):
+        raise RuntimeError("下载 ZCode 失败：offline")
+
+    client.app.state.installer = Installer(
+        {"fake": Recipe((sys.executable, "-c", "pass"), "login", then=broken)}
+    )
+    client.post("/api/harnesses/fake/install", headers=alice)
+    assert _wait(client, alice)["error"] == "下载 ZCode 失败：offline"
+
+
+def test_zcode_recipe_fetches_its_cli():
+    assert install_module.RECIPES["zcode"].then is not None
+    assert "zcode login" in install_module.RECIPES["zcode"].login
+
+
 def test_missing_npm_asks_for_node(client, alice, monkeypatch):
     _setup(client, ["npm", "install", "-g", "x"])
     monkeypatch.setattr(install_module.shutil, "which", lambda _: None)

@@ -28,6 +28,11 @@ class HarnessRegistry:
         """Returns the driver named ``name``, if registered."""
         return self._drivers.get(name)
 
+    def replace(self, driver: HarnessDriver) -> None:
+        """Registers ``driver`` in place of the one with the same name."""
+        self._drivers[driver.name] = driver
+        self._cache = None
+
     def names(self) -> list[str]:
         """Returns registered driver names."""
         return list(self._drivers)

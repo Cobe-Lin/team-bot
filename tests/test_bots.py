@@ -326,6 +326,7 @@ def test_known_acp_agents_include_kimi_deepseek_zcode_codebuddy(monkeypatch, tmp
     from team_bot.harness.base import TurnRequest
 
     monkeypatch.setattr(acp.shutil, "which", lambda b: f"/bin/{b}")
+    monkeypatch.delenv("ZCODE_BIN", raising=False)
     drivers = {d.name: d for d in acp.known_acp_drivers()}
     assert drivers["kimi"].argv == ["kimi", "acp"]
     assert drivers["deepseek"].argv == ["dsh", "acp"]
@@ -347,9 +348,19 @@ def test_zcode_falls_back_to_the_desktop_app_cli(monkeypatch, tmp_path):
     bundled.write_text("")
     monkeypatch.delenv("ZCODE_BIN", raising=False)
     monkeypatch.setattr(acp, "ZCODE_BUNDLED", bundled)
+    monkeypatch.setattr(acp.zcode_cli, "HOME", tmp_path / "none")
     monkeypatch.setattr(acp.shutil, "which", lambda b: None if b == "zcode" else f"/bin/{b}")
     zcode = next(d for d in acp.known_acp_drivers() if d.name == "zcode")
     assert zcode.version_argv == ["node", str(bundled), "--version"]
+    assert "ZCODE_BIN" in zcode.env
+
+    # No desktop app: the CLI team-bot unpacked on a Linux server.
+    monkeypatch.setattr(acp, "ZCODE_BUNDLED", tmp_path / "missing.cjs")
+    server = tmp_path / "share"
+    (server / "glm").mkdir(parents=True)
+    (server / "glm" / "zcode.cjs").write_text("")
+    monkeypatch.setattr(acp.zcode_cli, "HOME", server)
+    assert acp.zcode_driver().env["ZCODE_BIN"] == str(server / "glm" / "zcode.cjs")
 
 
 def test_zcode_honors_zcode_bin(monkeypatch):

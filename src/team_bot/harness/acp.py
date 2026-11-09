@@ -20,6 +20,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 from team_bot import __version__
+from team_bot.harness import zcode_cli
 from team_bot.harness.base import (
     Approver,
     Catalog,
@@ -63,8 +64,8 @@ CODEBUDDY_HINT = (
     "再运行一次 codebuddy 用 WorkBuddy 同一账号登录"
 )
 ZCODE_HINT = (
-    "安装 ZCode ACP 桥：npm i -g zcode-acp-server。它还要用 ZCode 桌面端自带的 CLI 和登录；"
-    "没有桌面端的服务器上，把 ZCode 的 zcode.cjs 路径写进环境变量 ZCODE_BIN 后重启 team-bot"
+    "在系统设置里一键安装 ZCode（或 npm i -g zcode-acp-server；Linux 服务器会自动下载官方 CLI），"
+    "再在服务器终端运行 zcode login 登录；macOS 上先安装并登录 ZCode 桌面端"
 )
 
 
@@ -78,23 +79,38 @@ _INIT_PARAMS = {
 }
 
 
-def _zcode_version_cmd() -> str:
-    """Finds the ZCode CLI the way the bridge does.
+def find_zcode_cli() -> str | None:
+    """The ZCode CLI the bridge should use, found the way the bridge does.
 
-    Order: ``ZCODE_BIN``, then ``zcode`` on PATH, then the CLI bundled with
-    ZCode.app. A ``.cjs``/``.js`` file runs through ``node``.
+    Order: ``ZCODE_BIN``, ``zcode`` on PATH, the CLI inside ZCode.app, then
+    the one team-bot unpacks on Linux servers (see :mod:`zcode_cli`).
     """
     custom = os.environ.get("ZCODE_BIN", "").strip()
     if custom:
-        run = "node " if custom.endswith((".cjs", ".js")) else ""
-        return f"{run}{shlex.quote(custom)} --version"
-    if shutil.which("zcode") is None and ZCODE_BUNDLED.is_file() and shutil.which("node"):
-        return f"node {shlex.quote(str(ZCODE_BUNDLED))} --version"
-    return "zcode --version"
+        return custom
+    if shutil.which("zcode"):
+        return "zcode"
+    for path in (ZCODE_BUNDLED, zcode_cli.cli_path()):
+        if path.is_file():
+            return str(path)
+    return None
+
+
+def _zcode_version_cmd(cli: str | None) -> str:
+    """Prints the CLI version; a ``.cjs``/``.js`` file runs through ``node``."""
+    if cli is None:
+        return "zcode --version"
+    run = "node " if cli.endswith((".cjs", ".js")) else ""
+    return f"{run}{shlex.quote(cli)} --version"
 
 
 def _known_agents() -> list[dict]:
     """Constructor arguments for every ACP agent team-bot can launch."""
+    zcode = find_zcode_cli()
+    zcode_env = {"ZCODE_ACP_MODE": "build"}
+    if zcode and zcode != "zcode":
+        # The bridge finds ZCode.app by itself but not team-bot's Linux install.
+        zcode_env["ZCODE_BIN"] = zcode
     return [
         {"name": "gemini", "label": "Gemini CLI", "command": "gemini --experimental-acp"},
         {"name": "qwen", "label": "Qwen Code", "command": "qwen --acp"},
@@ -120,12 +136,12 @@ def _known_agents() -> list[dict]:
             "name": "zcode",
             "label": "ZCode",
             "command": "zcode-acp-server",
-            "version_cmd": _zcode_version_cmd(),
+            "version_cmd": _zcode_version_cmd(zcode),
             "install_hint": ZCODE_HINT,
             "session_catalog": True,
             # The bridge defaults to "yolo", which never asks permission and so
             # bypasses team-bot's danger approvals. "build" asks before tools.
-            "env": {"ZCODE_ACP_MODE": "build"},
+            "env": zcode_env,
         },
     ]
 
@@ -549,3 +565,8 @@ def _int(value: object) -> int | None:
 def known_acp_drivers() -> list[AcpDriver]:
     """Returns drivers for the ACP agents team-bot knows how to launch."""
     return [AcpDriver(**a) for a in _known_agents()]
+
+
+def zcode_driver() -> AcpDriver:
+    """A fresh ZCode driver, for when its CLI was installed after startup."""
+    return next(AcpDriver(**a) for a in _known_agents() if a["name"] == "zcode")

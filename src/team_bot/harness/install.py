@@ -9,7 +9,9 @@ import asyncio
 import os
 import shlex
 import shutil
+import sys
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 from team_bot.harness.registry import HarnessRegistry
@@ -24,11 +26,14 @@ class Recipe:
         login: What the user still has to do once it is installed.
         unusable: Why the CLI can still be missing after a clean install,
             when that is not just the npm PATH (e.g. a desktop app it needs).
+        then: Extra step run after the command succeeds, with the job (for
+            log lines) and the registry; raises ``RuntimeError`` to fail.
     """
 
     argv: tuple[str, ...]
     login: str
     unusable: str | None = None
+    then: "Callable[[InstallJob, HarnessRegistry], Awaitable[None]] | None" = None
 
     @property
     def command(self) -> str:
@@ -36,8 +41,24 @@ class Recipe:
         return shlex.join(self.argv)
 
 
-def _npm(package: str, login: str, unusable: str | None = None) -> Recipe:
-    return Recipe(("npm", "install", "-g", package), login, unusable)
+def _npm(package: str, login: str, unusable: str | None = None, then=None) -> Recipe:
+    return Recipe(("npm", "install", "-g", package), login, unusable, then)
+
+
+async def _zcode_cli(job: "InstallJob", registry: HarnessRegistry) -> None:
+    """Fetches the ZCode CLI the bridge needs, then re-registers the driver.
+
+    The bridge only wraps ``zcode.cjs``, which ships inside the desktop app.
+    A Linux server has no desktop app, so the CLI is unpacked from the
+    official package; on macOS the bridge uses ZCode.app.
+    """
+    from team_bot.harness import acp, zcode_cli
+
+    if acp.find_zcode_cli() is None and sys.platform.startswith("linux"):
+        job.add("没有找到 ZCode CLI，从 ZCode 官方 Linux 安装包中获取")
+        await zcode_cli.install(job.add)
+    # The driver captured where the CLI was at startup; look again.
+    registry.replace(acp.zcode_driver())
 
 
 RECIPES: dict[str, Recipe] = {
@@ -67,10 +88,10 @@ RECIPES: dict[str, Recipe] = {
     ),
     "zcode": _npm(
         "zcode-acp-server",
-        "复用 ZCode 桌面端的登录：先安装并登录 ZCode 桌面端。",
-        "zcode-acp-server 已装好，但它还要用 ZCode 桌面端自带的 CLI（zcode.cjs）和登录，"
-        "服务器上没找到。请在这台机器上安装并登录 ZCode 桌面端；没有图形界面的服务器，"
-        "把 zcode.cjs 的路径写进环境变量 ZCODE_BIN 后重启 team-bot。",
+        "在服务器终端运行 zcode login 登录 ZCode 账号；macOS 上也可直接复用已登录的 ZCode 桌面端。",
+        "zcode-acp-server 已装好，但没找到它要用的 ZCode CLI。macOS 请安装 ZCode 桌面端；"
+        "Linux 上如果自动下载不成功，可把 zcode.cjs 的路径写进环境变量 ZCODE_BIN 后重启 team-bot。",
+        then=_zcode_cli,
     ),
 }
 """Install recipes by harness name. Harnesses missing here have none."""
@@ -203,6 +224,15 @@ class Installer:
             else:
                 job.fail(f"安装命令退出码 {proc.returncode}，详见日志。")
             return
+        if recipe.then is not None:
+            try:
+                await asyncio.wait_for(recipe.then(job, registry), TIMEOUT)
+            except TimeoutError:
+                job.fail(f"安装后续步骤超过 {TIMEOUT // 60} 分钟仍未完成，已停止。")
+                return
+            except RuntimeError as exc:
+                job.fail(str(exc))
+                return
         harnesses = await registry.describe(refresh=True)
         info = next((h for h in harnesses if h["name"] == job.name), None)
         if info and not info["available"]:

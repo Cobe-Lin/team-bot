@@ -1,0 +1,139 @@
+"""Unpacking the ZCode CLI from the official Linux package."""
+
+import base64
+import hashlib
+import io
+import tarfile
+
+import pytest
+
+from team_bot.harness import zcode_cli
+
+PAGE = """
+<a href="https://cdn-zcode.z.ai/zcode/electron/releases/3.9.0/linux-x64/ZCode.deb">
+<a href="https://cdn-zcode.z.ai/zcode/electron/releases/3.17.2/linux-x64/ZCode.deb">
+<a href="https://cdn-zcode.z.ai/zcode/electron/releases/3.18.0/linux-arm64/ZCode.deb">
+"""
+
+MANIFEST = """version: 3.17.2
+files:
+  - url: ZCode-3.17.2-linux-x64.AppImage
+    sha512: AAAA
+    size: 1
+  - url: ZCode-3.17.2-linux-x64.deb
+    sha512: QkJCQg==
+    size: 2
+"""
+
+
+def test_latest_version_compares_numerically_per_arch():
+    assert zcode_cli.latest_version(PAGE, "x64") == "3.17.2"
+    assert zcode_cli.latest_version(PAGE, "arm64") == "3.18.0"
+    assert zcode_cli.latest_version("nothing", "x64") is None
+
+
+def test_manifest_gives_the_hash_of_the_named_file():
+    assert zcode_cli.parse_manifest(MANIFEST, "ZCode-3.17.2-linux-x64.deb") == "QkJCQg=="
+    assert zcode_cli.parse_manifest(MANIFEST, "ZCode-3.17.2-linux-x64.rpm") is None
+
+
+def _ar(members: dict[str, bytes]) -> bytes:
+    out = io.BytesIO()
+    out.write(b"!<arch>\n")
+    for name, data in members.items():
+        header = f"{name + '/':<16}{0:<12}{0:<6}{0:<6}{'100644':<8}{len(data):<10}`\n"
+        out.write(header.encode())
+        out.write(data + (b"\n" if len(data) % 2 else b""))
+    return out.getvalue()
+
+
+def _deb(tmp_path, files: dict[str, bytes], links: dict[str, str] | None = None):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:xz") as tar:
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+        for name, target in (links or {}).items():
+            info = tarfile.TarInfo(name)
+            info.type, info.linkname = tarfile.SYMTYPE, target
+            tar.addfile(info)
+    deb = tmp_path / "zcode.deb"
+    deb.write_bytes(
+        _ar({"debian-binary": b"2.0\n", "control.tar.xz": b"x", "data.tar.xz": buf.getvalue()})
+    )
+    return deb
+
+
+def test_unpack_keeps_only_the_cli_parts_and_links_the_provider_config(tmp_path):
+    res = "./opt/ZCode/resources/"
+    deb = _deb(
+        tmp_path,
+        {
+            res + "glm/zcode.cjs": b"cli",
+            res + "config/provider/zcode-builtin.json": b"{}",
+            res + "tools/rg": b"bin",
+            res + "app.asar": b"desktop",
+            "./usr/bin/zcode": b"desktop launcher",
+        },
+    )
+    dest = tmp_path / "share" / "zcode"
+    zcode_cli.unpack(deb, dest)
+    assert zcode_cli.cli_path(dest).read_bytes() == b"cli"
+    assert (dest / "glm" / "provider" / "zcode-builtin.json").read_bytes() == b"{}"
+    assert sorted(p.name for p in dest.iterdir()) == ["config", "glm", "tools"]
+
+    # Reinstalling replaces the old copy.
+    zcode_cli.unpack(deb, dest)
+    assert zcode_cli.cli_path(dest).is_file()
+    assert not dest.with_name("zcode.old").exists()
+
+
+def test_unpack_refuses_packages_without_the_cli_or_with_escaping_links(tmp_path):
+    dest = tmp_path / "zcode"
+    with pytest.raises(ValueError, match="zcode.cjs"):
+        zcode_cli.unpack(_deb(tmp_path, {"./opt/ZCode/resources/tools/rg": b""}), dest)
+    escaping = _deb(
+        tmp_path,
+        {"./opt/ZCode/resources/glm/zcode.cjs": b"cli"},
+        {"./opt/ZCode/resources/glm/evil": "/etc/passwd"},
+    )
+    with pytest.raises(tarfile.TarError):
+        zcode_cli.unpack(escaping, dest)
+    assert not dest.exists()
+    with pytest.raises(ValueError):
+        (tmp_path / "bad.deb").write_bytes(b"not an archive")
+        zcode_cli.unpack(tmp_path / "bad.deb", dest)
+
+
+def test_launcher_is_written_once(tmp_path):
+    cli = tmp_path / "zcode.cjs"
+    launcher = zcode_cli.write_launcher(cli, tmp_path / "bin")
+    assert launcher and f'node "{cli}"' in launcher.read_text()
+    assert zcode_cli.write_launcher(cli, tmp_path / "bin") is None
+
+
+async def test_install_rejects_a_package_with_the_wrong_hash(tmp_path, monkeypatch):
+    import httpx
+
+    deb = b"package bytes"
+    good = base64.b64encode(hashlib.sha512(deb).digest()).decode()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("latest.yml"):
+            sha = good if "3.17.2" in request.url.path else "wrong"
+            return httpx.Response(200, text=f"- url: ZCode-3.17.2-linux-x64.deb\n  sha512: {sha}\n")
+        if request.url.path.endswith(".deb"):
+            return httpx.Response(200, content=deb)
+        return httpx.Response(200, text=PAGE.replace("3.17.2", "3.17.3"))
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        zcode_cli.httpx,
+        "AsyncClient",
+        lambda **kw: real(transport=httpx.MockTransport(handler), **kw),
+    )
+    monkeypatch.setattr(zcode_cli, "arch", lambda: "x64")
+    with pytest.raises(RuntimeError, match="sha512|发布清单"):
+        await zcode_cli.install(lambda _: None, tmp_path / "zcode", tmp_path / "bin")
+    assert not (tmp_path / "zcode").exists()
