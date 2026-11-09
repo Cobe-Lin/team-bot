@@ -1,0 +1,86 @@
+web/src/pages/harness-install.test.tsx
+  s_91539652c6fb69::t_589bae3a276de6 62-63,72-73,75-76,78,111
+src/team_bot/bots/service.py
+  s_91539652c6fb69::t_807e56421750bb 8,18-20,26-27
+web/src/components/Shell.tsx
+  s_91539652c6fb69::t_24f937791c10fd 22
+web/src/pages/BotsPage.tsx
+  s_91539652c6fb69::t_2511f424ded43e 141-143
+web/src/pages/models.test.tsx
+  s_91539652c6fb69::t_6bb30db03016da 155
+  s_91539652c6fb69::t_589bae3a276de6 1-154,156-205
+tests/test_schedules.py
+  s_91539652c6fb69::t_22c2ec668b388b 163-166
+  s_91539652c6fb69::t_d305e436c3be66 6-16,145-146,153-157,162
+  s_91539652c6fb69::t_30598dfd768c51 17-18,147,151-152,158-161
+src/team_bot/presets/bots/tool.md
+  s_91539652c6fb69::t_21040271242d95 1-5
+web/src/pages/ModelsPage.tsx
+  s_91539652c6fb69::t_d675b4f33da82c 1-626
+web/src/types.ts
+  s_91539652c6fb69::t_d675b4f33da82c 195,200-207
+web/src/components/HarnessList.tsx
+  s_91539652c6fb69::t_ea6cecf063ccd7 15,19-20,27-28,129-149,152,154,158,189,196-197,211-213,250-251,254,278
+  s_91539652c6fb69::t_c36eff46a90d57 193-194
+tests/test_accounts.py
+  s_91539652c6fb69::t_7307f6e04a5107 397-416
+web/src/pages/AdminSettingsPage.tsx
+  s_91539652c6fb69::t_24f937791c10fd 2-4,8,11,13,17-23,26,34
+web/src/App.tsx
+  s_91539652c6fb69::t_24f937791c10fd 20,81-82
+src/team_bot/bots/routes.py
+  s_91539652c6fb69::t_e1634c4a0da09f 15
+  s_91539652c6fb69::t_807e56421750bb 244-246,316-317,324-326,435-436
+  s_91539652c6fb69::t_26bcbecb1c3cbd 513-514
+tests/test_extensions.py
+  s_91539652c6fb69::t_d305e436c3be66 255,287
+  s_91539652c6fb69::t_30598dfd768c51 9
+tests/test_presets.py
+  s_91539652c6fb69::t_22c2ec668b388b 67-69
+  s_91539652c6fb69::t_30598dfd768c51 5,45,50-66,70-87,101
+src/team_bot/app.py
+  s_91539652c6fb69::t_21040271242d95 21,42,55-64,70
+  s_91539652c6fb69::t_f68656dbfa1fe6 127
+tests/helpers.py
+  s_91539652c6fb69::t_d305e436c3be66 73-87
+src/team_bot/accounts/routes.py
+  s_91539652c6fb69::t_ab17291c62a9cc 3,240-250,272-273
+  s_91539652c6fb69::t_f68656dbfa1fe6 16,227-239,251-271,274-279
+  s_91539652c6fb69::t_1ecb70e32f8ffc 280-281
+web/src/pages/m5.test.tsx
+  s_91539652c6fb69::t_6bb30db03016da 118,121,136,259-273,275,277-280
+  s_91539652c6fb69::t_0ca7124636c267 83
+  s_91539652c6fb69::t_745f4d8abd14ce 274,276
+  s_91539652c6fb69::t_cd2eec27caa99b 281
+src/team_bot/extensions/jobs.py
+  s_91539652c6fb69::t_63029bd85ccedf 198-201,203,205,217-219
+  s_91539652c6fb69::t_c90d97ed9acf52 35
+web/src/pages/BotEditorPage.tsx
+  s_91539652c6fb69::t_cb84344051257a 92,94-101,492,509,519,575-581,583,600,607,609,617,620-628,640-647,665,684-685,692,704,757,764,826,832-874
+src/team_bot/bots/presets.py
+  s_91539652c6fb69::t_e1634c4a0da09f 41-42,64-66
+  s_91539652c6fb69::t_21040271242d95 11-21,35,43-48,58-60
+src/team_bot/tools/registry.py
+  s_91539652c6fb69::t_3e333247ff0766 22
+  s_91539652c6fb69::t_e1634c4a0da09f 236,291
+src/team_bot/instance/settings.py
+  s_91539652c6fb69::t_26bcbecb1c3cbd 39
+src/team_bot/harness/oneshot.py
+  s_91539652c6fb69::t_63029bd85ccedf 1,4-5,7-12,21,28-59,67-68,79-80,82,85-92
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d659e99d88ca2b642d4d3bb931ce0ab50ca2f831",
+  "prompts": {},
+  "sessions": {
+    "s_91539652c6fb69": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "99f5fd49-9ce6-44ab-aa2a-b86b213b575b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
