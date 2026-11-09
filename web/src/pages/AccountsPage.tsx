@@ -70,7 +70,7 @@ export function AccountsPage() {
   return (
     <section>
       <PageHeader
-        title="Harness 账号"
+        title="模型账号"
         subtitle="团队共同维护的 Claude Code / Codex 账号。某个账号额度用完时，把另一个设为默认，或在 bot 设置里单独指定。"
         actions={<Button variant="primary" onClick={() => setEditing({})}>添加账号</Button>}
       />

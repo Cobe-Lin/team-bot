@@ -778,7 +778,7 @@ function AccountSelect({accounts, value, onChange}: {accounts: HarnessAccount[];
       ]}
       hint={
         <>
-          额度用完时换一个即可。账号在 <Link to="/accounts" className="cursor-pointer text-indigo-700 underline">Harness 账号</Link> 页由团队共同维护。
+          额度用完时换一个即可。账号在 <Link to="/accounts" className="cursor-pointer text-indigo-700 underline">模型账号</Link> 页由团队共同维护。
         </>
       }
     />

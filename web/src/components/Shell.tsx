@@ -19,7 +19,7 @@ export const NAV: {to: string; label: string; icon: IconName; admin?: boolean}[]
   {to: '/bots', label: 'Bot 市场', icon: 'bot'},
   {to: '/skills', label: 'Skill 与插件', icon: 'blocks'},
   {to: '/env', label: '环境变量', icon: 'key'},
-  {to: '/accounts', label: 'Harness 账号', icon: 'terminal'},
+  {to: '/accounts', label: '模型账号', icon: 'terminal'},
   {to: '/admin/users', label: '用户管理', icon: 'users', admin: true},
   {to: '/admin/settings', label: '系统设置', icon: 'settings', admin: true},
   {to: '/admin/audit', label: '审计日志', icon: 'shield', admin: true},
