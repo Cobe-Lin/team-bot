@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from team_bot.chats.context import TurnContext, build_context
 from team_bot.chats.service import broadcast_update, member_user_ids, post_message, sender_name
+from team_bot.chats.worktree import WorktreeError
 from team_bot.harness.base import (
     Approver,
     McpServerSpec,
@@ -250,7 +251,15 @@ class ChatRunner:
                 return
             prompt = self._prompt(session, chat, inbound)
             self._restore_session(session, chat, member, inbound)
-            ctx = build_context(session, state.cipher, state.settings.home, chat, member)
+            try:
+                ctx = build_context(session, state.cipher, state.settings.home, chat, member)
+            except WorktreeError as exc:
+                failed = post_message(
+                    session, state.hub, chat, bot_id=bot_id, content="", status="streaming"
+                )
+                error = f"没能准备独立工作区（git worktree）：{exc}"
+                self._finish(session, failed, "error", {"tools": []}, error=error)
+                return
             history, carried = self._history(session, member, inbound[0].id - 1)
             reply = post_message(
                 session, state.hub, chat, bot_id=bot_id, content="", status="streaming"

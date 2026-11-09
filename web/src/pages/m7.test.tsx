@@ -145,10 +145,14 @@ test('group chat binds a repo and autocompletes mentions', async () => {
   await userEvent.click(screen.getByRole('button', {name: '成员'}));
   await userEvent.click((await screen.findAllByRole('button', {name: '配置 前端小王'}))[0]);
   const dialog = await screen.findByRole('dialog');
-  await userEvent.click(await within(dialog).findByRole('checkbox'));
+  const worktree = await within(dialog).findByRole('checkbox', {name: /独立工作区/});
+  expect(worktree).toBeDisabled();
+  await userEvent.click(within(dialog).getByRole('checkbox', {name: /\/p\/shop\/shop/}));
+  expect(worktree).toBeEnabled();
+  await userEvent.click(worktree);
   await userEvent.click(within(dialog).getByRole('button', {name: '保存'}));
   await waitFor(() => {
     const call = api.mock.calls.find(([u]) => u === '/api/chats/4/members/2/binding');
-    expect(JSON.parse(String(call![1]!.body))).toEqual({repo_ids: [9], env_var_ids: []});
+    expect(JSON.parse(String(call![1]!.body))).toEqual({repo_ids: [9], env_var_ids: [], worktree: true});
   });
 });

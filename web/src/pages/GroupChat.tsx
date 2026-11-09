@@ -194,19 +194,24 @@ function BindingModal({chat, member, onClose}: {chat: ChatDetail; member: ChatMe
   const vars = useApi<EnvVar[]>(`/api/env-vars?project_id=${chat.project_id}`);
   const [repoIds, setRepoIds] = useState<number[]>(member.repo_ids);
   const [envIds, setEnvIds] = useState<number[]>(member.env_var_ids);
+  const [worktree, setWorktree] = useState(Boolean(member.worktree));
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const foreign = member.env_var_ids.filter((id) => !vars.data?.some((v) => v.id === id));
 
   const save = async () => {
     setError(null);
+    setSaving(true);
     try {
       await authed(`/api/chats/${chat.id}/members/${member.id}/binding`, {
         method: 'PUT',
-        body: {repo_ids: repoIds, env_var_ids: envIds},
+        body: {repo_ids: repoIds, env_var_ids: envIds, worktree: worktree && repoIds.length > 0},
       });
       onClose();
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -232,6 +237,25 @@ function BindingModal({chat, member, onClose}: {chat: ChatDetail; member: ChatMe
               ))}
             </div>
           </fieldset>
+          <div className="mb-4 rounded-lg border border-slate-200 p-1">
+            <label className={`flex items-start gap-2.5 rounded-lg px-2 py-1.5 ${repoIds.length ? 'cursor-pointer hover:bg-slate-50' : 'cursor-not-allowed opacity-60'}`}>
+              <input
+                type="checkbox"
+                checked={worktree && repoIds.length > 0}
+                disabled={repoIds.length === 0}
+                onChange={(e) => setWorktree(e.target.checked)}
+                className="mt-0.5 size-4 accent-indigo-600"
+              />
+              <span className="min-w-0">
+                <span className="block text-sm font-medium">独立工作区（git worktree）</span>
+                <span className="block text-xs text-slate-500">
+                  为所选 repo 各建一个 worktree，bot 在自己的分支{' '}
+                  <code className="break-all font-mono">{member.worktree_branch ?? `team-bot/chat-${chat.id}-bot-${member.bot_id}`}</code>{' '}
+                  上工作，多个 bot 同时改同一个 repo 也互不干扰。改动需要再合并回主分支；repo 至少要有一次提交。
+                </span>
+              </span>
+            </label>
+          </div>
           <fieldset className="mb-4">
             <legend className="mb-1 text-sm font-medium text-slate-700">项目级环境变量</legend>
             <p className="mb-1.5 text-xs text-slate-500">只能绑定你自己在本项目下创建的变量；敏感变量需确认后才能读取。</p>
@@ -254,7 +278,7 @@ function BindingModal({chat, member, onClose}: {chat: ChatDetail; member: ChatMe
           </fieldset>
           <div className="flex justify-end gap-2">
             <Button onClick={onClose}>取消</Button>
-            <Button variant="primary" onClick={save} disabled={!user}>
+            <Button variant="primary" onClick={save} disabled={!user || saving}>
               保存
             </Button>
           </div>
@@ -320,6 +344,7 @@ function MembersPanel({chat, onClose}: {chat: ChatDetail; onClose?(): void}) {
                 {m.bot_id && (
                   <p className="truncate text-xs text-slate-500">
                     {m.repo_ids.length ? m.repo_ids.map(repoName).join('、') : '项目根目录'}
+                    {m.worktree && ' · 独立工作区'}
                     {m.env_var_ids.length > 0 && ` · ${m.env_var_ids.length} 个变量`}
                   </p>
                 )}

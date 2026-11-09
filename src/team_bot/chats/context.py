@@ -11,6 +11,8 @@ from sqlalchemy.orm import Session
 
 from team_bot.accounts.service import account_env, account_for
 from team_bot.bots.service import get_api_key
+from team_bot.chats import worktree
+from team_bot.chats.worktree import Worktree
 from team_bot.crypto import Cipher
 from team_bot.db import utcnow
 from team_bot.envvars.service import decrypt_value
@@ -90,6 +92,23 @@ def resolve_cwd(home: Path, chat: Chat, project: Project | None, repos: list[Rep
     return project.path, [r.path for r in repos]
 
 
+def worktree_cwd(home: Path, chat_id: int, bot_id: int, trees: list[Worktree]) -> tuple:
+    """Returns ``(cwd, writable_roots)`` for a bot working in its own worktrees.
+
+    One worktree is the working directory itself; several sit side by side in
+    the bot's worktree folder, which becomes the working directory. Each
+    repo's git directory is writable too, since commits made in a worktree
+    are stored there.
+    """
+    git_dirs = list(dict.fromkeys(t.git_dir for t in trees))
+    if len(trees) == 1:
+        return str(trees[0].path), git_dirs
+    return str(worktree.member_dir(home, chat_id, bot_id)), [
+        *(str(t.path) for t in trees),
+        *git_dirs,
+    ]
+
+
 def _env_vars(session: Session, bot: Bot, member: ChatMember) -> list[EnvVar]:
     ids = list(dict.fromkeys([*bot.env_var_ids, *(member.env_var_ids or [])]))
     if not ids:
@@ -110,7 +129,12 @@ def build_context(
                 select(Repo).where(Repo.id.in_(member.repo_ids), Repo.project_id == project.id)
             )
         )
-    cwd, roots = resolve_cwd(home, chat, project, repos)
+    trees: list[Worktree] = []
+    if member.worktree and repos:
+        trees = worktree.ensure(home, chat.id, bot.id, repos)
+        cwd, roots = worktree_cwd(home, chat.id, bot.id, trees)
+    else:
+        cwd, roots = resolve_cwd(home, chat, project, repos)
 
     env: dict[str, str] = {}
     secrets: list[str] = []
@@ -135,7 +159,7 @@ def build_context(
     return TurnContext(
         cwd=cwd,
         writable_roots=roots,
-        system_prompt=system_prompt(session, bot, chat, project, repos, secrets),
+        system_prompt=system_prompt(session, bot, chat, project, repos, secrets, trees),
         env=env,
         secret_names=sorted(secrets),
         resume=resume,
@@ -168,6 +192,7 @@ def system_prompt(
     project: Project | None,
     repos: list[Repo],
     secrets: list[str],
+    trees: list[Worktree] | None = None,
 ) -> str:
     """Composes the persona prompt appended to the CLI's own system prompt."""
     parts = [f"你是「{bot.name}」，一个在 team-bot 平台上与人协作的 Bot。"]
@@ -182,7 +207,17 @@ def system_prompt(
     )
     if project:
         info += f"\n所属项目：{project.name}（{project.path}）"
-    if repos:
+    if trees:
+        info += (
+            f"\n你有自己的独立工作区（git worktree），在分支 {trees[0].branch} 上工作："
+            + "、".join(f"{t.repo.name}（{t.path}）" for t in trees)
+            + "。只在这些工作区里改代码并提交到这个分支，不要改主仓库目录"
+            + "（"
+            + "、".join(t.repo.path for t in trees)
+            + "），也不要切换分支；"
+            "群里其他 Bot 可能同时在改同一个仓库，合并回主分支前先确认。"
+        )
+    elif repos:
         info += "\n可操作的仓库：" + "、".join(f"{r.name}（{r.path}）" for r in repos)
     parts.append(f"## 会话信息\n{info}")
     parts.append(

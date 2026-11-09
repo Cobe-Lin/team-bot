@@ -239,6 +239,10 @@ export interface ChatMember {
   added_by: number | null;
   repo_ids: number[];
   env_var_ids: number[];
+  /** Works in its own git worktrees of `repo_ids`. */
+  worktree?: boolean;
+  /** Branch those worktrees use, when `worktree` is on. */
+  worktree_branch?: string | null;
 }
 
 /** A chat with members and which bots are working. */

@@ -2,7 +2,17 @@
 
 from datetime import datetime
 
-from sqlalchemy import JSON, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    false,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from team_bot.db import Base, UtcDateTime, utcnow
@@ -39,6 +49,8 @@ class ChatMember(Base):
             credentials are used regardless.
         repo_ids: Repos a bot works in for this chat (groups only).
         env_var_ids: Project-scoped env vars bound to a bot in this chat.
+        worktree: The bot works in its own git worktrees of ``repo_ids``
+            instead of the shared checkouts.
         driver_session: Harness session id to resume on the next turn.
         driver_key: ``harness@toolset:cwd`` the session belongs to; a mismatch starts fresh.
         driver_prompt: Digest of the persona the session last received; a
@@ -70,6 +82,7 @@ class ChatMember(Base):
     )
     repo_ids: Mapped[list] = mapped_column(JSON, default=list)
     env_var_ids: Mapped[list] = mapped_column(JSON, default=list)
+    worktree: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     driver_session: Mapped[str | None] = mapped_column(String(255), default=None)
     driver_key: Mapped[str | None] = mapped_column(String(1100), default=None)
     driver_prompt: Mapped[str | None] = mapped_column(String(64), default=None)

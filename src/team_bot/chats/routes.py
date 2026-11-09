@@ -1,5 +1,6 @@
 """Chat API: conversations, messages, attachments, interrupts and the WebSocket."""
 
+import logging
 import re
 import uuid
 from datetime import datetime
@@ -24,6 +25,7 @@ from team_bot.auth.deps import CurrentUser, SessionDep
 from team_bot.auth.security import TokenService
 from team_bot.bots.routes import avatar_url
 from team_bot.bots.service import can_use_bot
+from team_bot.chats import worktree
 from team_bot.chats.service import (
     bot_members,
     get_membership,
@@ -48,6 +50,7 @@ from team_bot.models import (
 from team_bot.projects.access import get_accessible_project
 
 router = APIRouter(prefix="/api/chats", tags=["chats"])
+log = logging.getLogger(__name__)
 ws_router = APIRouter(tags=["realtime"])
 
 MAX_UPLOAD = 50 * 1024 * 1024
@@ -82,6 +85,7 @@ class BindingIn(BaseModel):
 
     repo_ids: list[int] = Field(default_factory=list, max_length=50)
     env_var_ids: list[int] = Field(default_factory=list, max_length=100)
+    worktree: bool = False
 
 
 class MessageIn(BaseModel):
@@ -121,6 +125,8 @@ class MemberOut(BaseModel):
     added_by: int | None = None
     repo_ids: list[int] = []
     env_var_ids: list[int] = []
+    worktree: bool = False
+    worktree_branch: str | None = None
 
 
 class ChatOut(BaseModel):
@@ -224,6 +230,8 @@ def chat_detail(request: Request, session: Session, chat: Chat, membership: Chat
                     added_by=m.added_by,
                     repo_ids=m.repo_ids or [],
                     env_var_ids=m.env_var_ids or [],
+                    worktree=m.worktree,
+                    worktree_branch=worktree.branch_name(chat.id, m.bot_id) if m.worktree else None,
                 )
             )
         else:
@@ -422,11 +430,58 @@ def bind_member(
     )
     if len(own) != len(added):
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="env_var_not_found")
+    if body.worktree and not repo_ids:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="worktree_needs_repo")
+    changing = body.worktree or member.worktree
+    if changing and member.bot_id in request.app.state.runner.busy_bots(chat.id):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="bot_busy")
+    _sync_worktrees(request, session, chat, member, repo_ids if body.worktree else [])
     member.repo_ids = repo_ids
     member.env_var_ids = env_ids
+    member.worktree = body.worktree
     session.commit()
     _notify_changed(session, request.app.state.hub, chat)
     return chat_detail(request, session, chat, membership)
+
+
+def _member_repos(session: Session, chat: Chat, ids: list[int]) -> list[Repo]:
+    if not ids:
+        return []
+    query = select(Repo).where(Repo.id.in_(ids), Repo.project_id == chat.project_id)
+    return sorted(session.scalars(query), key=lambda r: ids.index(r.id))
+
+
+def _sync_worktrees(
+    request: Request, session: Session, chat: Chat, member: ChatMember, wanted: list[int]
+) -> None:
+    """Creates the bot's worktrees for ``wanted`` and removes those no longer bound.
+
+    Raises:
+        HTTPException: A repo cannot host a worktree, or a worktree to remove
+            still has uncommitted changes (``worktree_dirty``).
+    """
+    home = request.app.state.settings.home
+    try:
+        worktree.ensure(home, chat.id, member.bot_id, _member_repos(session, chat, wanted))
+    except worktree.WorktreeError as exc:
+        log.warning("worktree for chat %s bot %s: %s", chat.id, member.bot_id, exc)
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=exc.code) from exc
+    old = member.repo_ids if member.worktree else []
+    dropped = [i for i in old or [] if i not in wanted]
+    if dropped and worktree.remove(
+        home, chat.id, member.bot_id, _member_repos(session, chat, dropped)
+    ):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="worktree_dirty")
+
+
+def _drop_worktrees(request: Request, session: Session, chat: Chat, member: ChatMember) -> None:
+    """Removes a leaving bot's clean worktrees; ones with changes stay on disk."""
+    if member.bot_id and member.worktree:
+        repos = _member_repos(session, chat, member.repo_ids or [])
+        try:
+            worktree.remove(request.app.state.settings.home, chat.id, member.bot_id, repos)
+        except worktree.WorktreeError:
+            log.exception("removing worktrees of chat %s bot %s", chat.id, member.bot_id)
 
 
 @router.delete("/{chat_id}/members/{member_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -448,6 +503,7 @@ def remove_member(
         name = session.get(User, member.user_id).display_name
     removed_user = member.user_id
     leaving = member.id == membership.id
+    _drop_worktrees(request, session, chat, member)
     session.delete(member)
     session.commit()
     if removed_user is not None:
@@ -471,6 +527,8 @@ def delete_chat(chat_id: int, request: Request, session: SessionDep, user: Curre
     if chat.kind == "group" and chat.created_by != user.id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="not_owner")
     request.app.state.runner.interrupt(chat.id)
+    for member in session.scalars(select(ChatMember).where(ChatMember.chat_id == chat.id)):
+        _drop_worktrees(request, session, chat, member)
     session.delete(chat)
     session.commit()
 
