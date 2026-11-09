@@ -172,7 +172,7 @@ def doctor() -> None:
             _check(True, driver.label, status.version or "已安装")
         else:
             recipe = RECIPES.get(driver.name)
-            how = f"安装：{recipe.command}，或在「实例设置」页一键安装" if recipe else "未安装"
+            how = f"安装：{recipe.command}，或在「系统设置」页一键安装" if recipe else "未安装"
             _check(False, driver.label, how, warn=True)
     if not available:
         typer.secho("\n还没有可用的 Harness，Bot 无法回复。先装一个，比如 Claude Code。", fg="red")

@@ -112,7 +112,7 @@ test('non-admins are told to ask an admin', async () => {
   });
   renderAt('/bots/new');
   expect(await screen.findByText(/还有 1 个 Harness 未安装（Gemini CLI）/)).toBeInTheDocument();
-  expect(screen.getByText(/请管理员在「实例设置」里安装/)).toBeInTheDocument();
+  expect(screen.getByText(/请管理员在「系统设置」里安装/)).toBeInTheDocument();
   await userEvent.selectOptions(screen.getByLabelText('Harness'), 'gemini');
   expect(await screen.findByText(/服务器上还没有安装 Gemini CLI/)).toBeInTheDocument();
   expect(screen.queryByRole('button', {name: /安装 Gemini CLI/})).not.toBeInTheDocument();

@@ -45,6 +45,6 @@ cat <<'DONE'
   team-bot start              # 本机打开 http://127.0.0.1:8765
   team-bot start --tailscale  # 手机也要访问时
 
-第一个注册的账号是管理员。缺少的 Harness 可以在「实例设置」页一键安装。
+第一个注册的账号是管理员。缺少的 Harness 可以在「系统设置」页一键安装。
 （如果提示找不到 team-bot 命令，重开一个终端窗口即可。）
 DONE

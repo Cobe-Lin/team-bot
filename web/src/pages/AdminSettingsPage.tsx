@@ -74,7 +74,7 @@ export function AdminSettingsPage() {
   const harness = harnesses.data?.find((h) => h.name === form.tool_harness);
   return (
     <section>
-      <PageHeader title="实例设置" subtitle="这些设置对所有用户生效，优先于环境变量。" />
+      <PageHeader title="系统设置" subtitle="这些设置对所有用户生效，优先于环境变量。" />
       <Notice tone="error">{error ?? settings.error}</Notice>
       <Notice tone="info">{message}</Notice>
       <Card className="mb-4 p-5">
