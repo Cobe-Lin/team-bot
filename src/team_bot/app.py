@@ -18,7 +18,7 @@ from team_bot.auth.routes import admin_router
 from team_bot.auth.routes import router as auth_router
 from team_bot.auth.security import TokenService, load_secret_key
 from team_bot.bots.avatar import generate_image
-from team_bot.bots.presets import seed_system_bots
+from team_bot.bots.presets import TOOL_KIND, seed_system_bots
 from team_bot.bots.routes import router as bots_router
 from team_bot.chats.hub import Hub
 from team_bot.chats.routes import router as chats_router
@@ -39,6 +39,7 @@ from team_bot.extensions.service import seed_extension_presets
 from team_bot.harness.install import Installer
 from team_bot.harness.registry import default_registry
 from team_bot.harness.routes import router as harness_router
+from team_bot.instance.settings import get_setting
 from team_bot.instance.settings import router as instance_router
 from team_bot.mailer import Mailer, mailer_from_settings
 from team_bot.projects.routes import router as projects_router
@@ -51,12 +52,22 @@ from team_bot.shares.routes import router as shares_router
 from team_bot.tools.registry import mcp_specs
 
 
+def _legacy_tool_bot(app: FastAPI, session) -> dict[str, dict]:
+    """The old 工具 Bot settings, carried onto the 后台助手 when it is created."""
+    state = app.state
+
+    def get(name: str) -> str | None:
+        return get_setting(session, state.cipher, state.settings, name)
+
+    return {TOOL_KIND: {"harness": get("tool_harness"), "model": get("tool_model")}}
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Seeds built-in data and binds realtime services to the server loop."""
     with app.state.session_factory() as session:
         seed_extension_presets(session, app.state.settings.home)
-        seed_system_bots(session)
+        seed_system_bots(session, _legacy_tool_bot(app, session))
         app.state.broker.cancel_stale(session)
         app.state.skill_jobs.recover(session)
         recover_interrupted(session)
@@ -113,6 +124,7 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
     app.state.pusher = Pusher(app.state)
     app.state.skill_jobs = SkillJobRunner(app.state)
     app.state.logins = Logins()
+    app.state.server_logins = {}
     app.state.github_fetcher = ext_store.fetch_github_tarball
     app.state.hub.listeners.append(app.state.pusher.on_message)
     app.state.runner.approver_factory = app.state.broker.approver

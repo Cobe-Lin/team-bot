@@ -1,56 +1,37 @@
 /**
- * @fileoverview Instance settings for admins: harness CLIs, image generation and the tool bot.
+ * @fileoverview Instance settings for admins: AI avatar generation. Harness
+ * CLIs and accounts live on the 模型 page, the background tasks' runtime on
+ * the 后台助手 system bot.
  */
 import {useEffect, useState} from 'react';
 import type {FormEvent} from 'react';
-import {Link, useLocation} from 'react-router';
+import {Navigate, useLocation} from 'react-router';
 
 import {useAuth} from '../auth';
-import {HarnessList} from '../components/HarnessList';
-import {Icon} from '../components/icons';
-import {Button, Card, Loading, Notice, PageHeader, Select, TextInput} from '../components/ui';
+import {Button, Card, Loading, Notice, PageHeader, TextInput} from '../components/ui';
 import {useApi} from '../hooks';
-import {modelOptions} from '../types';
-import type {Harness, ImageTestResult, InstanceSettings} from '../types';
+import type {ImageTestResult, InstanceSettings} from '../types';
 
 /** Edits instance-wide settings. Secrets are write-only. */
 export function AdminSettingsPage() {
+  const {hash} = useLocation();
+  // Old links to the harness section now go to the 模型 page.
+  if (hash === '#harnesses') return <Navigate to="/models" replace />;
+  return <ImageSettings />;
+}
+
+function ImageSettings() {
   const {authed} = useAuth();
   const settings = useApi<InstanceSettings>('/api/admin/settings');
-  const harnesses = useApi<Harness[]>('/api/harnesses');
-  const [form, setForm] = useState({image_api_base: '', image_model: '', tool_harness: '', tool_model: ''});
+  const [form, setForm] = useState({image_api_base: '', image_model: ''});
   const [key, setKey] = useState('');
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [checking, setChecking] = useState(false);
-  const {hash} = useLocation();
-  const loaded = Boolean(settings.data && harnesses.data);
-
-  useEffect(() => {
-    if (loaded && hash === '#harnesses') document.getElementById('harnesses')?.scrollIntoView({block: 'start'});
-  }, [loaded, hash]);
-
-  /** Probes every CLI again, e.g. after installing or logging in from a terminal. */
-  async function recheck() {
-    setChecking(true);
-    try {
-      harnesses.setData(await authed<Harness[]>('/api/harnesses?refresh=true'));
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setChecking(false);
-    }
-  }
 
   useEffect(() => {
     const s = settings.data;
     if (!s) return;
-    setForm({
-      image_api_base: s.image_api_base ?? '',
-      image_model: s.image_model ?? '',
-      tool_harness: s.tool_harness ?? '',
-      tool_model: s.tool_model ?? '',
-    });
+    setForm({image_api_base: s.image_api_base ?? '', image_model: s.image_model ?? ''});
   }, [settings.data]);
 
   async function save(body: Record<string, string>) {
@@ -71,33 +52,11 @@ export function AdminSettingsPage() {
   }
 
   if (!settings.data) return <Loading />;
-  const harness = harnesses.data?.find((h) => h.name === form.tool_harness);
   return (
     <section>
       <PageHeader title="系统设置" subtitle="这些设置对所有用户生效，优先于环境变量。" />
       <Notice tone="error">{error ?? settings.error}</Notice>
       <Notice tone="info">{message}</Notice>
-      <Card className="mb-4 p-5">
-        <div id="harnesses" className="mb-1 flex scroll-mt-10 flex-wrap items-center justify-between gap-2">
-          <h2 className="font-medium">Harness</h2>
-          <Button size="sm" disabled={checking} onClick={() => void recheck()}>
-            <Icon name="check" size={16} />
-            {checking ? '检测中…' : '重新检测'}
-          </Button>
-        </div>
-        <p className="mb-2 text-sm text-slate-500">
-          Bot 通过服务器上的这些 CLI 运行。这里只管安装和版本，未安装的可以一键安装（需要服务器已装 Node.js）；账号登录和 API Key 统一在{' '}
-          <Link to="/accounts" className="cursor-pointer font-medium text-indigo-700 underline">
-            模型账号
-          </Link>{' '}
-          页管理。
-        </p>
-        {harnesses.data ? (
-          <HarnessList harnesses={harnesses.data} onChanged={harnesses.reload} />
-        ) : (
-          <Notice tone="error">{harnesses.error}</Notice>
-        )}
-      </Card>
       <form onSubmit={onSubmit} className="space-y-4">
         <Card className="p-5">
           <h2 className="mb-1 font-medium">头像生成</h2>
@@ -125,26 +84,6 @@ export function AdminSettingsPage() {
             <TextInput label="模型" value={form.image_model} onChange={(e) => setForm({...form, image_model: e.target.value})} />
           </div>
           <ImageTest base={form.image_api_base} model={form.image_model} apiKey={key} />
-        </Card>
-        <Card className="p-5">
-          <h2 className="mb-1 font-medium">工具 Bot</h2>
-          <p className="mb-4 text-sm text-slate-500">用于把自然语言转换成定时任务等后台小任务。</p>
-          <Select
-            label="运行时"
-            value={form.tool_harness}
-            onChange={(e) => setForm({...form, tool_harness: e.target.value, tool_model: ''})}
-            options={(harnesses.data ?? []).map((h) => ({
-              value: h.name,
-              label: h.available ? h.label : `${h.label}（不可用）`,
-              disabled: !h.available,
-            }))}
-          />
-          <Select
-            label="模型"
-            value={form.tool_model}
-            onChange={(e) => setForm({...form, tool_model: e.target.value})}
-            options={modelOptions(harness?.models ?? [], form.tool_model)}
-          />
         </Card>
         <Button type="submit" variant="primary">
           保存

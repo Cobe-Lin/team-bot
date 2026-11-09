@@ -394,3 +394,23 @@ def test_claude_runs_skip_user_settings(tmp_path):
     driver = ClaudeDriver.__new__(ClaudeDriver)
     opts = driver._options(TurnRequest("hi", str(tmp_path), env={"X": "1"}), approve)
     assert opts.setting_sources == [] and opts.env == {"X": "1"}
+
+
+def test_server_login_check_masks_server_credentials(client, bob, tmp_path, monkeypatch):
+    """Anyone can check the server's own CLI login; its env secrets stay hidden."""
+    statuses = client.get("/api/accounts/server", headers=bob).json()
+    assert {s["status"] for s in statuses} == {"unknown"}
+    assert "claude" in [s["harness"] for s in statuses]
+
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "relay-very-secret")
+    exe = _script(tmp_path, 'echo "via $ANTHROPIC_AUTH_TOKEN"\n')
+    monkeypatch.setattr(cli, "binary", lambda name: exe)
+    out = client.post("/api/accounts/server/claude/test", headers=bob).json()
+    assert out["status"] == "ok" and "relay-very-secret" not in out["detail"]
+
+    monkeypatch.setattr(cli, "binary", lambda name: _script(tmp_path, "echo 未登录; exit 1\n"))
+    out = client.post("/api/accounts/server/claude/test", headers=bob).json()
+    assert (out["status"], out["detail"]) == ("failed", "未登录")
+    listed = {s["harness"]: s for s in client.get("/api/accounts/server", headers=bob).json()}
+    assert listed["claude"]["status"] == "failed" and listed["codex"]["status"] == "unknown"
+    assert client.post("/api/accounts/server/nope/test", headers=bob).status_code == 422

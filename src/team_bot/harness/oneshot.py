@@ -1,8 +1,15 @@
-"""One-off completions from the instance's tool harness and model."""
+"""Background work on the 后台助手 system bot's runtime."""
 
 import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
 
-from team_bot.accounts.service import default_env
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from team_bot.accounts.service import account_env, account_for
+from team_bot.bots.presets import TOOL_KIND
+from team_bot.crypto import Cipher
 from team_bot.harness.base import (
     TextDelta,
     ToolRequest,
@@ -11,11 +18,43 @@ from team_bot.harness.base import (
     TurnError,
     TurnRequest,
 )
-from team_bot.instance.settings import get_setting
+from team_bot.models import Bot
 
 
 class OneShotError(Exception):
     """The tool harness is missing or the turn failed."""
+
+
+@dataclass
+class ToolRuntime:
+    """How background work runs: the 后台助手's harness, model and account.
+
+    Attributes:
+        harness: Harness name.
+        model: Model id, or ``None`` for the CLI default.
+        effort: Reasoning effort, or ``None`` for the default.
+        env: The run account's environment (its own choice, else the
+            harness default; empty means the server login).
+    """
+
+    harness: str
+    model: str | None = None
+    effort: str | None = None
+    env: dict[str, str] = field(default_factory=dict)
+
+
+def tool_runtime(session: Session, cipher: Cipher, home: Path) -> ToolRuntime:
+    """Reads the 后台助手 system bot's runtime.
+
+    Raises:
+        OneShotError: The bot has not been seeded.
+    """
+    bot = session.scalar(select(Bot).where(Bot.system_kind == TOOL_KIND))
+    if bot is None:
+        raise OneShotError("后台助手还没有初始化")
+    account = account_for(session, bot)
+    env = account_env(cipher, home, account) if account else {}
+    return ToolRuntime(bot.harness, bot.model, bot.effort, env)
 
 
 async def _deny(req: ToolRequest) -> bool:
@@ -25,8 +64,8 @@ async def _deny(req: ToolRequest) -> bool:
 async def complete(state, prompt: str, system_prompt: str = "") -> str:
     """Runs a single tool-free turn and returns the reply text.
 
-    Uses the ``tool_harness``/``tool_model`` instance settings. All tool calls
-    are denied and the agent runs in an empty temporary directory.
+    Uses the 后台助手's runtime. All tool calls are denied and the agent
+    runs in an empty temporary directory.
 
     Args:
         state: Application state.
@@ -37,15 +76,20 @@ async def complete(state, prompt: str, system_prompt: str = "") -> str:
         OneShotError: If the harness is unknown or the turn fails.
     """
     with state.session_factory() as session:
-        name = get_setting(session, state.cipher, state.settings, "tool_harness")
-        model = get_setting(session, state.cipher, state.settings, "tool_model")
-        env = default_env(session, state.cipher, state.settings.home, name or "")
-    driver = state.harnesses.get(name or "")
+        rt = tool_runtime(session, state.cipher, state.settings.home)
+    driver = state.harnesses.get(rt.harness)
     if driver is None:
-        raise OneShotError(f"tool harness {name!r} is not available")
+        raise OneShotError(f"后台助手的 Harness {rt.harness} 不可用")
     parts: list[str] = []
     with tempfile.TemporaryDirectory(prefix="team-bot-oneshot-") as cwd:
-        req = TurnRequest(prompt=prompt, cwd=cwd, system_prompt=system_prompt, model=model, env=env)
+        req = TurnRequest(
+            prompt=prompt,
+            cwd=cwd,
+            system_prompt=system_prompt,
+            model=rt.model,
+            effort=rt.effort,
+            env=rt.env,
+        )
         async for event in driver.run(req, _deny, TurnControl()):
             if isinstance(event, TextDelta):
                 parts.append(event.text)

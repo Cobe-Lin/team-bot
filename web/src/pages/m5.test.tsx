@@ -80,7 +80,7 @@ test('creating a bot posts the form and disables unavailable harnesses', async (
   await waitFor(() => expect(posted.name).toBe('小李'));
   expect(posted.danger_config).toEqual({disabled: ['git_push'], extra: []});
   expect(posted).not.toHaveProperty('api_key');
-  // Claude credentials live on the 模型账号 page, so the bot has no key field.
+  // Claude credentials live on the 模型 page, so the bot has no key field.
   expect(screen.queryByLabelText('API Key（可选）')).not.toBeInTheDocument();
 });
 
@@ -115,10 +115,10 @@ test('admin settings saves without echoing the key', async () => {
   let put: Record<string, unknown> = {};
   mockApi({
     ...common,
-    'GET /api/admin/settings': () => [200, {image_api_base: null, image_api_key_set: false, image_model: null, tool_harness: 'claude', tool_model: null}],
+    'GET /api/admin/settings': () => [200, {image_api_base: null, image_api_key_set: false, image_model: null}],
     'PUT /api/admin/settings': (body) => {
       put = body as Record<string, unknown>;
-      return [200, {image_api_base: 'http://x', image_api_key_set: true, image_model: null, tool_harness: 'claude', tool_model: null}];
+      return [200, {image_api_base: 'http://x', image_api_key_set: true, image_model: null}];
     },
   });
   renderAt('/admin/settings');
@@ -133,7 +133,7 @@ test('admins test the image API with unsaved form values', async () => {
   let sent: Record<string, unknown> = {};
   mockApi({
     ...common,
-    'GET /api/admin/settings': () => [200, {image_api_base: 'http://saved', image_api_key_set: true, image_model: 'm', tool_harness: 'claude', tool_model: null}],
+    'GET /api/admin/settings': () => [200, {image_api_base: 'http://saved', image_api_key_set: true, image_model: 'm'}],
     'POST /api/admin/settings/image/test': (body) => {
       sent = body as Record<string, unknown>;
       return sent.image_api_key === 'bad'
@@ -255,4 +255,27 @@ test('the bot editor lists only enabled skills and adds more from a picker', asy
 
   await userEvent.click(screen.getByRole('button', {name: '保存'}));
   await waitFor(() => expect(patched.extension_ids).toEqual([2]));
+});
+
+test('the 后台助手 only shows its runtime', async () => {
+  let patched: Record<string, unknown> = {};
+  const tool = {...bot, id: 4, name: '后台助手', owner_id: null, owner_name: null, system_kind: 'tool', can_edit: true, can_use: false};
+  mockApi({
+    ...common,
+    'GET /api/bots/4': () => [200, tool],
+    'PATCH /api/bots/4': (body) => {
+      patched = body as Record<string, unknown>;
+      return [200, {...tool, ...(body as object)}];
+    },
+  });
+  renderAt('/bots/4');
+  expect(await screen.findByText(/它不参与聊天，只需要设置运行方式/)).toBeInTheDocument();
+  expect(screen.getByLabelText('当前运行方式')).toBeInTheDocument();
+  expect(screen.getByRole('heading', {name: '运行方式'})).toBeInTheDocument();
+  for (const gone of ['人设与职责', 'Skill 与插件', '危险操作', '邮件', '分享']) {
+    expect(screen.queryByRole('heading', {name: gone})).not.toBeInTheDocument();
+  }
+  expect(screen.queryByRole('button', {name: '恢复默认'})).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', {name: '保存'}));
+  await waitFor(() => expect(Object.keys(patched).sort()).toEqual(['account_id', 'effort', 'harness', 'model', 'name']));
 });

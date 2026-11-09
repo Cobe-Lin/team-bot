@@ -59,16 +59,8 @@ test('admins install a missing harness and see the next step', async () => {
   mockApi({
     'POST /api/auth/refresh': () => [200, tokenFor(alice)],
     'GET /api/chats': () => [200, []],
-    'GET /api/admin/settings': () => [
-      200,
-      {
-        image_api_base: null,
-        image_api_key_set: false,
-        image_model: null,
-        tool_harness: 'claude',
-        tool_model: null,
-      },
-    ],
+    'GET /api/accounts': () => [200, []],
+    'GET /api/accounts/server': () => [200, []],
     'GET /api/harnesses': () => [200, list()],
     'POST /api/harnesses/gemini/install': () => [202, job('running')],
     'GET /api/harnesses/gemini/install': () => {
@@ -77,11 +69,13 @@ test('admins install a missing harness and see the next step', async () => {
       return [200, job(installed ? 'succeeded' : 'running')];
     },
   });
-  renderAt('/admin/settings');
+  // Old links to the harness section of 系统设置 land on the 模型 page.
+  renderAt('/admin/settings#harnesses');
   expect(await screen.findByText('npm install -g @google/gemini-cli')).toBeInTheDocument();
-  // Claude's login lives on the 模型账号 page, not in a server hint.
+  expect(screen.getByRole('heading', {name: '模型'})).toBeInTheDocument();
+  // Claude's login lives in its accounts right below, not in a server hint.
   expect(screen.queryByText('首次使用：运行一次 claude 登录。')).not.toBeInTheDocument();
-  expect(screen.getAllByRole('link', {name: '模型账号'})[0]).toHaveAttribute('href', '/accounts');
+  expect(screen.getByText(/首次使用：在下方添加订阅账号或 API Key/)).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', {name: '安装'}));
   expect(await screen.findByRole('button', {name: '安装中…'})).toBeDisabled();
   expect(screen.getByText(/正在安装/)).toBeInTheDocument();
@@ -114,7 +108,7 @@ test('non-admins are told to ask an admin', async () => {
   });
   renderAt('/bots/new');
   expect(await screen.findByText(/还有 1 个 Harness 未安装（Gemini CLI）/)).toBeInTheDocument();
-  expect(screen.getByText(/请管理员在「系统设置」里安装/)).toBeInTheDocument();
+  expect(screen.getByText(/请管理员在「模型」页安装/)).toBeInTheDocument();
   await userEvent.selectOptions(screen.getByLabelText('Harness'), 'gemini');
   expect(await screen.findByText(/服务器上还没有安装 Gemini CLI/)).toBeInTheDocument();
   expect(screen.queryByRole('button', {name: /安装 Gemini CLI/})).not.toBeInTheDocument();

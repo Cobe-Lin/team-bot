@@ -1,5 +1,6 @@
 """Shared harness account API. Secrets are write-only."""
 
+import os
 from datetime import datetime
 from typing import Literal
 
@@ -12,6 +13,7 @@ from team_bot.accounts import cli
 from team_bot.accounts.service import (
     BASE_URL_HARNESSES,
     HARNESS_KINDS,
+    HARNESSES,
     REGIONS,
     account_env,
     codex_home,
@@ -220,6 +222,61 @@ async def _store_secret(request: Request, account: HarnessAccount, secret: str) 
         ok, detail = await cli.codex_api_key_login(codex_home(home, account.id), secret)
         if not ok:
             _set_status(account, False, f"codex 登录失败：{detail}")
+
+
+class ServerLoginOut(BaseModel):
+    """Last check of a harness's own login on the server (the fallback).
+
+    ``status`` is ``ok``, ``failed`` or ``unknown`` (not checked since the
+    server started).
+    """
+
+    harness: str
+    status: str
+    detail: str
+    checked_at: datetime | None
+
+
+_SERVER_SECRETS = (
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_API_KEY",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "OPENAI_API_KEY",
+    "CODEBUDDY_API_KEY",
+    "CODEBUDDY_AUTH_TOKEN",
+)
+"""Server environment credentials masked in check output."""
+
+
+def _server_out(request: Request, harness: str) -> ServerLoginOut:
+    found = request.app.state.server_logins.get(harness)
+    if found is None:
+        return ServerLoginOut(harness=harness, status="unknown", detail="", checked_at=None)
+    return ServerLoginOut(harness=harness, **found)
+
+
+@router.get("/server", response_model=list[ServerLoginOut])
+def server_logins(request: Request, _: CurrentUser) -> list[ServerLoginOut]:
+    """The server login of every account harness, as last checked."""
+    return [_server_out(request, h) for h in HARNESSES]
+
+
+@router.post("/server/{harness}/test", response_model=ServerLoginOut)
+async def test_server_login(harness: Harness, request: Request, _: CurrentUser) -> ServerLoginOut:
+    """Sends a one-line prompt through the CLI with no account applied.
+
+    This is what bots fall back to when neither the bot nor the harness has an
+    account: the CLI's own login, or credentials in the server environment.
+    """
+    driver = request.app.state.harnesses.get(harness)
+    secrets = [os.environ.get(name, "") for name in _SERVER_SECRETS]
+    ok, detail = await cli.check(harness, {}, secrets, driver)
+    request.app.state.server_logins[harness] = {
+        "status": "ok" if ok else "failed",
+        "detail": detail,
+        "checked_at": utcnow(),
+    }
+    return _server_out(request, harness)
 
 
 @router.get("", response_model=list[AccountOut])

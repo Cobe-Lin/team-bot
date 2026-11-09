@@ -6,7 +6,7 @@ import tarfile
 import zipfile
 from pathlib import Path
 
-from helpers import make_bot, open_dm, paste_skill, send, settle
+from helpers import make_bot, open_dm, paste_skill, send, settle, use_fake_tool_bot
 
 from team_bot.extensions import store
 from team_bot.extensions.service import mounted, plugin_dirs
@@ -243,11 +243,6 @@ def test_non_claude_harness_gets_skills_prompt(client, alice, fake):
     assert "可用 Skills" in req.system_prompt and "alpha：写周报" in req.system_prompt
 
 
-def use_fake_tool_harness(client, headers):
-    body = {"tool_harness": "fake", "tool_model": None}
-    assert client.put("/api/admin/settings", json=body, headers=headers).status_code == 200
-
-
 def run_job(client, headers, prompt):
     resp = client.post("/api/skill-jobs", json={"prompt": prompt}, headers=headers)
     assert resp.status_code == 201, resp.text
@@ -257,7 +252,7 @@ def run_job(client, headers, prompt):
 
 
 def test_skill_job_drafts_edits_and_accepts(client, alice, bob, fake):
-    use_fake_tool_harness(client, alice)
+    use_fake_tool_bot(client, alice)
     body = r"---\nname: weekly\ndescription: 写周报\n---\n# 周报"
     job = run_job(client, alice, f"写周报的 skill\n!file weekly/SKILL.md {body}\n!write /etc/x")
     assert job["status"] == "done", job
@@ -289,7 +284,7 @@ def test_skill_job_drafts_edits_and_accepts(client, alice, bob, fake):
 
 
 def test_skill_job_failures_and_sandbox(client, alice, fake):
-    use_fake_tool_harness(client, alice)
+    use_fake_tool_bot(client, alice)
     failed = run_job(client, alice, "随便聊聊")
     assert failed["status"] == "failed" and "没有生成 SKILL.md" in failed["error"]
     assert (

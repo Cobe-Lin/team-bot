@@ -181,7 +181,6 @@ export interface HarnessInstall {
   finished_at: number | null;
 }
 
-/** Instance-wide admin settings. */
 /** Result of POST /api/admin/settings/image/test. */
 export interface ImageTestResult {
   ok: boolean;
@@ -193,12 +192,19 @@ export interface ImageTestResult {
   preview: string | null;
 }
 
+/** Instance-wide admin settings. */
 export interface InstanceSettings {
   image_api_base: string | null;
   image_api_key_set: boolean;
   image_model: string | null;
-  tool_harness: string | null;
-  tool_model: string | null;
+}
+
+/** A harness CLI's own login on the server, as last checked. */
+export interface ServerLogin {
+  harness: string;
+  status: 'ok' | 'failed' | 'unknown';
+  detail: string;
+  checked_at: string | null;
 }
 
 /** A chat in the conversation list. */

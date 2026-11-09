@@ -36,6 +36,7 @@ KEYS = {
         _Key("image_api_base", env_attr="image_api_base"),
         _Key("image_api_key", secret=True, env_attr="image_api_key"),
         _Key("image_model", env_attr="image_model"),
+        # Legacy 工具 Bot settings, only read to seed the 后台助手 system bot.
         _Key("tool_harness"),
         _Key("tool_model"),
     )
@@ -86,8 +87,6 @@ class InstanceSettingsOut(BaseModel):
     image_api_base: str | None
     image_model: str | None
     image_api_key_set: bool
-    tool_harness: str | None
-    tool_model: str | None
 
 
 class InstanceSettingsIn(BaseModel):
@@ -96,8 +95,6 @@ class InstanceSettingsIn(BaseModel):
     image_api_base: Annotated[str | None, Field(max_length=500)] = None
     image_model: Annotated[str | None, Field(max_length=100)] = None
     image_api_key: Annotated[str | None, Field(max_length=500)] = None
-    tool_harness: Annotated[str | None, Field(max_length=32)] = None
-    tool_model: Annotated[str | None, Field(max_length=64)] = None
 
 
 router = APIRouter(prefix="/api/admin/settings", tags=["admin"])
@@ -113,8 +110,6 @@ def _read(request: Request, session: Session) -> InstanceSettingsOut:
         image_api_base=get("image_api_base"),
         image_model=get("image_model"),
         image_api_key_set=bool(get("image_api_key")),
-        tool_harness=get("tool_harness"),
-        tool_model=get("tool_model"),
     )
 
 

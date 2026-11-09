@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from team_bot.auth.deps import CurrentUser, SessionDep
 from team_bot.bots import avatar as avatars
-from team_bot.bots.presets import apply_bot_preset
+from team_bot.bots.presets import BACKGROUND_KINDS, apply_bot_preset, is_background
 from team_bot.bots.service import (
     can_use_bot,
     can_view_bot,
@@ -241,6 +241,9 @@ _SYSTEM_FIELDS = {
     "account_id",
 }
 
+# A background system bot only has a runtime: no persona, mounts or rules.
+_BACKGROUND_FIELDS = {"name", "harness", "model", "effort", "account_id"}
+
 
 def _get_editable(session: Session, bot_id: int, user: User) -> Bot:
     bot = _get_visible(session, bot_id, user)
@@ -310,13 +313,17 @@ def list_bots(
     stmt = select(Bot)
     mine = Bot.owner_id == user.id
     public = Bot.visibility == "public"
-    system = Bot.system_kind.is_not(None)
+    chat_bot = or_(Bot.system_kind.is_(None), Bot.system_kind.not_in(BACKGROUND_KINDS))
+    system = Bot.system_kind.is_not(None) & chat_bot
     if scope == "mine":
         stmt = stmt.where(mine)
     elif scope == "market":
         stmt = stmt.where(or_(public, system))
     elif scope == "usable":
         stmt = stmt.where(or_(mine, system, public & Bot.allow_reference))
+    elif user.is_admin:
+        # Admins also see the background system bots to set their runtime.
+        stmt = stmt.where(or_(mine, public, Bot.system_kind.is_not(None)))
     else:
         stmt = stmt.where(or_(mine, public, system))
     if q:
@@ -425,7 +432,8 @@ def update_bot(
     bot = _get_editable(session, bot_id, user)
     fields = body.model_dump(exclude_unset=True)
     if bot.system_kind is not None:
-        extra = sorted(set(fields) - _SYSTEM_FIELDS)
+        allowed = _BACKGROUND_FIELDS if is_background(bot) else _SYSTEM_FIELDS
+        extra = sorted(set(fields) - allowed)
         if extra:
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"system_bot_readonly: {extra}"
@@ -502,6 +510,8 @@ def delete_bot(bot_id: int, request: Request, session: SessionDep, user: Current
 def fork(bot_id: int, request: Request, session: SessionDep, user: CurrentUser) -> BotOut:
     """Copies a visible bot into the user's own bots."""
     bot = _get_visible(session, bot_id, user)
+    if is_background(bot):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="background_bot")
     copy = fork_bot(session, request.app.state.settings.home, bot, user)
     session.commit()
     return bot_out(request, session, copy, user)

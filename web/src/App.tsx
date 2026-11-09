@@ -13,11 +13,11 @@ import {AdminUsersPage} from './pages/AdminUsersPage';
 import {BotEditorPage} from './pages/BotEditorPage';
 import {BotsPage} from './pages/BotsPage';
 import {EnvVarsPage} from './pages/EnvVarsPage';
-import {AccountsPage} from './pages/AccountsPage';
 import {ExtensionDetailPage} from './pages/ExtensionDetailPage';
 import {ExtensionsPage} from './pages/ExtensionsPage';
 import {ChatsRoute} from './pages/GroupChat';
 import {LoginPage} from './pages/LoginPage';
+import {ModelsPage} from './pages/ModelsPage';
 import {ProjectsPage} from './pages/ProjectsPage';
 import {RegisterPage} from './pages/RegisterPage';
 import {SharePage} from './pages/SharePage';
@@ -78,7 +78,8 @@ export function AppRoutes() {
           <Route path="/skills/:id" element={<ExtensionDetailPage />} />
           <Route path="/specs" element={<Navigate to="/skills" replace />} />
           <Route path="/env" element={<EnvVarsPage />} />
-          <Route path="/accounts" element={<AccountsPage />} />
+          <Route path="/models" element={<ModelsPage />} />
+          <Route path="/accounts" element={<Navigate to="/models" replace />} />
           <Route element={<RequireAuth admin />}>
             <Route path="/admin/users" element={<AdminUsersPage />} />
             <Route path="/admin/settings" element={<AdminSettingsPage />} />

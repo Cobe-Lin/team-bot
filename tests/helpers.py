@@ -70,3 +70,18 @@ def paste_skill(client, headers, name="s", visibility="private", description="d"
     )
     assert resp.status_code == 201, resp.text
     return resp.json()
+
+
+def tool_bot(client, admin_headers):
+    """The 后台助手 system bot; only admins can see it."""
+    bots = client.get("/api/bots", headers=admin_headers).json()
+    return next(b for b in bots if b["system_kind"] == "tool")
+
+
+def use_fake_tool_bot(client, admin_headers, **fields):
+    """Points the 后台助手 at the fake harness (plus any other runtime fields)."""
+    bot = tool_bot(client, admin_headers)
+    body = {"harness": "fake", "model": "", **fields}
+    resp = client.patch(f"/api/bots/{bot['id']}", json=body, headers=admin_headers)
+    assert resp.status_code == 200, resp.text
+    return resp.json()

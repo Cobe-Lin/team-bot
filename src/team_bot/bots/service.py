@@ -5,6 +5,7 @@ from pathlib import Path
 
 from sqlalchemy.orm import Session
 
+from team_bot.bots.presets import is_background
 from team_bot.crypto import Cipher
 from team_bot.extensions.service import mounted, usable_ids_for
 from team_bot.models import Bot, BotExtension, User
@@ -14,12 +15,16 @@ _SMTP_CONTEXT = "bot_smtp"
 
 
 def can_view_bot(bot: Bot, user: User) -> bool:
-    """Owners, plus everyone for public and system bots."""
+    """Owners, plus everyone for public and system bots (admins for background ones)."""
+    if is_background(bot):
+        return user.is_admin
     return bot.owner_id == user.id or bot.visibility == "public" or bot.system_kind is not None
 
 
 def can_use_bot(bot: Bot, user: User) -> bool:
     """Whether ``user`` may add the bot to a chat without forking it."""
+    if is_background(bot):
+        return False
     if bot.owner_id == user.id or bot.system_kind is not None:
         return True
     return bot.visibility == "public" and bot.allow_reference

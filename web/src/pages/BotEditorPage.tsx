@@ -89,8 +89,16 @@ function toForm(bot: Bot): Form {
 }
 
 /** Builds the API body from the form; secrets are only sent when typed. */
-function toBody(form: Form, isNew: boolean, system = false): Record<string, unknown> {
+function toBody(form: Form, isNew: boolean, system = false, background = false): Record<string, unknown> {
   const danger = {disabled: form.disabled, extra: form.extra.filter((x) => x.pattern.trim())};
+  const runtime = {
+    harness: form.harness,
+    model: form.model,
+    effort: form.effort,
+    account_id: form.account_id ? Number(form.account_id) : null,
+  };
+  // Background system bots (the 后台助手) only carry a name and a runtime.
+  if (background) return {name: form.name, ...runtime};
   if (system) {
     // System bots accept persona, runtime, extensions and danger rules.
     return {
@@ -481,7 +489,7 @@ export function BotEditorPage() {
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  /** Harnesses whose credentials live on the 模型账号 page instead of the bot. */
+  /** Harnesses whose credentials live on the 模型 page instead of the bot. */
   const accountHarness = ACCOUNT_HARNESSES.includes(form.harness);
   const clearApiKey = () =>
     bot && authed<Bot>(`/api/bots/${bot.id}`, {method: 'PATCH', body: {api_key: ''}}).then(setBot, (e: Error) => setError(e.message));
@@ -498,6 +506,7 @@ export function BotEditorPage() {
   if (!isNew && !bot) return loaded.error ? <Notice tone="error">{loaded.error}</Notice> : <Loading />;
   if (bot && !bot.can_edit) return <ReadOnlyBot bot={bot} />;
   const system = Boolean(bot?.system_kind);
+  const background = bot?.system_kind === 'tool';
 
   const harness = harnesses.data?.find((h) => h.name === form.harness);
 
@@ -507,7 +516,7 @@ export function BotEditorPage() {
     setError(null);
     setMessage(null);
     try {
-      const body = toBody(form, isNew, system);
+      const body = toBody(form, isNew, system, background);
       const saved = isNew
         ? await authed<Bot>('/api/bots', {body})
         : await authed<Bot>(`/api/bots/${id}`, {method: 'PATCH', body});
@@ -563,9 +572,15 @@ export function BotEditorPage() {
       <BackToBots mine={isNew || !!bot?.is_owner} />
       <PageHeader
         title={isNew ? '新建 Bot' : `编辑 ${bot?.name}`}
-        subtitle={system ? '系统内置 Bot，修改对所有用户生效。' : undefined}
+        subtitle={
+          background
+            ? '后台助手负责把自然语言转换成定时任务、生成 Skill 草稿等后台任务。它不参与聊天，只需要设置运行方式，修改对所有用户生效。'
+            : system
+              ? '系统内置 Bot，修改对所有用户生效。'
+              : undefined
+        }
         actions={
-          bot && system ? (
+          background ? undefined : bot && system ? (
             <Button onClick={() => void reset()}>恢复默认</Button>
           ) : bot && (
             <>
@@ -582,15 +597,16 @@ export function BotEditorPage() {
       />
       <Notice tone="error">{error}</Notice>
       <Notice tone="info">{message}</Notice>
-      {bot && (
+      {bot && !background && (
         <div className="mb-4">
           <BotSchedules botId={bot.id} botName={bot.name} />
         </div>
       )}
       <form onSubmit={onSubmit} className="space-y-4">
         <Section title="基本信息">
-          {bot && <AvatarEditor bot={bot} onChange={setBot} />}
+          {bot && !background && <AvatarEditor bot={bot} onChange={setBot} />}
           <TextInput label="名称" required maxLength={64} value={form.name} onChange={(e) => set('name', e.target.value)} />
+          {!background && (
           <TextArea
             label="人设与职责"
             hint="支持 Markdown，会作为系统提示词的一部分。"
@@ -598,9 +614,18 @@ export function BotEditorPage() {
             value={form.description}
             onChange={(e) => set('description', e.target.value)}
           />
+          )}
         </Section>
 
-        <Section title="运行时" hint="Bot 通过服务器上已安装并登录的 CLI 运行；未安装的可以一键安装。">
+        <Section title="运行方式" hint="选择用哪个 CLI、哪个账号和哪个模型运行。CLI 的安装和账号在「模型」页统一管理。">
+          <RuntimeSummary
+            harness={harness}
+            fallbackName={form.harness}
+            account={accountHarness ? pickedAccount(accounts.data ?? [], form.harness, form.account_id) : undefined}
+            model={form.model}
+            effort={harness?.efforts.find((x) => x.id === form.effort)?.label}
+          />
+          <div className={accountHarness ? 'grid gap-x-4 sm:grid-cols-2' : ''}>
           <Select
             label="Harness"
             value={form.harness}
@@ -612,6 +637,14 @@ export function BotEditorPage() {
               disabled: !h.available && !h.install_command,
             }))}
           />
+          {accountHarness && (
+            <AccountSelect
+              accounts={(accounts.data ?? []).filter((a) => a.harness === form.harness)}
+              value={form.account_id}
+              onChange={(v) => set('account_id', v)}
+            />
+          )}
+          </div>
           {harnesses.data && (
             <HarnessInstallHint harnesses={harnesses.data} selected={form.harness} onChanged={harnesses.reload} />
           )}
@@ -629,13 +662,7 @@ export function BotEditorPage() {
               options={[{value: '', label: '默认'}, ...(harness?.efforts ?? []).map((m) => ({value: m.id, label: m.label}))]}
             />
           </div>
-          {accountHarness && (
-            <AccountSelect
-              accounts={(accounts.data ?? []).filter((a) => a.harness === form.harness)}
-              value={form.account_id}
-              onChange={(v) => set('account_id', v)}
-            />
-          )}
+          {accountHarness && <AccountModelNote account={pickedAccount(accounts.data ?? [], form.harness, form.account_id)} model={form.model} />}
           {!system && !accountHarness && (
             <>
             <TextInput
@@ -654,14 +681,15 @@ export function BotEditorPage() {
             <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
               <p>
                 这个 bot 还保存着旧的 API Key，它会优先于上面的运行账号。建议把它添加到{' '}
-                <Link to="/accounts" className="cursor-pointer font-medium underline">模型账号</Link>
-                ，再清除这里的 Key。
+                <Link to="/models" className="cursor-pointer font-medium underline">模型</Link>
+                页的共享账号，再清除这里的 Key。
               </p>
               <ClearApiKey onClear={clearApiKey} />
             </div>
           )}
         </Section>
 
+        {!background && (
         <Section
           title="Skill 与插件"
           hint={`Claude Code 引擎原生加载 Skill 和插件；其他引擎只会在系统提示词里列出 Skill。${system ? '系统 Bot 只能挂载公开的条目。' : ''}`}
@@ -673,6 +701,7 @@ export function BotEditorPage() {
             onChange={(ids) => set('extension_ids', ids)}
           />
         </Section>
+        )}
 
         {!system && (
         <Section title="环境变量" hint="运行时注入；敏感变量的值只能通过 get_secret 工具在审批后读取。">
@@ -725,12 +754,14 @@ export function BotEditorPage() {
         </Section>
         )}
 
+        {!background && (
         <Section title="危险操作" hint="命中的操作需要人工审批后才会执行。关闭某条规则即对该 Bot 放行。">
           <DangerRulesEditor
             value={{disabled: form.disabled, extra: form.extra}}
             onChange={(v) => setForm((f) => ({...f, ...v}))}
           />
         </Section>
+        )}
 
         {!system && (
         <Section title="分享">
@@ -792,9 +823,52 @@ function AccountSelect({accounts, value, onChange}: {accounts: HarnessAccount[];
       ]}
       hint={
         <>
-          额度用完时换一个即可。账号在 <Link to="/accounts" className="cursor-pointer text-indigo-700 underline">模型账号</Link> 页由团队共同维护。
+          额度用完时换一个即可。账号在 <Link to="/models" className="cursor-pointer text-indigo-700 underline">模型</Link> 页由团队共同维护。
         </>
       }
     />
   );
+}
+
+/**
+ * The account a bot will actually use: the picked one, else the harness default.
+ * Undefined means the server's own login.
+ */
+function pickedAccount(accounts: HarnessAccount[], harness: string, id: string): HarnessAccount | undefined {
+  const mine = accounts.filter((a) => a.harness === harness);
+  return id ? mine.find((a) => String(a.id) === id) : mine.find((a) => a.is_default);
+}
+
+/** One line saying what the bot runs on with the current choices. */
+function RuntimeSummary({
+  harness,
+  fallbackName,
+  account,
+  model,
+  effort,
+}: {
+  harness: Harness | undefined;
+  fallbackName: string;
+  account: HarnessAccount | undefined | null;
+  model: string;
+  effort: string | undefined;
+}) {
+  const parts = [
+    harness?.label ?? fallbackName,
+    account === undefined ? '服务器登录' : account?.name,
+    model || account?.model || '默认模型',
+    effort,
+  ].filter(Boolean);
+  return (
+    <p className="mb-3 flex flex-wrap items-center gap-1.5 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700" aria-label="当前运行方式">
+      <Icon name="terminal" size={16} />
+      {parts.join(' · ')}
+    </p>
+  );
+}
+
+/** Mentions the model an account pins when the bot leaves its model on default. */
+function AccountModelNote({account, model}: {account: HarnessAccount | undefined; model: string}) {
+  if (!account?.model || model) return null;
+  return <p className="-mt-2 mb-3 text-xs text-slate-500">模型留默认时使用账号「{account.name}」指定的 {account.model}。</p>;
 }

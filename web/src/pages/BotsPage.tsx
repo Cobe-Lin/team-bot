@@ -138,7 +138,9 @@ export function BotsPage() {
                       {bot.model ? ` / ${bot.model}` : ''}
                     </p>
                   </div>
-                  {bot.system_kind ? (
+                  {bot.system_kind === 'tool' ? (
+                    <Badge tone="amber">后台</Badge>
+                  ) : bot.system_kind ? (
                     <Badge tone="indigo">内置</Badge>
                   ) : bot.visibility === 'public' ? (
                     <Badge tone="emerald">公开</Badge>

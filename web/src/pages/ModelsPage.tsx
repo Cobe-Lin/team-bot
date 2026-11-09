@@ -1,18 +1,20 @@
 /**
- * @fileoverview Shared model accounts (Claude Code, Codex, CodeBuddy, ZCode).
- * Colleagues add their own subscription or API key here so bots can switch to
- * another account when one runs out of quota. Secrets are write-only. This page
- * owns every credential; 系统设置 only installs the CLIs.
+ * @fileoverview The 模型 page: harness CLIs (install, version) together with
+ * the shared accounts for Claude Code, Codex, CodeBuddy and ZCode, and each
+ * CLI's own server login as the fallback. Colleagues add their own
+ * subscription or API key here so bots can switch to another account when one
+ * runs out of quota. Secrets are write-only.
  */
 import {useEffect, useState} from 'react';
 import type {FormEvent} from 'react';
-import {Link} from 'react-router';
+import {useLocation} from 'react-router';
 
 import {useAuth} from '../auth';
-import {Badge, Button, Card, EmptyState, Loading, Modal, Notice, PageHeader, Select, TextArea, TextInput, Toggle} from '../components/ui';
+import {HarnessStatus} from '../components/HarnessList';
+import {Badge, Button, Card, Loading, Modal, Notice, PageHeader, Select, TextArea, TextInput, Toggle} from '../components/ui';
 import {Icon} from '../components/icons';
 import {useApi} from '../hooks';
-import type {AccountLogin, Harness, HarnessAccount} from '../types';
+import type {AccountLogin, Harness, HarnessAccount, ServerLogin} from '../types';
 
 type AccountHarness = HarnessAccount['harness'];
 type Kind = HarnessAccount['kind'];
@@ -103,22 +105,42 @@ function statusBadge(a: HarnessAccount) {
   return <Badge>未检测</Badge>;
 }
 
-/** Lists the shared accounts grouped by harness. */
-export function AccountsPage() {
+/** Card order: account harnesses first, then any other CLI the server knows. */
+function harnessOrder(harnesses: Harness[] | undefined): string[] {
+  const others = (harnesses ?? []).map((h) => h.name).filter((n) => !isAccountHarness(n));
+  return [...HARNESSES, ...others];
+}
+
+const isAccountHarness = (name: string): name is AccountHarness => (HARNESSES as string[]).includes(name);
+
+/**
+ * One page for everything a bot runs on: each harness's CLI install and
+ * version, the team's shared accounts for it, and the server's own login
+ * used as the last fallback.
+ */
+export function ModelsPage() {
   const {authed} = useAuth();
   const accounts = useApi<HarnessAccount[]>('/api/accounts');
   const harnesses = useApi<Harness[]>('/api/harnesses');
+  const servers = useApi<ServerLogin[]>('/api/accounts/server');
   const [editing, setEditing] = useState<Partial<HarnessAccount> | null>(null);
   const [login, setLogin] = useState<HarnessAccount | null>(null);
-  const [busy, setBusy] = useState<number | null>(null);
+  const [busy, setBusy] = useState<number | string | null>(null);
+  const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const {hash} = useLocation();
+  const loaded = Boolean(harnesses.data && accounts.data);
 
-  async function run(a: HarnessAccount, fn: () => Promise<unknown>) {
-    setBusy(a.id);
+  useEffect(() => {
+    if (loaded && hash) document.getElementById(`harness-${hash.slice(1)}`)?.scrollIntoView({block: 'start'});
+  }, [loaded, hash]);
+
+  async function run(key: number | string, fn: () => Promise<unknown>, after: () => void = accounts.reload) {
+    setBusy(key);
     setError(null);
     try {
       await fn();
-      accounts.reload();
+      after();
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -126,56 +148,105 @@ export function AccountsPage() {
     }
   }
 
+  /** Probes every CLI again, e.g. after installing or logging in from a terminal. */
+  async function recheck() {
+    setChecking(true);
+    try {
+      harnesses.setData(await authed<Harness[]>('/api/harnesses?refresh=true'));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setChecking(false);
+    }
+  }
+
   const remove = (a: HarnessAccount) => {
     const using = a.bot_count ? `，${a.bot_count} 个 bot 会改用默认账号` : '';
     if (!confirm(`删除账号「${a.name}」${using}？`)) return;
-    void run(a, () => authed(`/api/accounts/${a.id}`, {method: 'DELETE'}));
+    void run(a.id, () => authed(`/api/accounts/${a.id}`, {method: 'DELETE'}));
   };
 
   return (
     <section>
       <PageHeader
-        title="模型账号"
-        subtitle="团队共同维护的 Claude Code、Codex、CodeBuddy、ZCode 账号和 API Key。某个账号额度用完时，把另一个设为默认，或在 bot 设置里单独指定。"
-        actions={<Button variant="primary" onClick={() => setEditing({})}>添加账号</Button>}
+        title="模型"
+        subtitle="Bot 通过服务器上的 Claude Code、Codex、CodeBuddy、ZCode 等 CLI 运行。这里管理 CLI 的安装，以及团队共同维护的订阅账号和 API Key；某个账号额度用完时，把另一个设为默认，或在 bot 设置里单独指定。"
+        actions={
+          <Button disabled={checking} onClick={() => void recheck()}>
+            <Icon name="check" size={16} />
+            {checking ? '检测中…' : '重新检测'}
+          </Button>
+        }
       />
-      <Notice tone="info">
-        bot 运行时的账号优先级：bot 指定的账号 → 该 Harness 的默认账号 → 服务器上登录的账号。CLI 的安装和版本在{' '}
-        <Link to="/admin/settings#harnesses" className="cursor-pointer font-medium text-indigo-700 hover:underline">
-          系统设置
-        </Link>
-        。
-      </Notice>
-      {harnesses.data && <MissingHarnesses harnesses={harnesses.data} />}
-      <Notice tone="error">{error ?? accounts.error}</Notice>
-      {accounts.data === undefined ? (
+      <Notice tone="info">bot 运行时的账号优先级：bot 指定的账号 → 该 Harness 的默认账号 → 服务器登录（兜底）。</Notice>
+      <Notice tone="error">{error ?? accounts.error ?? harnesses.error}</Notice>
+      {accounts.data === undefined && harnesses.data === undefined ? (
         <Loading />
-      ) : accounts.data.length === 0 ? (
-        <EmptyState title="还没有共享账号">目前所有 bot 都用服务器上登录的账号。添加同事的账号后，可以随时切换。</EmptyState>
       ) : (
-        HARNESSES.map((harness) => {
-          const rows = accounts.data!.filter((a) => a.harness === harness);
-          if (rows.length === 0) return null;
+        harnessOrder(harnesses.data).map((name) => {
+          const h = harnesses.data?.find((x) => x.name === name);
+          const account = isAccountHarness(name);
+          const label = account ? HARNESS_LABEL[name] : (h?.label ?? name);
+          const rows = (accounts.data ?? []).filter((a) => a.harness === name);
           return (
-            <div key={harness} className="mb-6">
-              <h2 className="mb-2 text-sm font-semibold text-slate-700">{HARNESS_LABEL[harness]}</h2>
-              <Card>
-                <ul className="divide-y divide-slate-100">
-                  {rows.map((a) => (
-                    <AccountRow
-                      key={a.id}
-                      account={a}
-                      busy={busy === a.id}
-                      onEdit={() => setEditing(a)}
-                      onDelete={() => remove(a)}
-                      onLogin={() => setLogin(a)}
-                      onDefault={() =>
-                        run(a, () => authed(`/api/accounts/${a.id}/default`, {body: {on: !a.is_default}}))
+            <div key={name} id={`harness-${name}`} className="mb-4 scroll-mt-10">
+              <Card className="p-4 sm:p-5">
+                {h ? (
+                  <HarnessStatus
+                    harness={h}
+                    onChanged={harnesses.reload}
+                    title={<span className="text-base font-semibold">{label}</span>}
+                    loginHint={account ? '在下方添加订阅账号或 API Key，或在服务器上登录作为兜底' : undefined}
+                  />
+                ) : (
+                  <p className="text-base font-semibold text-slate-900">{label}</p>
+                )}
+                {account && (
+                  <>
+                    <div className="mt-4 flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-medium text-slate-700">共享账号</h3>
+                      <Button size="sm" aria-label={`添加 ${label} 账号`} onClick={() => setEditing({harness: name})}>
+                        <Icon name="plus" size={16} />
+                        添加账号
+                      </Button>
+                    </div>
+                    {rows.length > 0 ? (
+                      <ul className="mt-2 divide-y divide-slate-100 rounded-xl border border-slate-200">
+                        {rows.map((a) => (
+                          <AccountRow
+                            key={a.id}
+                            account={a}
+                            busy={busy === a.id}
+                            onEdit={() => setEditing(a)}
+                            onDelete={() => remove(a)}
+                            onLogin={() => setLogin(a)}
+                            onDefault={() =>
+                              run(a.id, () => authed(`/api/accounts/${a.id}/default`, {body: {on: !a.is_default}}))
+                            }
+                            onTest={() => run(a.id, () => authed(`/api/accounts/${a.id}/test`, {method: 'POST'}))}
+                          />
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="mt-2 text-sm text-slate-500">还没有共享账号，这个 Harness 的 bot 都用服务器登录。</p>
+                    )}
+                    <ServerLoginRow
+                      login={servers.data?.find((x) => x.harness === name)}
+                      hasDefault={rows.some((a) => a.is_default)}
+                      busy={busy === name}
+                      onTest={() =>
+                        run(
+                          name,
+                          async () => {
+                            const out = await authed<ServerLogin>(`/api/accounts/server/${name}/test`, {method: 'POST'});
+                            servers.setData([...(servers.data ?? []).filter((x) => x.harness !== name), out]);
+                          },
+                          () => undefined,
+                        )
                       }
-                      onTest={() => run(a, () => authed(`/api/accounts/${a.id}/test`, {method: 'POST'}))}
                     />
-                  ))}
-                </ul>
+                  </>
+                )}
               </Card>
             </div>
           );
@@ -205,21 +276,41 @@ export function AccountsPage() {
   );
 }
 
-/** Names the account harnesses whose CLI is not installed on the server yet. */
-function MissingHarnesses({harnesses}: {harnesses: Harness[]}) {
-  const missing = HARNESSES.filter((name) => {
-    const h = harnesses.find((x) => x.name === name);
-    return h && !h.available;
-  });
-  if (missing.length === 0) return null;
+/** The CLI's own login on the server, used when no account applies. */
+function ServerLoginRow({
+  login,
+  hasDefault,
+  busy,
+  onTest,
+}: {
+  login: ServerLogin | undefined;
+  hasDefault: boolean;
+  busy: boolean;
+  onTest(): void;
+}) {
+  const status = login?.status ?? 'unknown';
   return (
-    <p className="mb-4 flex flex-wrap items-center gap-1 text-sm text-slate-600">
-      <Icon name="download" size={16} />
-      服务器上还没装 {missing.map((m) => HARNESS_LABEL[m]).join('、')}，账号可以先添加，装好后才能使用。
-      <Link to="/admin/settings#harnesses" className="cursor-pointer font-medium text-indigo-700 hover:underline">
-        去安装
-      </Link>
-    </p>
+    <div className="mt-3 rounded-xl bg-slate-50 px-3 py-2">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="text-sm font-medium text-slate-700">服务器登录（兜底）</span>
+        {status === 'ok' ? (
+          <Badge tone="emerald">可用</Badge>
+        ) : status === 'failed' ? (
+          <Badge tone="red">异常</Badge>
+        ) : (
+          <Badge>未检测</Badge>
+        )}
+        <span className="text-xs text-slate-600">
+          {hasDefault ? '已有默认账号，只有它不可用时才需要' : '没有默认账号，未指定账号的 bot 用它'}
+        </span>
+        <Button size="sm" variant="ghost" className="ml-auto" disabled={busy} onClick={onTest}>
+          {busy ? '检测中…' : '检测'}
+        </Button>
+      </div>
+      {status === 'failed' && login?.detail && (
+        <p className="mt-1 line-clamp-3 break-all font-mono text-xs text-red-700">{login.detail}</p>
+      )}
+    </div>
   );
 }
 
@@ -251,7 +342,7 @@ function AccountRow({
     .filter(Boolean)
     .join(' · ');
   return (
-    <li className="px-4 py-3">
+    <li className="px-3 py-3 sm:px-4">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span className="font-medium text-slate-900">{a.name}</span>
         {a.is_default && <Badge tone="indigo">默认</Badge>}
@@ -298,7 +389,7 @@ function AccountEditor({
   const {authed} = useAuth();
   const isNew = initial.id === undefined;
   const [harness, setHarness] = useState<AccountHarness>(initial.harness ?? 'claude');
-  const [kind, setKind] = useState<Kind>(initial.kind ?? 'subscription');
+  const [kind, setKind] = useState<Kind>(initial.kind ?? KINDS[initial.harness ?? 'claude'][0].value);
   const regions = REGIONS[harness];
   const [region, setRegion] = useState(initial.region ?? regions?.options[0].value ?? '');
   const [name, setName] = useState(initial.name ?? '');

@@ -12,20 +12,20 @@ import {Badge, Button, Notice} from './ui';
 
 const POLL_MS = 1500;
 
-/** Harnesses whose logins and API keys are managed on the 模型账号 page. */
+/** Harnesses whose logins and API keys are managed on the 模型 page. */
 const ACCOUNT_HARNESSES = ['claude', 'codex', 'codebuddy', 'zcode'];
 
 /**
- * What to do after installing: account harnesses point to 模型账号, the rest
- * keep the server's own login hint.
+ * What to do after installing: account harnesses point to their accounts on
+ * the 模型 page, the rest keep the server's own login hint.
  */
 function nextStep(harness: Harness): ReactNode {
   if (ACCOUNT_HARNESSES.includes(harness.name)) {
     return (
       <>
         在{' '}
-        <Link to="/accounts" className="cursor-pointer font-medium text-indigo-700 underline">
-          模型账号
+        <Link to={`/models#${harness.name}`} className="cursor-pointer font-medium text-indigo-700 underline">
+          模型
         </Link>{' '}
         页添加订阅账号或 API Key（也可以在服务器上登录作为兜底）
       </>
@@ -126,15 +126,36 @@ export function InstallProgress({job, loginHint}: {job: HarnessInstall; loginHin
   );
 }
 
-function HarnessRow({harness, admin, onChanged}: {harness: Harness; admin: boolean; onChanged: () => void}) {
+/**
+ * Install status and version of one harness, with the install button for admins.
+ *
+ * @param harness From `GET /api/harnesses`.
+ * @param onChanged Reloads the list once an install finishes.
+ * @param title Replaces the harness label, e.g. with a heading.
+ * @param loginHint Overrides what to do after installing.
+ */
+export function HarnessStatus({
+  harness,
+  onChanged,
+  title,
+  loginHint,
+}: {
+  harness: Harness;
+  onChanged: () => void;
+  title?: ReactNode;
+  loginHint?: ReactNode;
+}) {
+  const {user} = useAuth();
+  const admin = Boolean(user?.is_admin);
   const {job, error, start} = useHarnessInstall(harness.name, harness.install, onChanged);
   const installable = Boolean(harness.install_command);
+  const hint = loginHint === undefined ? nextStep(harness) : loginHint;
   return (
-    <li className="py-3">
+    <div>
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0 flex-1">
           <p className="flex flex-wrap items-center gap-2 font-medium text-slate-900">
-            {harness.label}
+            {title ?? harness.label}
             {harness.available ? (
               <Badge tone="emerald">已安装</Badge>
             ) : harness.found ? (
@@ -165,14 +186,15 @@ function HarnessRow({harness, admin, onChanged}: {harness: Harness; admin: boole
         )}
       </div>
       <Notice tone="error">{error}</Notice>
-      {job && <InstallProgress job={job} loginHint={nextStep(harness)} />}
+      {job && <InstallProgress job={job} loginHint={hint} />}
       {!harness.available && harness.found && (
         <p className="mt-1 text-xs text-slate-500">请在服务器上检查或升级这个 CLI，然后点「重新检测」。</p>
       )}
-      {harness.available && !job && nextStep(harness) && (
-        <p className="mt-1 text-xs text-slate-500">首次使用：{nextStep(harness)}</p>
+      {!harness.available && !harness.found && installable && !admin && (
+        <p className="mt-1 text-xs text-slate-500">需要的话请管理员在这里一键安装。</p>
       )}
-    </li>
+      {harness.available && !job && hint && <p className="mt-1 text-xs text-slate-500">首次使用：{hint}</p>}
+    </div>
   );
 }
 
@@ -183,11 +205,12 @@ function HarnessRow({harness, admin, onChanged}: {harness: Harness; admin: boole
  * @param onChanged Reloads the list (after an install finishes or a recheck).
  */
 export function HarnessList({harnesses, onChanged}: {harnesses: Harness[]; onChanged: () => void}) {
-  const {user} = useAuth();
   return (
     <ul className="divide-y divide-slate-100">
       {harnesses.map((h) => (
-        <HarnessRow key={h.name} harness={h} admin={Boolean(user?.is_admin)} onChanged={onChanged} />
+        <li key={h.name} className="py-3">
+          <HarnessStatus harness={h} onChanged={onChanged} />
+        </li>
       ))}
     </ul>
   );
@@ -224,11 +247,11 @@ export function HarnessInstallHint({
       还有 {missing.length} 个 Harness 未安装（
       {missing.map((h) => h.label).join('、')}）。
       {user?.is_admin ? (
-        <Link to="/admin/settings#harnesses" className="cursor-pointer font-medium text-indigo-700 hover:underline">
-          去系统设置一键安装
+        <Link to="/models" className="cursor-pointer font-medium text-indigo-700 hover:underline">
+          去「模型」页一键安装
         </Link>
       ) : (
-        '需要的话请管理员在「系统设置」里安装。'
+        '需要的话请管理员在「模型」页安装。'
       )}
     </p>
   );
@@ -252,7 +275,7 @@ function SelectedMissing({harness, admin, onChanged}: {harness: Harness; admin: 
           <code className="break-all text-xs text-amber-800">{harness.install_command}</code>
         </div>
       )}
-      {harness.install_command && !admin && <p className="mt-1">请管理员在「系统设置」里一键安装。</p>}
+      {harness.install_command && !admin && <p className="mt-1">请管理员在「模型」页一键安装。</p>}
       {!harness.install_command && harness.detail && <p className="mt-1 break-all text-xs">{harness.detail}</p>}
       <Notice tone="error">{error}</Notice>
       {job && <InstallProgress job={job} loginHint={nextStep(harness)} />}

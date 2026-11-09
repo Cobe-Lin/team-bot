@@ -10,7 +10,6 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from team_bot.accounts.service import default_env
 from team_bot.auth.deps import CurrentUser, SessionDep
 from team_bot.db import utcnow
 from team_bot.extensions import store
@@ -33,7 +32,7 @@ from team_bot.harness.base import (
     TurnError,
     TurnRequest,
 )
-from team_bot.instance.settings import get_setting
+from team_bot.harness.oneshot import OneShotError, tool_runtime
 from team_bot.models import SkillJob, User
 
 router = APIRouter(prefix="/api/skill-jobs", tags=["skill-jobs"])
@@ -196,13 +195,14 @@ class SkillJobRunner:
             if job is None or job.status != "queued":
                 return
             prompt = job.prompt
-            harness = get_setting(session, state.cipher, state.settings, "tool_harness")
-            model = get_setting(session, state.cipher, state.settings, "tool_model")
-            env = default_env(session, state.cipher, home, harness or "")
+            try:
+                rt = tool_runtime(session, state.cipher, home)
+            except OneShotError as exc:
+                raise RuntimeError(str(exc)) from exc
             creator = preset_dir(home, session, SKILL_CREATOR)
-        driver = state.harnesses.get(harness or "")
+        driver = state.harnesses.get(rt.harness)
         if driver is None:
-            raise RuntimeError(f"未配置可用的工具引擎：{harness}")
+            raise RuntimeError(f"后台助手的 Harness {rt.harness} 不可用")
         if creator is None or not creator.is_dir():
             raise RuntimeError("skill-creator 未安装")
         guide = creator / "skills" / SKILL_CREATOR / "SKILL.md"
@@ -214,8 +214,9 @@ class SkillJobRunner:
             prompt=f"需求：\n{prompt}",
             cwd=str(workdir),
             system_prompt=_SYSTEM.format(guide=guide),
-            model=model,
-            env=env,
+            model=rt.model,
+            effort=rt.effort,
+            env=rt.env,
             plugins=[str(creator)] if driver.name == "claude" else [],
         )
         control = TurnControl()

@@ -2,7 +2,7 @@
 
 import json
 
-from helpers import last_reply, messages, open_dm, paste_skill, settle
+from helpers import last_reply, messages, open_dm, paste_skill, settle, tool_bot, use_fake_tool_bot
 
 from team_bot.bots.presets import persona_digest, seed_system_bots
 from team_bot.models import Bot
@@ -42,9 +42,47 @@ def test_system_bots_are_seeded_once_and_admin_only(client, alice, bob):
     with client.app.state.session_factory() as session:
         seed_system_bots(session)
     kinds = [b["system_kind"] for b in client.get("/api/bots", headers=alice).json()]
-    assert sorted(k for k in kinds if k) == ["bot_creator"]
+    assert sorted(k for k in kinds if k) == ["bot_creator", "tool"]
     resp = client.patch(f"/api/bots/{creator['id']}", json={"name": "x"}, headers=bob)
     assert resp.status_code == 403
+
+
+def test_tool_bot_is_admin_only_and_never_chats(client, alice, bob, fake):
+    """The 后台助手 only carries a runtime: no chats, market, persona or forks."""
+    bot = tool_bot(client, alice)
+    assert bot["name"] == "后台助手" and bot["can_use"] is False
+    for scope in ("market", "usable"):
+        listed = client.get(f"/api/bots?scope={scope}", headers=alice).json()
+        assert bot["id"] not in [b["id"] for b in listed]
+    for scope in ("all", "market", "usable"):
+        listed = client.get(f"/api/bots?scope={scope}", headers=bob).json()
+        assert bot["id"] not in [b["id"] for b in listed]
+    assert client.get(f"/api/bots/{bot['id']}", headers=bob).status_code == 404
+    resp = client.post("/api/chats", json={"bot_id": bot["id"]}, headers=alice)
+    assert resp.status_code in (403, 404, 422)
+    assert client.post(f"/api/bots/{bot['id']}/fork", headers=alice).status_code == 422
+    url = f"/api/bots/{bot['id']}"
+    resp = client.patch(url, json={"description": "聊天吧"}, headers=alice)
+    assert resp.status_code == 422 and "system_bot_readonly" in resp.text
+    resp = client.patch(
+        url, json={"harness": "fake", "model": "m", "effort": "high"}, headers=alice
+    )
+    assert resp.status_code == 200, resp.text
+
+
+def test_tool_bot_starts_from_the_old_tool_settings(client):
+    """A new install of the 后台助手 carries over the 工具 Bot settings once."""
+    factory = client.app.state.session_factory
+    with factory() as session:
+        session.query(Bot).filter_by(system_kind="tool").delete()
+        session.commit()
+        seed_system_bots(session, {"tool": {"harness": "codex", "model": "gpt-x"}})
+        bot = session.query(Bot).filter_by(system_kind="tool").one()
+        assert (bot.harness, bot.model, bot.visibility) == ("codex", "gpt-x", "private")
+        bot.model = "changed"
+        session.commit()
+        seed_system_bots(session, {"tool": {"harness": "claude", "model": "other"}})
+        assert session.query(Bot).filter_by(system_kind="tool").one().model == "changed"
 
 
 def test_system_bot_has_its_own_runtime(client, alice, fake):
@@ -60,8 +98,7 @@ def test_system_bot_has_its_own_runtime(client, alice, fake):
     resp = client.patch(url, json={"api_key": "k"}, headers=alice)
     assert resp.status_code == 422 and "system_bot_readonly" in resp.text
 
-    settings = {"tool_harness": "claude", "tool_model": "instance-model"}
-    assert client.put("/api/admin/settings", json=settings, headers=alice).status_code == 200
+    use_fake_tool_bot(client, alice, model="tool-model")
     chat = open_dm(client, alice, creator["id"])
     client.post(f"/api/chats/{chat['id']}/messages", json={"content": "hi"}, headers=alice)
     settle(client)

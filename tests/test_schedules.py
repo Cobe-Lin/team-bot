@@ -3,9 +3,19 @@
 import json
 
 import pytest
-from helpers import last_reply, make_bot, messages, open_dm, pending_card, send, settle
+from helpers import (
+    last_reply,
+    make_bot,
+    messages,
+    open_dm,
+    pending_card,
+    send,
+    settle,
+    use_fake_tool_bot,
+)
 
-from team_bot.models import AuditLog
+from team_bot.harness.oneshot import tool_runtime
+from team_bot.models import AuditLog, Bot
 from team_bot.schedules import routes as schedule_routes
 from team_bot.schedules.service import ParseError, extract_json
 
@@ -132,14 +142,28 @@ def test_parse_uses_the_tool_model(client, alice, monkeypatch):
     assert resp.status_code == 422 and resp.json()["detail"] == "schedule_parse_failed"
 
 
-def test_parse_with_the_fake_harness(client, alice, fake):
-    assert (
-        client.put("/api/admin/settings", json={"tool_harness": "fake"}, headers=alice).status_code
-        == 200
-    )
+def test_parse_runs_on_the_tool_bot(client, alice, fake):
+    """Parsing uses the 后台助手's harness, model, effort and account."""
+    use_fake_tool_bot(client, alice, model="m-bg", effort="low")
     resp = client.post("/api/schedules/parse", json={"text": "hello"}, headers=alice)
     # The fake driver echoes instead of answering JSON.
     assert resp.status_code == 422
+    assert (fake.calls[-1].model, fake.calls[-1].effort) == ("m-bg", "low")
+
+    acc = client.post(
+        "/api/accounts",
+        json={"harness": "claude", "name": "后台", "kind": "api_key", "secret": "sk-bg"},
+        headers=alice,
+    ).json()
+    state = client.app.state
+    with state.session_factory() as session:
+        bot = session.query(Bot).filter_by(system_kind="tool").one()
+        bot.harness, bot.account_id = "claude", acc["id"]
+        session.commit()
+        assert (
+            tool_runtime(session, state.cipher, state.settings.home).env["ANTHROPIC_API_KEY"]
+            == "sk-bg"
+        )
 
 
 def test_extract_json_skips_prose():

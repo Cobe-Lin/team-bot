@@ -42,13 +42,15 @@ test('add a claude relay account as the default', async () => {
       return [201, created];
     },
   });
+  // The old /accounts link still works.
   renderAt('/accounts');
   expect(await screen.findByText('小王的 Max')).toBeInTheDocument();
   // Bob created it and Alice is not admin here, so it cannot be deleted.
   expect(screen.queryByRole('button', {name: '删除'})).not.toBeInTheDocument();
 
-  await userEvent.click(screen.getByRole('button', {name: '添加账号'}));
+  await userEvent.click(screen.getByRole('button', {name: '添加 Claude Code 账号'}));
   const dialog = screen.getByRole('dialog', {name: '添加账号'});
+  expect(within(dialog).getByLabelText('Harness')).toHaveValue('claude');
   await userEvent.selectOptions(within(dialog).getByLabelText('类型'), 'api_key');
   await userEvent.type(within(dialog).getByLabelText('名称'), '中转');
   await userEvent.type(within(dialog).getByLabelText('API Key'), 'sk-relay');
@@ -82,7 +84,7 @@ test('codex device login shows the code and finishes', async () => {
       return [200, {status: 'done', url: null, code: null, message: '登录成功'}];
     },
   });
-  renderAt('/accounts');
+  renderAt('/models');
   expect(await screen.findByText('未登录')).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', {name: '登录'}));
   expect(await screen.findByText('ABCD-12345')).toBeInTheDocument();
@@ -108,10 +110,10 @@ test('zcode subscription needs no secret and logs in through a link', async () =
     'GET /api/accounts/5/login': () => [200, {status: 'running', url: 'https://zcode.z.ai/oauth?x=1', code: null, message: ''}],
     'DELETE /api/accounts/5/login': () => [204, null],
   });
-  renderAt('/accounts');
-  await userEvent.click(await screen.findByRole('button', {name: '添加账号'}));
+  renderAt('/models');
+  await userEvent.click(await screen.findByRole('button', {name: '添加 ZCode 账号'}));
   const dialog = screen.getByRole('dialog', {name: '添加账号'});
-  await userEvent.selectOptions(within(dialog).getByLabelText('Harness'), 'zcode');
+  expect(within(dialog).getByLabelText('Harness')).toHaveValue('zcode');
   expect(within(dialog).getByLabelText('类型')).toHaveValue('subscription');
   await userEvent.selectOptions(within(dialog).getByLabelText('平台'), 'bigmodel');
   expect(within(dialog).queryByLabelText('API Key')).not.toBeInTheDocument();
@@ -148,11 +150,12 @@ test('codebuddy only offers API keys and sends the edition', async () => {
       return [201, account({id: 6, ...sent})];
     },
   });
-  renderAt('/accounts');
-  expect(await screen.findByText(/服务器上还没装 CodeBuddy（WorkBuddy）/)).toBeInTheDocument();
-  await userEvent.click(screen.getByRole('button', {name: '添加账号'}));
+  renderAt('/models');
+  const card = await screen.findByText('CodeBuddy（WorkBuddy）');
+  expect(within(card.closest('[id^="harness-"]') as HTMLElement).getByText('未安装')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', {name: '添加 CodeBuddy（WorkBuddy） 账号'}));
   const dialog = screen.getByRole('dialog', {name: '添加账号'});
-  await userEvent.selectOptions(within(dialog).getByLabelText('Harness'), 'codebuddy');
+  expect(within(dialog).getByLabelText('Harness')).toHaveValue('codebuddy');
   const kind = within(dialog).getByLabelText('类型');
   expect(kind).toHaveValue('api_key');
   expect(within(kind).getAllByRole('option')).toHaveLength(1);
@@ -172,4 +175,31 @@ test('codebuddy only offers API keys and sends the edition', async () => {
     region: 'internal',
     model: null,
   });
+});
+
+test('the server login is checked per harness as the fallback', async () => {
+  let tested = '';
+  mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/harnesses': () => [200, []],
+    'GET /api/accounts': () => [200, [account({is_default: true})]],
+    'GET /api/accounts/server': () => [
+      200,
+      ['claude', 'codex', 'codebuddy', 'zcode'].map((harness) => ({harness, status: 'unknown', detail: '', checked_at: null})),
+    ],
+    'POST /api/accounts/server/codex/test': () => {
+      tested = 'codex';
+      return [200, {harness: 'codex', status: 'failed', detail: 'Not logged in', checked_at: '2026-11-09T00:00:00Z'}];
+    },
+  });
+  renderAt('/models');
+  const codex = (await screen.findByText('Codex')).closest('[id^="harness-"]') as HTMLElement;
+  const claude = screen.getByText('Claude Code').closest('[id^="harness-"]') as HTMLElement;
+  expect(within(claude).getByText(/已有默认账号/)).toBeInTheDocument();
+  expect(within(codex).getByText(/没有默认账号，未指定账号的 bot 用它/)).toBeInTheDocument();
+  expect(within(codex).getByText('未检测')).toBeInTheDocument();
+  await userEvent.click(within(codex).getByRole('button', {name: '检测'}));
+  expect(await within(codex).findByText('Not logged in')).toBeInTheDocument();
+  expect(within(codex).getByText('异常')).toBeInTheDocument();
+  expect(tested).toBe('codex');
 });

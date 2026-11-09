@@ -248,9 +248,3 @@ def account_env(cipher: Cipher, home: Path, account: HarnessAccount) -> dict[str
     if account.model:
         env["ANTHROPIC_MODEL"] = account.model
     return env
-
-
-def default_env(session: Session, cipher: Cipher, home: Path, harness: str) -> dict[str, str]:
-    """Env for runs outside a bot (tool harness jobs): the default account's."""
-    account = default_account(session, harness)
-    return account_env(cipher, home, account) if account else {}

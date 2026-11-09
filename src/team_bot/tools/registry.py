@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 from pydantic import ValidationError
 from sqlalchemy import func, or_, select
 
+from team_bot.bots.presets import is_background
 from team_bot.bots.service import get_smtp
 from team_bot.chats.service import post_message
 from team_bot.danger.broker import TEAM_BOT_MCP, audit
@@ -232,7 +233,7 @@ def _editable_bot(session, run, bot_id: int) -> Bot:
 
     user = session.get(User, run.trigger_user_id) if run.trigger_user_id else None
     bot = session.get(Bot, bot_id)
-    if user is None or bot is None or not can_edit_bot(bot, user):
+    if user is None or bot is None or is_background(bot) or not can_edit_bot(bot, user):
         raise ToolError(f"没有找到发起人可以修改的 bot：id={bot_id}")
     return bot
 
@@ -287,7 +288,7 @@ async def list_my_bots(state, run, args: dict) -> str:
         bots = [
             b
             for b in session.scalars(select(Bot).order_by(Bot.id))
-            if b.id != run.bot_id and can_edit_bot(b, user)
+            if b.id != run.bot_id and not is_background(b) and can_edit_bot(b, user)
         ]
         lines = [
             f"- id={b.id} {b.name}（{b.harness}{' · ' + b.model if b.model else ''}）"
