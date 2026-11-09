@@ -248,10 +248,10 @@ export function HarnessInstallHint({
       {missing.map((h) => h.label).join('、')}）。
       {user?.is_admin ? (
         <Link to="/models" className="cursor-pointer font-medium text-indigo-700 hover:underline">
-          去「模型」页一键安装
+          去「模型配置」页一键安装
         </Link>
       ) : (
-        '需要的话请管理员在「模型」页安装。'
+        '需要的话请管理员在「模型配置」页安装。'
       )}
     </p>
   );
@@ -275,7 +275,7 @@ function SelectedMissing({harness, admin, onChanged}: {harness: Harness; admin: 
           <code className="break-all text-xs text-amber-800">{harness.install_command}</code>
         </div>
       )}
-      {harness.install_command && !admin && <p className="mt-1">请管理员在「模型」页一键安装。</p>}
+      {harness.install_command && !admin && <p className="mt-1">请管理员在「模型配置」页一键安装。</p>}
       {!harness.install_command && harness.detail && <p className="mt-1 break-all text-xs">{harness.detail}</p>}
       <Notice tone="error">{error}</Notice>
       {job && <InstallProgress job={job} loginHint={nextStep(harness)} />}

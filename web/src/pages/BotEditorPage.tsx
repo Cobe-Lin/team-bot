@@ -617,7 +617,7 @@ export function BotEditorPage() {
           )}
         </Section>
 
-        <Section title="运行方式" hint="选择用哪个 CLI、哪个账号和哪个模型运行。CLI 的安装和账号在「模型」页统一管理。">
+        <Section title="运行方式" hint="选择用哪个 CLI、哪个账号和哪个模型运行。CLI 的安装和账号在「模型配置」页统一管理。">
           <RuntimeSummary
             harness={harness}
             fallbackName={form.harness}
@@ -681,7 +681,7 @@ export function BotEditorPage() {
             <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
               <p>
                 这个 bot 还保存着旧的 API Key，它会优先于上面的运行账号。建议把它添加到{' '}
-                <Link to="/models" className="cursor-pointer font-medium underline">模型</Link>
+                <Link to="/models" className="cursor-pointer font-medium underline">模型配置</Link>
                 页的共享账号，再清除这里的 Key。
               </p>
               <ClearApiKey onClear={clearApiKey} />
@@ -823,7 +823,7 @@ function AccountSelect({accounts, value, onChange}: {accounts: HarnessAccount[];
       ]}
       hint={
         <>
-          额度用完时换一个即可。账号在 <Link to="/models" className="cursor-pointer text-indigo-700 underline">模型</Link> 页由团队共同维护。
+          额度用完时换一个即可。账号在 <Link to="/models" className="cursor-pointer text-indigo-700 underline">模型配置</Link> 页由团队共同维护。
         </>
       }
     />

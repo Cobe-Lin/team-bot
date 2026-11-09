@@ -169,7 +169,7 @@ export function ModelsPage() {
   return (
     <section>
       <PageHeader
-        title="模型"
+        title="模型配置"
         subtitle="Bot 通过服务器上的 Claude Code、Codex、CodeBuddy、ZCode 等 CLI 运行。这里管理 CLI 的安装，以及团队共同维护的订阅账号和 API Key；某个账号额度用完时，把另一个设为默认，或在 bot 设置里单独指定。"
         actions={
           <Button disabled={checking} onClick={() => void recheck()}>
