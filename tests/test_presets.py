@@ -51,9 +51,12 @@ def test_tool_bot_is_admin_only_and_never_chats(client, alice, bob, fake):
     """The 后台助手 only carries a runtime: no chats, market, persona or forks."""
     bot = tool_bot(client, alice)
     assert bot["name"] == "后台助手" and bot["can_use"] is False
-    for scope in ("market", "usable"):
+    # The admin finds it on the Bot page (market tab) but can't add it to chats.
+    for scope in ("all", "market"):
         listed = client.get(f"/api/bots?scope={scope}", headers=alice).json()
-        assert bot["id"] not in [b["id"] for b in listed]
+        assert bot["id"] in [b["id"] for b in listed]
+    listed = client.get("/api/bots?scope=usable", headers=alice).json()
+    assert bot["id"] not in [b["id"] for b in listed]
     for scope in ("all", "market", "usable"):
         listed = client.get(f"/api/bots?scope={scope}", headers=bob).json()
         assert bot["id"] not in [b["id"] for b in listed]

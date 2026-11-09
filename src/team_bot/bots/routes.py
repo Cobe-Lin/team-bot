@@ -318,7 +318,8 @@ def list_bots(
     if scope == "mine":
         stmt = stmt.where(mine)
     elif scope == "market":
-        stmt = stmt.where(or_(public, system))
+        # Admins also see the background system bots there, to set their runtime.
+        stmt = stmt.where(or_(public, Bot.system_kind.is_not(None) if user.is_admin else system))
     elif scope == "usable":
         stmt = stmt.where(or_(mine, system, public & Bot.allow_reference))
     elif user.is_admin:
