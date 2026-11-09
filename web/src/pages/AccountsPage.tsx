@@ -1,22 +1,86 @@
 /**
- * @fileoverview Shared Claude Code / Codex accounts. Colleagues add their own
- * subscription or API key here so bots can switch to another account when one
- * runs out of quota. Secrets are write-only.
+ * @fileoverview Shared model accounts (Claude Code, Codex, CodeBuddy, ZCode).
+ * Colleagues add their own subscription or API key here so bots can switch to
+ * another account when one runs out of quota. Secrets are write-only. This page
+ * owns every credential; 系统设置 only installs the CLIs.
  */
 import {useEffect, useState} from 'react';
 import type {FormEvent} from 'react';
+import {Link} from 'react-router';
 
 import {useAuth} from '../auth';
 import {Badge, Button, Card, EmptyState, Loading, Modal, Notice, PageHeader, Select, TextArea, TextInput, Toggle} from '../components/ui';
 import {Icon} from '../components/icons';
 import {useApi} from '../hooks';
-import type {AccountLogin, HarnessAccount} from '../types';
+import type {AccountLogin, Harness, HarnessAccount} from '../types';
 
-const HARNESS_LABEL: Record<HarnessAccount['harness'], string> = {claude: 'Claude Code', codex: 'Codex'};
-const KIND_LABEL: Record<HarnessAccount['kind'], string> = {subscription: '订阅账号', api_key: 'API Key'};
+type AccountHarness = HarnessAccount['harness'];
+type Kind = HarnessAccount['kind'];
+
+const HARNESSES: AccountHarness[] = ['claude', 'codex', 'codebuddy', 'zcode'];
+const HARNESS_LABEL: Record<AccountHarness, string> = {
+  claude: 'Claude Code',
+  codex: 'Codex',
+  codebuddy: 'CodeBuddy（WorkBuddy）',
+  zcode: 'ZCode',
+};
+const KIND_LABEL: Record<Kind, string> = {subscription: '订阅账号', api_key: 'API Key'};
+
+/** Account types each harness supports, with the label shown in the picker. */
+const KINDS: Record<AccountHarness, {value: Kind; label: string}[]> = {
+  claude: [
+    {value: 'subscription', label: '订阅账号（Pro / Max）'},
+    {value: 'api_key', label: 'API Key'},
+  ],
+  codex: [
+    {value: 'subscription', label: '订阅账号（ChatGPT）'},
+    {value: 'api_key', label: 'API Key'},
+  ],
+  // The CodeBuddy login is tied to the server user's home, so a per-account
+  // subscription can't be isolated; the server login is the fallback instead.
+  codebuddy: [{value: 'api_key', label: 'API Key'}],
+  zcode: [
+    {value: 'subscription', label: '订阅账号（网页登录）'},
+    {value: 'api_key', label: 'Coding Plan API Key'},
+  ],
+};
+
+/** CodeBuddy edition / ZCode platform choices; harnesses without one are absent. */
+const REGIONS: Partial<Record<AccountHarness, {label: string; options: {value: string; label: string}[]}>> = {
+  codebuddy: {
+    label: '版本',
+    options: [
+      {value: '', label: '海外版（codebuddy.ai）'},
+      {value: 'internal', label: '中国版（codebuddy.cn）'},
+      {value: 'ioa', label: 'iOA 版'},
+    ],
+  },
+  zcode: {
+    label: '平台',
+    options: [
+      {value: 'zai', label: 'Z.ai 国际版'},
+      {value: 'bigmodel', label: '智谱 BigModel 国内版'},
+    ],
+  },
+};
+
+function regionLabel(a: HarnessAccount) {
+  const r = REGIONS[a.harness];
+  return r?.options.find((o) => o.value === (a.region ?? ''))?.label ?? null;
+}
+
+/** Harnesses whose subscription accounts log in from this page. */
+const canLogin = (a: Pick<HarnessAccount, 'harness' | 'kind'>) =>
+  a.kind === 'subscription' && (a.harness === 'codex' || a.harness === 'zcode');
 
 /** What the secret field holds for each harness and kind. */
-function secretHelp(harness: HarnessAccount['harness'], kind: HarnessAccount['kind']) {
+function secretHelp(harness: AccountHarness, kind: Kind) {
+  if (harness === 'codebuddy') {
+    return {label: 'API Key', hint: '在 CodeBuddy 控制台创建的 API Key（作为 CODEBUDDY_API_KEY 使用）'};
+  }
+  if (harness === 'zcode') {
+    return {label: 'API Key', hint: '智谱 / Z.ai Coding Plan 的 API Key，只在服务器上用于这个账号'};
+  }
   if (harness === 'claude' && kind === 'subscription') {
     return {label: '长期 Token', hint: '在自己电脑运行 claude setup-token，按提示登录后把生成的 token（sk-ant-oat01-…）粘贴到这里'};
   }
@@ -33,7 +97,7 @@ function secretHelp(harness: HarnessAccount['harness'], kind: HarnessAccount['ki
 }
 
 function statusBadge(a: HarnessAccount) {
-  if (a.harness === 'codex' && !a.logged_in) return <Badge tone="amber">未登录</Badge>;
+  if (!a.logged_in) return <Badge tone="amber">未登录</Badge>;
   if (a.status === 'ok') return <Badge tone="emerald">可用</Badge>;
   if (a.status === 'error') return <Badge tone="red">异常</Badge>;
   return <Badge>未检测</Badge>;
@@ -43,6 +107,7 @@ function statusBadge(a: HarnessAccount) {
 export function AccountsPage() {
   const {authed} = useAuth();
   const accounts = useApi<HarnessAccount[]>('/api/accounts');
+  const harnesses = useApi<Harness[]>('/api/harnesses');
   const [editing, setEditing] = useState<Partial<HarnessAccount> | null>(null);
   const [login, setLogin] = useState<HarnessAccount | null>(null);
   const [busy, setBusy] = useState<number | null>(null);
@@ -71,19 +136,24 @@ export function AccountsPage() {
     <section>
       <PageHeader
         title="模型账号"
-        subtitle="团队共同维护的 Claude Code / Codex 账号。某个账号额度用完时，把另一个设为默认，或在 bot 设置里单独指定。"
+        subtitle="团队共同维护的 Claude Code、Codex、CodeBuddy、ZCode 账号和 API Key。某个账号额度用完时，把另一个设为默认，或在 bot 设置里单独指定。"
         actions={<Button variant="primary" onClick={() => setEditing({})}>添加账号</Button>}
       />
       <Notice tone="info">
-        bot 运行时的账号优先级：bot 自己的 API Key → bot 指定的账号 → 该 Harness 的默认账号 → 服务器上登录的账号。
+        bot 运行时的账号优先级：bot 指定的账号 → 该 Harness 的默认账号 → 服务器上登录的账号。CLI 的安装和版本在{' '}
+        <Link to="/admin/settings#harnesses" className="cursor-pointer font-medium text-indigo-700 hover:underline">
+          系统设置
+        </Link>
+        。
       </Notice>
+      {harnesses.data && <MissingHarnesses harnesses={harnesses.data} />}
       <Notice tone="error">{error ?? accounts.error}</Notice>
       {accounts.data === undefined ? (
         <Loading />
       ) : accounts.data.length === 0 ? (
         <EmptyState title="还没有共享账号">目前所有 bot 都用服务器上登录的账号。添加同事的账号后，可以随时切换。</EmptyState>
       ) : (
-        (['claude', 'codex'] as const).map((harness) => {
+        HARNESSES.map((harness) => {
           const rows = accounts.data!.filter((a) => a.harness === harness);
           if (rows.length === 0) return null;
           return (
@@ -118,7 +188,7 @@ export function AccountsPage() {
           onSaved={(saved) => {
             setEditing(null);
             accounts.reload();
-            if (saved.harness === 'codex' && saved.kind === 'subscription' && !saved.logged_in) setLogin(saved);
+            if (canLogin(saved) && !saved.logged_in) setLogin(saved);
           }}
         />
       )}
@@ -132,6 +202,24 @@ export function AccountsPage() {
         />
       )}
     </section>
+  );
+}
+
+/** Names the account harnesses whose CLI is not installed on the server yet. */
+function MissingHarnesses({harnesses}: {harnesses: Harness[]}) {
+  const missing = HARNESSES.filter((name) => {
+    const h = harnesses.find((x) => x.name === name);
+    return h && !h.available;
+  });
+  if (missing.length === 0) return null;
+  return (
+    <p className="mb-4 flex flex-wrap items-center gap-1 text-sm text-slate-600">
+      <Icon name="download" size={16} />
+      服务器上还没装 {missing.map((m) => HARNESS_LABEL[m]).join('、')}，账号可以先添加，装好后才能使用。
+      <Link to="/admin/settings#harnesses" className="cursor-pointer font-medium text-indigo-700 hover:underline">
+        去安装
+      </Link>
+    </p>
   );
 }
 
@@ -154,6 +242,7 @@ function AccountRow({
 }) {
   const details = [
     a.masked_secret && <span key="s" className="font-mono">{a.masked_secret}</span>,
+    regionLabel(a) && <span key="r">{regionLabel(a)}</span>,
     a.base_url && <span key="u" className="break-all font-mono">{a.base_url}</span>,
     a.model && <span key="m">模型 {a.model}</span>,
     a.bot_count > 0 && <span key="b">{a.bot_count} 个 bot 指定使用</span>,
@@ -178,7 +267,7 @@ function AccountRow({
         <Button size="sm" variant={a.is_default ? 'ghost' : 'secondary'} disabled={busy} onClick={onDefault}>
           {a.is_default ? '取消默认' : '设为默认'}
         </Button>
-        {a.harness === 'codex' && a.kind === 'subscription' && (
+        {canLogin(a) && (
           <Button size="sm" variant="ghost" disabled={busy} onClick={onLogin}>
             {a.logged_in ? '重新登录' : '登录'}
           </Button>
@@ -208,8 +297,10 @@ function AccountEditor({
 }) {
   const {authed} = useAuth();
   const isNew = initial.id === undefined;
-  const [harness, setHarness] = useState<HarnessAccount['harness']>(initial.harness ?? 'claude');
-  const [kind, setKind] = useState<HarnessAccount['kind']>(initial.kind ?? 'subscription');
+  const [harness, setHarness] = useState<AccountHarness>(initial.harness ?? 'claude');
+  const [kind, setKind] = useState<Kind>(initial.kind ?? 'subscription');
+  const regions = REGIONS[harness];
+  const [region, setRegion] = useState(initial.region ?? regions?.options[0].value ?? '');
   const [name, setName] = useState(initial.name ?? '');
   const [secret, setSecret] = useState('');
   const [baseUrl, setBaseUrl] = useState(initial.base_url ?? '');
@@ -220,17 +311,27 @@ function AccountEditor({
   const [error, setError] = useState<string | null>(null);
   const help = secretHelp(harness, kind);
   const pasteAuth = harness === 'codex' && kind === 'subscription';
-  const relay = harness === 'claude' && kind === 'api_key';
+  const webLogin = harness === 'zcode' && kind === 'subscription';
+  const relay = (harness === 'claude' || harness === 'codebuddy') && kind === 'api_key';
+  const hasModel = harness !== 'codex';
   const secretRequired = isNew && !pasteAuth;
+
+  function pickHarness(next: AccountHarness) {
+    setHarness(next);
+    if (!KINDS[next].some((k) => k.value === kind)) setKind(KINDS[next][0].value);
+    setRegion(REGIONS[next]?.options[0].value ?? '');
+    setBaseUrl('');
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setSaving(true);
     setError(null);
     const extra = {
-      ...(secret.trim() ? {secret: secret.trim()} : {}),
+      ...(secret.trim() && !webLogin ? {secret: secret.trim()} : {}),
       ...(relay ? {base_url: baseUrl.trim() || null} : {}),
-      ...(harness === 'claude' ? {model: model.trim() || null} : {}),
+      ...(regions ? {region} : {}),
+      ...(hasModel ? {model: model.trim() || null} : {}),
     };
     try {
       const saved = isNew
@@ -253,22 +354,26 @@ function AccountEditor({
             <Select
               label="Harness"
               value={harness}
-              onChange={(e) => setHarness(e.target.value as HarnessAccount['harness'])}
-              options={[
-                {value: 'claude', label: 'Claude Code'},
-                {value: 'codex', label: 'Codex'},
-              ]}
+              onChange={(e) => pickHarness(e.target.value as AccountHarness)}
+              options={HARNESSES.map((h) => ({value: h, label: HARNESS_LABEL[h]}))}
             />
             <Select
               label="类型"
               value={kind}
-              onChange={(e) => setKind(e.target.value as HarnessAccount['kind'])}
-              options={[
-                {value: 'subscription', label: harness === 'claude' ? '订阅账号（Pro / Max）' : '订阅账号（ChatGPT）'},
-                {value: 'api_key', label: 'API Key'},
-              ]}
+              onChange={(e) => setKind(e.target.value as Kind)}
+              options={KINDS[harness]}
+              hint={harness === 'codebuddy' ? '订阅账号无法按账号隔离，继续使用服务器上 codebuddy 登录的账号' : undefined}
             />
           </div>
+        )}
+        {regions && (
+          <Select
+            label={regions.label}
+            value={region}
+            onChange={(e) => setRegion(e.target.value)}
+            options={regions.options}
+            hint={!isNew && webLogin ? '切换平台后需要重新登录' : undefined}
+          />
         )}
         <TextInput
           label="名称"
@@ -278,7 +383,11 @@ function AccountEditor({
           value={name}
           onChange={(e) => setName(e.target.value)}
         />
-        {pasteAuth ? (
+        {webLogin ? (
+          <p className="mb-4 text-sm text-slate-600">
+            保存后点「登录」，在浏览器里用 {region === 'bigmodel' ? '智谱 BigModel' : 'Z.ai'} 账号登录，不需要填写密钥。
+          </p>
+        ) : pasteAuth ? (
           <TextArea
             label={help.label}
             rows={4}
@@ -302,15 +411,19 @@ function AccountEditor({
         )}
         {relay && (
           <TextInput
-            label="中转地址（可选）"
+            label={harness === 'claude' ? '中转地址（可选）' : '自定义服务地址（可选）'}
             type="url"
             placeholder="https://api.example.com"
             value={baseUrl}
             onChange={(e) => setBaseUrl(e.target.value)}
-            hint="填写后以 ANTHROPIC_BASE_URL + ANTHROPIC_AUTH_TOKEN 方式使用"
+            hint={
+              harness === 'claude'
+                ? '填写后以 ANTHROPIC_BASE_URL + ANTHROPIC_AUTH_TOKEN 方式使用'
+                : '一般留空；私有部署时填写，作为 CODEBUDDY_BASE_URL 使用'
+            }
           />
         )}
-        {harness === 'claude' && (
+        {hasModel && (
           <TextInput
             label="默认模型（可选）"
             placeholder="留空则用 bot 自己选的模型"
@@ -332,7 +445,10 @@ function AccountEditor({
   );
 }
 
-/** Runs `codex login --device-auth` on the server and shows the code to enter. */
+/**
+ * Runs the login on the server (`codex login --device-auth` or
+ * `zcode login --no-browser`) and shows the link, plus the code for Codex.
+ */
 function LoginDialog({account, onClose}: {account: HarnessAccount; onClose(): void}) {
   const {authed} = useAuth();
   const [job, setJob] = useState<AccountLogin | null>(null);
@@ -376,13 +492,15 @@ function LoginDialog({account, onClose}: {account: HarnessAccount; onClose(): vo
   }
 
   return (
-    <Modal open title={`登录 Codex：${account.name}`} onClose={cancel}>
+    <Modal open title={`登录 ${HARNESS_LABEL[account.harness]}：${account.name}`} onClose={cancel}>
       <Notice tone="error">{error}</Notice>
       {!job && !error && <Loading />}
       {job?.status === 'running' && (
         <div className="space-y-4">
           <p className="text-sm text-slate-700">
-            请账号主人在自己的浏览器打开下面的链接，登录 ChatGPT 后输入登录码。完成后这里会自动更新，15 分钟内有效。
+            {account.harness === 'zcode'
+              ? `请账号主人在自己的浏览器打开下面的链接，用 ${account.region === 'bigmodel' ? '智谱 BigModel' : 'Z.ai'} 账号登录并授权。完成后这里会自动更新。`
+              : '请账号主人在自己的浏览器打开下面的链接，登录 ChatGPT 后输入登录码。完成后这里会自动更新，15 分钟内有效。'}
           </p>
           {job.url && (
             <a

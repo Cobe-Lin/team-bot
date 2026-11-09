@@ -387,14 +387,16 @@ export function modelOptions(models: {id: string; label: string}[], current = ''
   return [{value: '', label: '默认'}, ...opts];
 }
 
-/** A shared Claude / Codex account colleagues maintain together. */
+/** A shared model account (Claude Code, Codex, CodeBuddy, ZCode) colleagues maintain together. */
 export interface HarnessAccount {
   id: number;
-  harness: 'claude' | 'codex';
+  harness: 'claude' | 'codex' | 'codebuddy' | 'zcode';
   name: string;
   kind: 'subscription' | 'api_key';
   base_url: string | null;
   model: string | null;
+  /** CodeBuddy edition ('' overseas, internal, ioa) or ZCode platform (zai, bigmodel). */
+  region: string | null;
   is_default: boolean;
   note: string;
   masked_secret: string | null;
@@ -410,7 +412,7 @@ export interface HarnessAccount {
   updated_at: string;
 }
 
-/** A Codex device-login flow started from the accounts page. */
+/** A Codex device login or ZCode web login started from the accounts page. */
 export interface AccountLogin {
   status: 'idle' | 'running' | 'done' | 'failed';
   url: string | null;

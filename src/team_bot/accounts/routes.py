@@ -10,23 +10,29 @@ from sqlalchemy.orm import Session
 
 from team_bot.accounts import cli
 from team_bot.accounts.service import (
+    BASE_URL_HARNESSES,
+    HARNESS_KINDS,
+    REGIONS,
     account_env,
     codex_home,
-    codex_logged_in,
     get_secret,
+    logged_in,
     make_default,
     remove_files,
     set_secret,
     write_codex_auth,
+    write_zcode_key,
+    zcode_home,
 )
 from team_bot.auth.deps import CurrentUser, SessionDep
 from team_bot.db import utcnow
 from team_bot.envvars.service import mask
+from team_bot.harness.acp import find_zcode_cli
 from team_bot.models import Bot, HarnessAccount, User
 
 router = APIRouter(prefix="/api/accounts", tags=["accounts"])
 
-Harness = Literal["claude", "codex"]
+Harness = Literal["claude", "codex", "codebuddy", "zcode"]
 Kind = Literal["subscription", "api_key"]
 
 
@@ -40,9 +46,10 @@ def _clean_url(v: str | None) -> str | None:
 class AccountIn(BaseModel):
     """Create request.
 
-    ``secret`` is the Claude token or API key, the Codex API key, or a
-    pasted Codex ``auth.json`` for Codex subscriptions (optional there: the
-    device login can be used instead).
+    ``secret`` is the Claude token or API key, the Codex, CodeBuddy or
+    ZCode API key, or a pasted Codex ``auth.json`` for Codex subscriptions.
+    Codex and ZCode subscriptions may leave it out and log in from the page.
+    ``region`` is the CodeBuddy edition or the ZCode platform.
     """
 
     harness: Harness
@@ -50,6 +57,7 @@ class AccountIn(BaseModel):
     kind: Kind
     secret: str | None = Field(default=None, max_length=20_000)
     base_url: str | None = Field(default=None, max_length=255)
+    region: str | None = Field(default=None, max_length=32)
     model: str | None = Field(default=None, max_length=64)
     note: str = Field(default="", max_length=500)
     is_default: bool = False
@@ -66,6 +74,7 @@ class AccountPatch(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=64)
     secret: str | None = Field(default=None, max_length=20_000)
     base_url: str | None = Field(default=None, max_length=255)
+    region: str | None = Field(default=None, max_length=32)
     model: str | None = Field(default=None, max_length=64)
     note: str | None = Field(default=None, max_length=500)
 
@@ -89,6 +98,7 @@ class AccountOut(BaseModel):
     name: str
     kind: str
     base_url: str | None
+    region: str | None
     model: str | None
     is_default: bool
     note: str
@@ -106,7 +116,7 @@ class AccountOut(BaseModel):
 
 
 class LoginOut(BaseModel):
-    """State of a Codex device login."""
+    """State of a Codex device login or a ZCode login (no ``code``)."""
 
     status: str
     url: str | None
@@ -129,13 +139,12 @@ def _out(request: Request, session: Session, account: HarnessAccount, user: User
         name=account.name,
         kind=account.kind,
         base_url=account.base_url,
+        region=account.region,
         model=account.model,
         is_default=account.is_default,
         note=account.note,
         masked_secret=mask(secret, False) if secret else None,
-        logged_in=codex_logged_in(home, account.id)
-        if account.harness == "codex"
-        else secret is not None,
+        logged_in=logged_in(home, account, secret is not None),
         status=account.status,
         status_detail=account.status_detail,
         checked_at=account.checked_at,
@@ -165,8 +174,31 @@ def _set_status(account: HarnessAccount, ok: bool, detail: str) -> None:
     account.checked_at = utcnow()
 
 
+def _region(harness: str, region: str | None) -> str | None:
+    """Validates ``region`` for ``harness``; harnesses without regions get None."""
+    allowed = REGIONS.get(harness)
+    if allowed is None:
+        if region:
+            raise _invalid("region_not_supported")
+        return None
+    region = (region or "").strip() or allowed[0]
+    if region not in allowed:
+        raise _invalid("invalid_region")
+    return region
+
+
+def _check_base_url(harness: str, kind: str, base_url: str | None) -> None:
+    if base_url and not (harness in BASE_URL_HARNESSES and kind == "api_key"):
+        raise _invalid("base_url_not_supported")
+
+
+def _needs_secret(harness: str, kind: str) -> bool:
+    """Codex and ZCode subscriptions can log in from the page instead."""
+    return not (kind == "subscription" and harness in ("codex", "zcode"))
+
+
 async def _store_secret(request: Request, account: HarnessAccount, secret: str) -> None:
-    """Saves a new secret; Codex keys and auth.json go into the account's home."""
+    """Saves a new secret; Codex and ZCode credentials also go into the account's home."""
     home = request.app.state.settings.home
     if account.harness == "codex" and account.kind == "subscription":
         try:
@@ -175,6 +207,13 @@ async def _store_secret(request: Request, account: HarnessAccount, secret: str) 
             raise _invalid(str(exc)) from exc
         account.status, account.status_detail = "unknown", ""
         return
+    if account.harness == "zcode":
+        if account.kind == "subscription":
+            raise _invalid("zcode_subscription_uses_login")
+        try:
+            write_zcode_key(home, account.id, account.region or "zai", secret)
+        except ValueError as exc:
+            raise _invalid(str(exc)) from exc
     set_secret(request.app.state.cipher, account, secret)
     account.status, account.status_detail = "unknown", ""
     if account.harness == "codex":
@@ -200,15 +239,17 @@ async def create_account(
 ) -> AccountOut:
     """Adds an account any member can then use and maintain."""
     secret = (body.secret or "").strip()
-    if not secret and not (body.harness == "codex" and body.kind == "subscription"):
+    if body.kind not in HARNESS_KINDS[body.harness]:
+        raise _invalid("kind_not_supported")
+    if not secret and _needs_secret(body.harness, body.kind):
         raise _invalid("secret_required")
-    if body.base_url and not (body.harness == "claude" and body.kind == "api_key"):
-        raise _invalid("base_url_only_for_claude_api_key")
+    _check_base_url(body.harness, body.kind, body.base_url)
     account = HarnessAccount(
         harness=body.harness,
         name=body.name.strip(),
         kind=body.kind,
         base_url=body.base_url,
+        region=_region(body.harness, body.region),
         model=(body.model or "").strip() or None,
         note=body.note,
         created_by=user.id,
@@ -238,9 +279,21 @@ async def update_account(
     if "model" in fields:
         account.model = (body.model or "").strip() or None
     if "base_url" in fields:
-        if body.base_url and not (account.harness == "claude" and account.kind == "api_key"):
-            raise _invalid("base_url_only_for_claude_api_key")
+        _check_base_url(account.harness, account.kind, body.base_url)
         account.base_url = body.base_url
+    if "region" in fields:
+        region = _region(account.harness, body.region)
+        if region != account.region:
+            account.region = region
+            account.status, account.status_detail = "unknown", ""
+            secret = get_secret(request.app.state.cipher, account)
+            if (
+                account.harness == "zcode"
+                and account.kind == "api_key"
+                and secret
+                and not body.secret
+            ):
+                await _store_secret(request, account, secret)
     if body.secret and body.secret.strip():
         await _store_secret(request, account, body.secret.strip())
     account.updated_by = user.id
@@ -256,7 +309,7 @@ async def delete_account(
     account = _get(session, account_id)
     if not (user.is_admin or account.created_by == user.id):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="not_account_creator")
-    await request.app.state.codex_logins.cancel(account.id)
+    await request.app.state.logins.cancel(account.id)
     for bot in session.scalars(select(Bot).where(Bot.account_id == account.id)):
         bot.account_id = None
     session.delete(account)
@@ -284,12 +337,13 @@ async def test_account(
     """Sends a one-line prompt through the CLI under this account."""
     account = _get(session, account_id)
     state = request.app.state
-    if account.harness == "codex" and not codex_logged_in(state.settings.home, account.id):
+    secret = get_secret(state.cipher, account)
+    if not logged_in(state.settings.home, account, secret is not None):
         _set_status(account, False, "还没有登录")
     else:
-        secret = get_secret(state.cipher, account)
         env = account_env(state.cipher, state.settings.home, account)
-        ok, detail = await cli.check(account.harness, env, [secret] if secret else [])
+        driver = state.harnesses.get(account.harness)
+        ok, detail = await cli.check(account.harness, env, [secret] if secret else [], driver)
         _set_status(account, ok, detail)
     session.commit()
     return _out(request, session, account, user)
@@ -305,13 +359,22 @@ def _login_out(job: cli.LoginJob | None) -> LoginOut:
 async def start_login(
     account_id: int, request: Request, session: SessionDep, user: CurrentUser
 ) -> LoginOut:
-    """Starts a Codex device login; the person whose account it is enters the code."""
+    """Starts a Codex device login or a ZCode login for a subscription account.
+
+    The person whose subscription it is opens the page (and enters the code).
+    """
     account = _get(session, account_id)
-    if account.harness != "codex" or account.kind != "subscription":
-        raise _invalid("device_login_only_for_codex_subscription")
-    home = codex_home(request.app.state.settings.home, account.id)
+    if account.harness not in ("codex", "zcode") or account.kind != "subscription":
+        raise _invalid("login_only_for_codex_or_zcode_subscription")
+    home = request.app.state.settings.home
     try:
-        job = await request.app.state.codex_logins.start(account.id, home)
+        if account.harness == "codex":
+            spec = cli.codex_login(codex_home(home, account.id))
+        else:
+            spec = cli.zcode_login(
+                find_zcode_cli(), zcode_home(home, account.id), account.region or "zai"
+            )
+        job = await request.app.state.logins.start(account.id, spec)
     except RuntimeError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
     account.updated_by = user.id
@@ -321,17 +384,17 @@ async def start_login(
 
 @router.get("/{account_id}/login", response_model=LoginOut)
 def login_status(account_id: int, request: Request, session: SessionDep, user: CurrentUser):
-    """State of the account's device login."""
+    """State of the account's login."""
     _get(session, account_id)
-    return _login_out(request.app.state.codex_logins.get(account_id))
+    return _login_out(request.app.state.logins.get(account_id))
 
 
 @router.delete("/{account_id}/login", response_model=LoginOut)
 async def cancel_login(
     account_id: int, request: Request, session: SessionDep, user: CurrentUser
 ) -> LoginOut:
-    """Stops a running device login."""
+    """Stops a running login."""
     _get(session, account_id)
-    logins = request.app.state.codex_logins
+    logins = request.app.state.logins
     await logins.cancel(account_id)
     return _login_out(logins.get(account_id))

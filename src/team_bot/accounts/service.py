@@ -11,9 +11,19 @@ relay in its env file) are blanked so they cannot override the account.
 
 Codex keeps its login in ``CODEX_HOME``, so each Codex account gets its own
 directory under ``<home>/accounts/<id>/codex``.
+
+CodeBuddy accounts are API keys (``CODEBUDDY_API_KEY``); its subscription
+login is tied to the server user's home directory, so subscriptions stay
+with the server login.
+
+ZCode accounts get their own data root (``ZCODE_HOME``) under
+``<home>/accounts/<id>/zcode/.zcode``: a subscription is a ``zcode login``
+there, a Coding Plan API key is written to the bridge's owner-only
+``v2/acp-accounts.json`` and selected with ``ZCODE_PROVIDER``.
 """
 
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -23,8 +33,30 @@ from sqlalchemy.orm import Session
 from team_bot.crypto import Cipher
 from team_bot.models import Bot, HarnessAccount
 
-HARNESSES = ("claude", "codex")
+HARNESSES = ("claude", "codex", "codebuddy", "zcode")
 KINDS = ("subscription", "api_key")
+HARNESS_KINDS = {
+    "claude": KINDS,
+    "codex": KINDS,
+    "codebuddy": ("api_key",),
+    "zcode": KINDS,
+}
+"""Account kinds each harness supports."""
+
+REGIONS = {
+    "codebuddy": ("", "internal", "ioa"),
+    "zcode": ("zai", "bigmodel"),
+}
+"""Allowed ``region`` values: CodeBuddy edition, ZCode platform (first is default)."""
+
+BASE_URL_HARNESSES = ("claude", "codebuddy")
+"""Harnesses whose API key accounts may point at a custom endpoint."""
+
+ZCODE_BASE_URLS = {
+    "zai": "https://api.z.ai/api/anthropic",
+    "bigmodel": "https://open.bigmodel.cn/api/anthropic",
+}
+"""Anthropic-compatible Coding Plan endpoints, used to check ZCode API keys."""
 _CONTEXT = "harness_account"
 
 _CLAUDE_VARS = (
@@ -98,6 +130,55 @@ def write_codex_auth(home: Path, account_id: int, text: str) -> None:
     tmp.replace(path)
 
 
+def zcode_home(home: Path, account_id: int) -> Path:
+    """Creates (if needed) and returns the account's private ``ZCODE_HOME``.
+
+    It ends in ``.zcode`` so the bridge passes it on to the CLI as
+    ``ZCODE_DATA_BASE_DIR`` (its parent).
+    """
+    path = account_dir(home, account_id) / "zcode" / ".zcode"
+    (path / "v2").mkdir(parents=True, exist_ok=True)
+    for p in (account_dir(home, account_id), path.parent, path, path / "v2"):
+        p.chmod(0o700)
+    return path
+
+
+def zcode_logged_in(home: Path, account_id: int) -> bool:
+    """Whether the account's ``ZCODE_HOME`` holds a ``zcode login``."""
+    return (
+        account_dir(home, account_id) / "zcode" / ".zcode" / "v2" / "credentials.json"
+    ).is_file()
+
+
+def write_zcode_key(home: Path, account_id: int, family: str, key: str) -> None:
+    """Saves a Coding Plan API key where the ZCode bridge reads it.
+
+    The bridge only accepts an owner-only regular file, so it is written to a
+    temporary file with mode 600 and moved into place.
+
+    Raises:
+        ValueError: The key has characters the bridge rejects.
+    """
+    if not key or len(key) > 4096 or any(not ("!" <= c <= "~") for c in key):
+        raise ValueError("API Key 只能包含可见的 ASCII 字符，且不能有空格")
+    path = zcode_home(home, account_id) / "v2" / "acp-accounts.json"
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps({"version": 1, "accounts": {family: {"apiKey": key}}}) + "\n")
+    tmp.replace(path)
+
+
+def logged_in(home: Path, account: HarnessAccount, has_secret: bool) -> bool:
+    """Whether the account has credentials the CLI can use."""
+    if account.harness == "codex":
+        return codex_logged_in(home, account.id)
+    if account.harness == "zcode" and account.kind == "subscription":
+        return zcode_logged_in(home, account.id)
+    return has_secret
+
+
 def remove_files(home: Path, account_id: int) -> None:
     """Deletes the account's CLI state directory."""
     shutil.rmtree(account_dir(home, account_id), ignore_errors=True)
@@ -137,6 +218,22 @@ def account_env(cipher: Cipher, home: Path, account: HarnessAccount) -> dict[str
     """Environment variables that make the harness CLI use ``account``."""
     if account.harness == "codex":
         return {"CODEX_HOME": str(codex_home(home, account.id))}
+    if account.harness == "zcode":
+        zhome = zcode_home(home, account.id)
+        env = {"ZCODE_HOME": str(zhome), "ZCODE_DATA_BASE_DIR": str(zhome.parent)}
+        if account.kind == "api_key":
+            env["ZCODE_PROVIDER"] = f"builtin:{account.region or 'zai'}-coding-plan"
+        if account.model:
+            env["ZCODE_MODEL"] = account.model
+        return env
+    if account.harness == "codebuddy":
+        return {
+            "CODEBUDDY_API_KEY": get_secret(cipher, account) or "",
+            "CODEBUDDY_AUTH_TOKEN": "",
+            "CODEBUDDY_INTERNET_ENVIRONMENT": account.region or "",
+            "CODEBUDDY_BASE_URL": account.base_url or "",
+            **({"CODEBUDDY_MODEL": account.model} if account.model else {}),
+        }
     if account.harness != "claude":
         return {}
     env = dict.fromkeys(_CLAUDE_VARS, "")

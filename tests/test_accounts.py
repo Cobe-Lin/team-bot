@@ -37,8 +37,19 @@ def test_validation(client, alice):
     assert client.post("/api/accounts", json=bad_url, headers=alice).status_code == 422
     sub_url = {**missing, "kind": "subscription", "secret": "k", "base_url": "https://r"}
     assert client.post("/api/accounts", json=sub_url, headers=alice).status_code == 422
-    other = {**missing, "harness": "zcode", "secret": "k"}
+    other = {**missing, "harness": "gemini", "secret": "k"}
     assert client.post("/api/accounts", json=other, headers=alice).status_code == 422
+    # CodeBuddy subscriptions are tied to the server's home: API keys only.
+    cb_sub = {**missing, "harness": "codebuddy", "kind": "subscription", "secret": "k"}
+    assert client.post("/api/accounts", json=cb_sub, headers=alice).status_code == 422
+    bad_region = {**missing, "harness": "zcode", "secret": "k", "region": "moon"}
+    assert client.post("/api/accounts", json=bad_region, headers=alice).status_code == 422
+    claude_region = {**missing, "secret": "k", "region": "zai"}
+    assert client.post("/api/accounts", json=claude_region, headers=alice).status_code == 422
+    zcode_url = {**missing, "harness": "zcode", "secret": "k", "base_url": "https://r"}
+    assert client.post("/api/accounts", json=zcode_url, headers=alice).status_code == 422
+    spaced = {**missing, "harness": "zcode", "secret": "has space"}
+    assert client.post("/api/accounts", json=spaced, headers=alice).status_code == 422
     bad_auth = {"harness": "codex", "name": "c", "kind": "subscription", "secret": "nope"}
     assert client.post("/api/accounts", json=bad_auth, headers=alice).status_code == 422
 
@@ -250,6 +261,126 @@ def test_codex_device_login(client, alice, tmp_path, monkeypatch):
 def test_device_login_only_for_codex_subscriptions(client, alice):
     acc = _create(client, alice)
     assert client.post(f"/api/accounts/{acc['id']}/login", headers=alice).status_code == 422
+
+
+def test_codebuddy_api_key_env(client, alice):
+    acc = _create(
+        client,
+        alice,
+        harness="codebuddy",
+        kind="api_key",
+        secret="cb-key",
+        region="internal",
+        model="glm-5",
+    )
+    assert acc["region"] == "internal" and acc["logged_in"] is True
+    state = client.app.state
+    with state.session_factory() as s:
+        env = account_env(state.cipher, state.settings.home, s.get(HarnessAccount, acc["id"]))
+    assert env == {
+        "CODEBUDDY_API_KEY": "cb-key",
+        "CODEBUDDY_AUTH_TOKEN": "",
+        "CODEBUDDY_INTERNET_ENVIRONMENT": "internal",
+        "CODEBUDDY_BASE_URL": "",
+        "CODEBUDDY_MODEL": "glm-5",
+    }
+    # Overseas edition is the default; a custom endpoint is allowed.
+    acc = _create(
+        client, alice, harness="codebuddy", kind="api_key", secret="k", base_url="https://g/"
+    )
+    assert acc["region"] == "" and acc["base_url"] == "https://g"
+
+
+def test_zcode_api_key_writes_owner_only_bridge_file(client, alice, fake):
+    acc = _create(client, alice, harness="zcode", kind="api_key", secret="zk-1", region="bigmodel")
+    assert acc["logged_in"] is True and acc["masked_secret"]
+    home = client.app.state.settings.home
+    zhome = home / "accounts" / str(acc["id"]) / "zcode" / ".zcode"
+    path = zhome / "v2" / "acp-accounts.json"
+    assert json.loads(path.read_text()) == {
+        "version": 1,
+        "accounts": {"bigmodel": {"apiKey": "zk-1"}},
+    }
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(zhome.stat().st_mode) == 0o700
+
+    # Switching platform rewrites the file for the new family.
+    resp = client.patch(f"/api/accounts/{acc['id']}", json={"region": "zai"}, headers=alice)
+    assert resp.status_code == 200 and resp.json()["region"] == "zai"
+    assert json.loads(path.read_text())["accounts"] == {"zai": {"apiKey": "zk-1"}}
+
+    ctx = _context(client, alice, fake, "zcode", account_id=acc["id"])
+    assert ctx.env["ZCODE_HOME"] == str(zhome)
+    assert ctx.env["ZCODE_DATA_BASE_DIR"] == str(zhome.parent)
+    assert ctx.env["ZCODE_PROVIDER"] == "builtin:zai-coding-plan"
+    assert ctx.driver_key.endswith(f"#account-{acc['id']}")
+
+
+def test_zcode_subscription_login(client, alice, tmp_path, monkeypatch):
+    exe = _script(
+        tmp_path,
+        'echo "Open this URL to sign in:"\n'
+        'echo "  https://zcode.z.ai/oauth?args=$1-$2-$3"\n'
+        "sleep 0.3\n"
+        'echo "{}" > "$ZCODE_DATA_BASE_DIR/.zcode/v2/credentials.json"\n',
+    )
+    from team_bot.accounts import routes
+
+    monkeypatch.setattr(routes, "find_zcode_cli", lambda: exe)
+    acc = _create(client, alice, harness="zcode", kind="subscription", secret=None)
+    assert acc["region"] == "zai" and acc["logged_in"] is False
+    # A subscription is a login, not a pasted secret.
+    resp = client.patch(f"/api/accounts/{acc['id']}", json={"secret": "x"}, headers=alice)
+    assert resp.status_code == 422
+    out = client.post(f"/api/accounts/{acc['id']}/test", headers=alice).json()
+    assert out["status"] == "error" and out["status_detail"] == "还没有登录"
+
+    job = client.post(f"/api/accounts/{acc['id']}/login", headers=alice).json()
+    assert job["url"] == "https://zcode.z.ai/oauth?args=login-zai---no-browser"
+    assert job["code"] is None and job["status"] == "running"
+
+    from helpers import wait_for
+
+    done = wait_for(
+        lambda: (
+            j
+            if (j := client.get(f"/api/accounts/{acc['id']}/login", headers=alice).json())["status"]
+            != "running"
+            else None
+        )
+    )
+    assert done["status"] == "done"
+    assert client.get("/api/accounts", headers=alice).json()[0]["logged_in"] is True
+
+
+def test_acp_check_refuses_tools_and_flags_missing_login(monkeypatch):
+    import asyncio
+
+    from team_bot.harness.base import TurnDone, TurnError
+
+    seen = {}
+
+    class Driver:
+        def __init__(self, events):
+            self.events = events
+
+        async def run(self, req, approver, control):
+            seen["env"] = req.env
+            seen["approved"] = await approver(None)
+            for e in self.events:
+                yield e
+
+    ok = asyncio.run(cli.check("zcode", {"ZCODE_HOME": "/h"}, [], Driver([TurnDone("OK")])))
+    assert ok == (True, "OK")
+    assert seen == {"env": {"ZCODE_HOME": "/h"}, "approved": False}
+    login = Driver([TurnDone("Authentication required. Please use /login command")])
+    assert asyncio.run(cli.check("codebuddy", {}, [], login))[0] is False
+    err = Driver([TurnError("codebuddy: bad key sk-1")])
+    assert asyncio.run(cli.check("codebuddy", {}, ["sk-1"], err)) == (
+        False,
+        "codebuddy: bad key ***",
+    )
+    assert asyncio.run(cli.check("zcode", {}, [], None))[0] is False
 
 
 def test_claude_runs_skip_user_settings(tmp_path):

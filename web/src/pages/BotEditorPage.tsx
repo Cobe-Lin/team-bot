@@ -481,6 +481,10 @@ export function BotEditorPage() {
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  /** Harnesses whose credentials live on the 模型账号 page instead of the bot. */
+  const accountHarness = ACCOUNT_HARNESSES.includes(form.harness);
+  const clearApiKey = () =>
+    bot && authed<Bot>(`/api/bots/${bot.id}`, {method: 'PATCH', body: {api_key: ''}}).then(setBot, (e: Error) => setError(e.message));
 
   useEffect(() => {
     if (loaded.data) {
@@ -625,36 +629,36 @@ export function BotEditorPage() {
               options={[{value: '', label: '默认'}, ...(harness?.efforts ?? []).map((m) => ({value: m.id, label: m.label}))]}
             />
           </div>
-          {(form.harness === 'claude' || form.harness === 'codex') && (
+          {accountHarness && (
             <AccountSelect
               accounts={(accounts.data ?? []).filter((a) => a.harness === form.harness)}
               value={form.account_id}
               onChange={(v) => set('account_id', v)}
             />
           )}
-          {!system && (
+          {!system && !accountHarness && (
             <>
             <TextInput
               label="API Key（可选）"
               type="password"
               autoComplete="off"
-              placeholder={bot?.has_api_key ? '已设置（留空保持不变）' : '留空则使用上面的运行账号'}
+              placeholder={bot?.has_api_key ? '已设置（留空保持不变）' : '留空则使用服务器上登录的账号'}
               value={form.api_key}
               onChange={(e) => set('api_key', e.target.value)}
-              hint="加密存储，仅在运行时注入环境变量；填写后优先于运行账号。"
+              hint="加密存储，仅在运行时注入环境变量。"
             />
-            {bot?.has_api_key && (
-              <Button
-                size="sm"
-                variant="danger"
-                onClick={() =>
-                  authed<Bot>(`/api/bots/${bot.id}`, {method: 'PATCH', body: {api_key: ''}}).then(setBot, (e: Error) => setError(e.message))
-                }
-              >
-                清除 API Key
-              </Button>
-            )}
+            {bot?.has_api_key && <ClearApiKey onClear={clearApiKey} />}
             </>
+          )}
+          {!system && accountHarness && bot?.has_api_key && (
+            <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+              <p>
+                这个 bot 还保存着旧的 API Key，它会优先于上面的运行账号。建议把它添加到{' '}
+                <Link to="/accounts" className="cursor-pointer font-medium underline">模型账号</Link>
+                ，再清除这里的 Key。
+              </p>
+              <ClearApiKey onClear={clearApiKey} />
+            </div>
           )}
         </Section>
 
@@ -761,6 +765,16 @@ export function BotEditorPage() {
         </div>
       </form>
     </section>
+  );
+}
+
+const ACCOUNT_HARNESSES = ['claude', 'codex', 'codebuddy', 'zcode'];
+
+function ClearApiKey({onClear}: {onClear(): void}) {
+  return (
+    <Button size="sm" variant="danger" className="mt-2" onClick={onClear}>
+      清除 API Key
+    </Button>
   );
 }
 

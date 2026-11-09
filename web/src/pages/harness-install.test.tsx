@@ -79,7 +79,9 @@ test('admins install a missing harness and see the next step', async () => {
   });
   renderAt('/admin/settings');
   expect(await screen.findByText('npm install -g @google/gemini-cli')).toBeInTheDocument();
-  expect(screen.getByText('首次使用：运行一次 claude 登录。')).toBeInTheDocument();
+  // Claude's login lives on the 模型账号 page, not in a server hint.
+  expect(screen.queryByText('首次使用：运行一次 claude 登录。')).not.toBeInTheDocument();
+  expect(screen.getAllByRole('link', {name: '模型账号'})[0]).toHaveAttribute('href', '/accounts');
   await userEvent.click(screen.getByRole('button', {name: '安装'}));
   expect(await screen.findByRole('button', {name: '安装中…'})).toBeDisabled();
   expect(screen.getByText(/正在安装/)).toBeInTheDocument();

@@ -17,12 +17,15 @@ class HarnessAccount(Base):
     server's own login.
 
     Attributes:
-        harness: ``claude`` or ``codex``.
+        harness: ``claude``, ``codex``, ``codebuddy`` or ``zcode``.
         kind: ``subscription`` (an OAuth token or CLI login) or ``api_key``.
-        encrypted_secret: The token or key (AES-GCM); ``None`` for Codex
-            subscriptions, whose login lives in the account's ``CODEX_HOME``.
-        base_url: Relay endpoint for Claude API keys; ``None`` for the official API.
-        model: Model the relay serves when it needs one set (``ANTHROPIC_MODEL``).
+        encrypted_secret: The token or key (AES-GCM); ``None`` for Codex and
+            ZCode subscriptions, whose login lives in the account's directory.
+        base_url: Relay endpoint for Claude or CodeBuddy API keys; ``None``
+            for the official API.
+        region: CodeBuddy edition (``""`` overseas, ``internal``, ``ioa``) or
+            ZCode platform (``zai``, ``bigmodel``); ``None`` for the others.
+        model: Model to pin (``ANTHROPIC_MODEL``, ``CODEBUDDY_MODEL``, ``ZCODE_MODEL``).
         is_default: Whether bots without an explicit account use it.
         status: Result of the last check: ``unknown``, ``ok`` or ``error``.
         status_detail: Short message from the last check.
@@ -36,6 +39,7 @@ class HarnessAccount(Base):
     kind: Mapped[str] = mapped_column(String(16))
     encrypted_secret: Mapped[bytes | None] = mapped_column(LargeBinary, default=None)
     base_url: Mapped[str | None] = mapped_column(String(255), default=None)
+    region: Mapped[str | None] = mapped_column(String(32), default=None)
     model: Mapped[str | None] = mapped_column(String(64), default=None)
     is_default: Mapped[bool] = mapped_column(Boolean, default=False)
     note: Mapped[str] = mapped_column(String(500), default="")

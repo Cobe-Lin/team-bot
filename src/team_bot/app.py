@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from team_bot import __version__, logredact
-from team_bot.accounts.cli import CodexLogins
+from team_bot.accounts.cli import Logins
 from team_bot.accounts.routes import router as accounts_router
 from team_bot.auth.ratelimit import LoginLimiter
 from team_bot.auth.routes import admin_router
@@ -68,7 +68,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.scheduler.shutdown()
     await app.state.skill_jobs.shutdown()
     await app.state.installer.aclose()
-    await app.state.codex_logins.aclose()
+    await app.state.logins.aclose()
     await app.state.runner.shutdown()
 
 
@@ -112,7 +112,7 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
     app.state.scheduler = Scheduler(app.state)
     app.state.pusher = Pusher(app.state)
     app.state.skill_jobs = SkillJobRunner(app.state)
-    app.state.codex_logins = CodexLogins()
+    app.state.logins = Logins()
     app.state.github_fetcher = ext_store.fetch_github_tarball
     app.state.hub.listeners.append(app.state.pusher.on_message)
     app.state.runner.approver_factory = app.state.broker.approver

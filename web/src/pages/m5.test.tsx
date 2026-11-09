@@ -80,6 +80,27 @@ test('creating a bot posts the form and disables unavailable harnesses', async (
   await waitFor(() => expect(posted.name).toBe('小李'));
   expect(posted.danger_config).toEqual({disabled: ['git_push'], extra: []});
   expect(posted).not.toHaveProperty('api_key');
+  // Claude credentials live on the 模型账号 page, so the bot has no key field.
+  expect(screen.queryByLabelText('API Key（可选）')).not.toBeInTheDocument();
+});
+
+test('a legacy bot API key is flagged with a way to clear it', async () => {
+  let patched: Record<string, unknown> | undefined;
+  const mine = {...bot, id: 8, is_owner: true, can_edit: true, owner_id: 1, env_var_ids: [], has_api_key: true};
+  mockApi({
+    ...common,
+    'GET /api/bots/8': () => [200, mine],
+    'PATCH /api/bots/8': (body) => {
+      patched = body as Record<string, unknown>;
+      return [200, {...mine, has_api_key: false}];
+    },
+  });
+  renderAt('/bots/8');
+  expect(await screen.findByText(/还保存着旧的 API Key/)).toBeInTheDocument();
+  expect(screen.queryByLabelText('API Key（可选）')).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', {name: '清除 API Key'}));
+  await waitFor(() => expect(patched).toEqual({api_key: ''}));
+  expect(screen.queryByText(/还保存着旧的 API Key/)).not.toBeInTheDocument();
 });
 
 test('allow_reference shows a credential warning', async () => {

@@ -3,7 +3,7 @@
  */
 import {useEffect, useState} from 'react';
 import type {FormEvent} from 'react';
-import {useLocation} from 'react-router';
+import {Link, useLocation} from 'react-router';
 
 import {useAuth} from '../auth';
 import {HarnessList} from '../components/HarnessList';
@@ -86,7 +86,11 @@ export function AdminSettingsPage() {
           </Button>
         </div>
         <p className="mb-2 text-sm text-slate-500">
-          Bot 通过服务器上的这些 CLI 运行。未安装的可以一键安装（需要服务器已装 Node.js）；装好后按提示登录或在 Bot 里填 API Key。
+          Bot 通过服务器上的这些 CLI 运行。这里只管安装和版本，未安装的可以一键安装（需要服务器已装 Node.js）；账号登录和 API Key 统一在{' '}
+          <Link to="/accounts" className="cursor-pointer font-medium text-indigo-700 underline">
+            模型账号
+          </Link>{' '}
+          页管理。
         </p>
         {harnesses.data ? (
           <HarnessList harnesses={harnesses.data} onChanged={harnesses.reload} />

@@ -125,9 +125,9 @@ def build_context(
         env[API_KEY_ENV[bot.harness]] = key
     elif account := account_for(session, bot):
         env.update(account_env(cipher, home, account))
-        if "CODEX_HOME" in env:
-            # Codex stores sessions in CODEX_HOME, so another account cannot
-            # resume them; the new session gets the chat history instead.
+        if "CODEX_HOME" in env or "ZCODE_HOME" in env:
+            # Codex and ZCode store sessions in the account's home, so another
+            # account cannot resume them; the new session gets the chat history.
             driver_key += f"#account-{account.id}"
     resume = member.driver_session if member.driver_key == driver_key else None
     exts = mounted(session, bot)

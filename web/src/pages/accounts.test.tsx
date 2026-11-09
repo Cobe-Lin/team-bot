@@ -90,3 +90,86 @@ test('codex device login shows the code and finishes', async () => {
   expect(await screen.findByText(/登录成功/, undefined, {timeout: 4000})).toBeInTheDocument();
   expect(polls).toBeGreaterThan(0);
 });
+
+test('zcode subscription needs no secret and logs in through a link', async () => {
+  let sent: Record<string, unknown> | undefined;
+  let list: object[] = [];
+  mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/harnesses': () => [200, []],
+    'GET /api/accounts': () => [200, list],
+    'POST /api/accounts': (body) => {
+      sent = body as Record<string, unknown>;
+      const created = account({id: 5, ...sent, masked_secret: null, logged_in: false});
+      list = [created];
+      return [201, created];
+    },
+    'POST /api/accounts/5/login': () => [200, {status: 'running', url: 'https://zcode.z.ai/oauth?x=1', code: null, message: ''}],
+    'GET /api/accounts/5/login': () => [200, {status: 'running', url: 'https://zcode.z.ai/oauth?x=1', code: null, message: ''}],
+    'DELETE /api/accounts/5/login': () => [204, null],
+  });
+  renderAt('/accounts');
+  await userEvent.click(await screen.findByRole('button', {name: '添加账号'}));
+  const dialog = screen.getByRole('dialog', {name: '添加账号'});
+  await userEvent.selectOptions(within(dialog).getByLabelText('Harness'), 'zcode');
+  expect(within(dialog).getByLabelText('类型')).toHaveValue('subscription');
+  await userEvent.selectOptions(within(dialog).getByLabelText('平台'), 'bigmodel');
+  expect(within(dialog).queryByLabelText('API Key')).not.toBeInTheDocument();
+  expect(within(dialog).getByText(/智谱 BigModel 账号登录/)).toBeInTheDocument();
+  await userEvent.type(within(dialog).getByLabelText('名称'), '小李的 GLM');
+  await userEvent.click(within(dialog).getByRole('button', {name: '保存'}));
+
+  // Saving an unlogged subscription opens the login dialog straight away.
+  const login = await screen.findByRole('dialog', {name: '登录 ZCode：小李的 GLM'});
+  expect(sent).toEqual({
+    harness: 'zcode',
+    kind: 'subscription',
+    name: '小李的 GLM',
+    note: '',
+    is_default: false,
+    region: 'bigmodel',
+    model: null,
+  });
+  expect(await within(login).findByRole('link', {name: /zcode\.z\.ai/})).toHaveAttribute('href', 'https://zcode.z.ai/oauth?x=1');
+  expect(within(login).queryByRole('button', {name: '复制'})).not.toBeInTheDocument();
+});
+
+test('codebuddy only offers API keys and sends the edition', async () => {
+  let sent: Record<string, unknown> | undefined;
+  mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/harnesses': () => [
+      200,
+      [{name: 'codebuddy', label: 'CodeBuddy', available: false, version: null, detail: null, models: [], efforts: [], default_model: null, default_effort: null}],
+    ],
+    'GET /api/accounts': () => [200, []],
+    'POST /api/accounts': (body) => {
+      sent = body as Record<string, unknown>;
+      return [201, account({id: 6, ...sent})];
+    },
+  });
+  renderAt('/accounts');
+  expect(await screen.findByText(/服务器上还没装 CodeBuddy（WorkBuddy）/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', {name: '添加账号'}));
+  const dialog = screen.getByRole('dialog', {name: '添加账号'});
+  await userEvent.selectOptions(within(dialog).getByLabelText('Harness'), 'codebuddy');
+  const kind = within(dialog).getByLabelText('类型');
+  expect(kind).toHaveValue('api_key');
+  expect(within(kind).getAllByRole('option')).toHaveLength(1);
+  await userEvent.selectOptions(within(dialog).getByLabelText('版本'), 'internal');
+  await userEvent.type(within(dialog).getByLabelText('名称'), 'CB Key');
+  await userEvent.type(within(dialog).getByLabelText('API Key'), 'cb-key');
+  await userEvent.click(within(dialog).getByRole('button', {name: '保存'}));
+  await waitFor(() => expect(sent).toBeDefined());
+  expect(sent).toEqual({
+    harness: 'codebuddy',
+    kind: 'api_key',
+    name: 'CB Key',
+    note: '',
+    is_default: false,
+    secret: 'cb-key',
+    base_url: null,
+    region: 'internal',
+    model: null,
+  });
+});

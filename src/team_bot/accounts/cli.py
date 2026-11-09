@@ -1,4 +1,9 @@
-"""Runs the harness CLIs for account login and health checks."""
+"""Runs the harness CLIs for account login and health checks.
+
+Claude and Codex are checked with their print modes. CodeBuddy and ZCode
+are checked through their ACP driver, the way bots run them, with every tool
+call refused.
+"""
 
 import asyncio
 import contextlib
@@ -9,11 +14,17 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from team_bot.harness.base import HarnessDriver, TurnControl, TurnDone, TurnError, TurnRequest
+
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 DEVICE_URL = re.compile(r"https://\S+/device\S*")
 DEVICE_CODE = re.compile(r"\b[A-Z0-9]{4}-[A-Z0-9]{4,6}\b")
+ANY_URL = re.compile(r"https://\S+")
 LOGIN_TIMEOUT = 15 * 60
-"""Codex device codes expire after 15 minutes."""
+"""Codex device codes expire after 15 minutes; ZCode logins get as long."""
+
+NOT_LOGGED_IN = ("authentication required", "please use /login", "not logged in")
+"""Output CLIs print (with exit code 0) when they have no credentials."""
 
 CHECK_TIMEOUT = 120
 CHECK_PROMPT = "Reply with exactly: OK"
@@ -66,34 +77,76 @@ async def codex_api_key_login(codex_home: Path, key: str) -> tuple[bool, str]:
     return code == 0, _scrub(out, [key])[-500:]
 
 
-async def check(harness: str, env: dict[str, str], secrets: list[str]) -> tuple[bool, str]:
+async def _deny(_request) -> bool:
+    return False
+
+
+async def acp_check(driver: HarnessDriver, env: dict[str, str]) -> tuple[bool, str]:
+    """Runs one turn through an ACP driver in an empty directory, tools refused."""
+    with tempfile.TemporaryDirectory(prefix="team-bot-account-") as cwd:
+        req = TurnRequest(prompt=CHECK_PROMPT, cwd=cwd, env=env)
+        control = TurnControl()
+        try:
+            async with asyncio.timeout(CHECK_TIMEOUT):
+                async for event in driver.run(req, _deny, control):
+                    if isinstance(event, TurnDone):
+                        return True, ANSI.sub("", event.text).strip()
+                    if isinstance(event, TurnError):
+                        return False, ANSI.sub("", event.message).strip()
+        except TimeoutError:
+            control.interrupt()
+            return False, f"超过 {CHECK_TIMEOUT} 秒没有响应"
+    return False, "没有收到回复"
+
+
+async def check(
+    harness: str,
+    env: dict[str, str],
+    secrets: list[str],
+    driver: HarnessDriver | None = None,
+) -> tuple[bool, str]:
     """Sends a one-line prompt through the CLI with the account's env.
+
+    Args:
+        harness: Harness name.
+        env: The account's environment.
+        secrets: Values to mask in the returned output.
+        driver: The harness's ACP driver, for CodeBuddy and ZCode.
 
     Returns:
         Whether the CLI answered, and a short excerpt of its output.
     """
-    exe = binary(harness)
-    if exe is None:
-        return False, f"服务器上没有安装 {harness}"
-    if harness == "claude":
-        argv = [exe, "-p", CHECK_PROMPT, "--max-turns", "1", "--setting-sources", ""]
+    if harness in ("claude", "codex"):
+        exe = binary(harness)
+        if exe is None:
+            return False, f"服务器上没有安装 {harness}"
+        if harness == "claude":
+            argv = [exe, "-p", CHECK_PROMPT, "--max-turns", "1", "--setting-sources", ""]
+        else:
+            argv = [exe, "exec", "--skip-git-repo-check", CHECK_PROMPT]
+        code, out = await _run(argv, env)
+    elif driver is None:
+        return False, f"服务器上没有可用的 {harness}"
     else:
-        argv = [exe, "exec", "--skip-git-repo-check", CHECK_PROMPT]
-    code, out = await _run(argv, env)
+        ok, out = await acp_check(driver, env)
+        code = 0 if ok else 1
     out = _scrub(out, secrets)
-    if code == 0:
+    if code == 0 and not any(s in out.lower() for s in NOT_LOGGED_IN):
         return True, out[-200:] or "OK"
     return False, out[-500:] or f"退出码 {code}"
 
 
 @dataclass
 class LoginJob:
-    """A ``codex login --device-auth`` run for one account.
+    """A CLI login run for one account.
+
+    Codex logins are device logins (a page plus a one-time code); ZCode
+    logins are an OAuth page whose callback the CLI polls for.
 
     Attributes:
         status: ``running``, ``done`` or ``failed``.
-        url: Page to open and enter the code on.
-        code: One-time device code.
+        url: Page to open (and, for Codex, enter the code on).
+        code: One-time device code; ``None`` for ZCode.
         message: Last line of output, or the failure reason.
     """
 
@@ -106,8 +159,74 @@ class LoginJob:
     task: asyncio.Task | None = field(default=None, repr=False)
 
 
-class CodexLogins:
-    """Device-code logins in progress, one per account (in memory)."""
+@dataclass(frozen=True)
+class LoginSpec:
+    """How to run one harness's login.
+
+    Attributes:
+        argv: Command line.
+        env: Extra environment (the account's CLI home).
+        done_file: File the CLI writes on success.
+        needs_code: Whether the CLI must print a device code too.
+        name: CLI name for messages.
+    """
+
+    argv: list[str]
+    env: dict[str, str]
+    done_file: Path
+    needs_code: bool
+    name: str
+
+
+def codex_login(codex_home: Path) -> LoginSpec:
+    """``codex login --device-auth`` into the account's ``CODEX_HOME``.
+
+    Raises:
+        RuntimeError: Codex is not installed.
+    """
+    exe = binary("codex")
+    if exe is None:
+        raise RuntimeError("服务器上没有安装 codex")
+    return LoginSpec(
+        argv=[exe, "login", "--device-auth"],
+        env={"CODEX_HOME": str(codex_home)},
+        done_file=codex_home / "auth.json",
+        needs_code=True,
+        name="codex",
+    )
+
+
+def zcode_login(cli_path: str | None, zcode_home: Path, region: str) -> LoginSpec:
+    """``zcode login <region> --no-browser`` into the account's data root.
+
+    Args:
+        cli_path: The ZCode CLI (``zcode`` or a ``.cjs`` file run with node).
+        zcode_home: The account's ``ZCODE_HOME`` (ends in ``.zcode``).
+        region: ``zai`` or ``bigmodel``.
+
+    Raises:
+        RuntimeError: ZCode is not installed.
+    """
+    if cli_path is None:
+        raise RuntimeError("服务器上没有安装 ZCode CLI，请先在系统设置里安装 ZCode")
+    if cli_path.endswith((".cjs", ".js")):
+        node = binary("node")
+        if node is None:
+            raise RuntimeError("服务器上没有 node")
+        argv = [node, cli_path]
+    else:
+        argv = [binary(cli_path) or cli_path]
+    return LoginSpec(
+        argv=[*argv, "login", region, "--no-browser"],
+        env={"ZCODE_DATA_BASE_DIR": str(zcode_home.parent), "ZCODE_HOME": str(zcode_home)},
+        done_file=zcode_home / "v2" / "credentials.json",
+        needs_code=False,
+        name="zcode",
+    )
+
+
+class Logins:
+    """CLI logins in progress, one per account (in memory)."""
 
     def __init__(self) -> None:
         """Creates an empty registry."""
@@ -117,22 +236,17 @@ class CodexLogins:
         """The account's latest login job."""
         return self.jobs.get(account_id)
 
-    async def start(self, account_id: int, codex_home: Path) -> LoginJob:
-        """Starts a device login and waits until the code is shown.
+    async def start(self, account_id: int, spec: LoginSpec) -> LoginJob:
+        """Starts a login and waits until its page (and code) is shown.
 
         Raises:
-            RuntimeError: Codex is missing or printed no code.
+            RuntimeError: The CLI printed no login page.
         """
         await self.cancel(account_id)
-        exe = binary("codex")
-        if exe is None:
-            raise RuntimeError("服务器上没有安装 codex")
         proc = await asyncio.create_subprocess_exec(
-            exe,
-            "login",
-            "--device-auth",
-            cwd=str(codex_home),
-            env={**os.environ, "CODEX_HOME": str(codex_home), "NO_COLOR": "1"},
+            *spec.argv,
+            cwd=str(spec.done_file.parent),
+            env={**os.environ, **spec.env, "NO_COLOR": "1"},
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
@@ -140,46 +254,48 @@ class CodexLogins:
         job = LoginJob(account_id=account_id, proc=proc)
         self.jobs[account_id] = job
         shown = asyncio.Event()
-        job.task = asyncio.create_task(self._follow(job, codex_home, shown))
+        job.task = asyncio.create_task(self._follow(job, spec, shown))
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(shown.wait(), 30)
-        if job.code is None and job.status == "running":
+        ready = job.url is not None and (job.code is not None or not spec.needs_code)
+        if not ready and job.status == "running":
             await self.cancel(account_id)
-            job.status, job.message = "failed", "codex 没有给出登录码"
-        if job.code is None:
-            raise RuntimeError(job.message or "codex 没有给出登录码")
+            job.status, job.message = "failed", f"{spec.name} 没有给出登录地址"
+        if not ready:
+            raise RuntimeError(job.message or f"{spec.name} 没有给出登录地址")
         return job
 
-    async def _follow(self, job: LoginJob, codex_home: Path, shown: asyncio.Event) -> None:
+    async def _follow(self, job: LoginJob, spec: LoginSpec, shown: asyncio.Event) -> None:
         proc = job.proc
         assert proc is not None and proc.stdout is not None
+        url_re = DEVICE_URL if spec.needs_code else ANY_URL
         try:
             async with asyncio.timeout(LOGIN_TIMEOUT):
                 async for raw in proc.stdout:
                     line = ANSI.sub("", raw.decode(errors="replace")).strip()
                     if not line:
                         continue
-                    if job.url is None and (m := DEVICE_URL.search(line)):
+                    if job.url is None and (m := url_re.search(line)):
                         job.url = m.group(0).rstrip(".,)")
-                    elif job.code is None and (m := DEVICE_CODE.search(line)):
+                    elif spec.needs_code and job.code is None and (m := DEVICE_CODE.search(line)):
                         job.code = m.group(0)
                     else:
                         job.message = line[:300]
-                    if job.url and job.code:
+                    if job.url and (job.code or not spec.needs_code):
                         shown.set()
                 code = await proc.wait()
         except TimeoutError:
             proc.kill()
             await proc.wait()
-            job.status, job.message = "failed", "登录码已过期，请重新发起登录"
+            job.status, job.message = "failed", "登录已过期，请重新发起登录"
             return
         finally:
             shown.set()
-        if code == 0 and (codex_home / "auth.json").is_file():
+        if code == 0 and spec.done_file.is_file():
             job.status, job.message = "done", "登录成功"
         elif job.status == "running":
             job.status = "failed"
-            job.message = job.message or f"codex 退出码 {code}"
+            job.message = job.message or f"{spec.name} 退出码 {code}"
 
     async def cancel(self, account_id: int) -> None:
         """Stops the account's running login, if any."""

@@ -2,6 +2,7 @@
  * @fileoverview Harness CLIs on the server: status, one-click install and next steps.
  */
 import {useEffect, useState} from 'react';
+import type {ReactNode} from 'react';
 import {Link} from 'react-router';
 
 import {useAuth} from '../auth';
@@ -10,6 +11,28 @@ import {Icon} from './icons';
 import {Badge, Button, Notice} from './ui';
 
 const POLL_MS = 1500;
+
+/** Harnesses whose logins and API keys are managed on the 模型账号 page. */
+const ACCOUNT_HARNESSES = ['claude', 'codex', 'codebuddy', 'zcode'];
+
+/**
+ * What to do after installing: account harnesses point to 模型账号, the rest
+ * keep the server's own login hint.
+ */
+function nextStep(harness: Harness): ReactNode {
+  if (ACCOUNT_HARNESSES.includes(harness.name)) {
+    return (
+      <>
+        在{' '}
+        <Link to="/accounts" className="cursor-pointer font-medium text-indigo-700 underline">
+          模型账号
+        </Link>{' '}
+        页添加订阅账号或 API Key（也可以在服务器上登录作为兜底）
+      </>
+    );
+  }
+  return harness.login_hint ?? null;
+}
 
 /**
  * Installs one harness and follows the job until it finishes.
@@ -57,7 +80,7 @@ export function useHarnessInstall(name: string, initial: HarnessInstall | null |
 }
 
 /** Live output and outcome of an install job, plus what to do next. */
-export function InstallProgress({job, loginHint}: {job: HarnessInstall; loginHint?: string | null}) {
+export function InstallProgress({job, loginHint}: {job: HarnessInstall; loginHint?: ReactNode}) {
   const [open, setOpen] = useState(job.status !== 'succeeded');
   const tail = job.log.slice(-12);
   return (
@@ -142,12 +165,12 @@ function HarnessRow({harness, admin, onChanged}: {harness: Harness; admin: boole
         )}
       </div>
       <Notice tone="error">{error}</Notice>
-      {job && <InstallProgress job={job} loginHint={harness.login_hint} />}
+      {job && <InstallProgress job={job} loginHint={nextStep(harness)} />}
       {!harness.available && harness.found && (
         <p className="mt-1 text-xs text-slate-500">请在服务器上检查或升级这个 CLI，然后点「重新检测」。</p>
       )}
-      {harness.available && !job && harness.login_hint && (
-        <p className="mt-1 text-xs text-slate-500">首次使用：{harness.login_hint}</p>
+      {harness.available && !job && nextStep(harness) && (
+        <p className="mt-1 text-xs text-slate-500">首次使用：{nextStep(harness)}</p>
       )}
     </li>
   );
@@ -232,7 +255,7 @@ function SelectedMissing({harness, admin, onChanged}: {harness: Harness; admin: 
       {harness.install_command && !admin && <p className="mt-1">请管理员在「系统设置」里一键安装。</p>}
       {!harness.install_command && harness.detail && <p className="mt-1 break-all text-xs">{harness.detail}</p>}
       <Notice tone="error">{error}</Notice>
-      {job && <InstallProgress job={job} loginHint={harness.login_hint} />}
+      {job && <InstallProgress job={job} loginHint={nextStep(harness)} />}
     </div>
   );
 }
