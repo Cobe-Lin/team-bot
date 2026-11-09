@@ -10,7 +10,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from team_bot import __version__
+from team_bot import __version__, logredact
 from team_bot.auth.ratelimit import LoginLimiter
 from team_bot.auth.routes import admin_router
 from team_bot.auth.routes import router as auth_router
@@ -83,6 +83,8 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
     """
     settings = settings or get_settings()
     settings.home.mkdir(parents=True, exist_ok=True)
+    # Uvicorn configures its loggers before calling this factory, so the filter sticks.
+    logredact.install()
     app = FastAPI(title="team-bot", version=__version__, lifespan=_lifespan)
     # Phones reach the instance over a tailnet or the internet, where the
     # bundle and message pages are the bulk of each load.
