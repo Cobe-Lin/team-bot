@@ -116,48 +116,48 @@
   }
 }
 
-/* Markdown typography (bot replies, SKILL.md previews). */
+/* Markdown typography (bot replies, SKILL.md previews). OpenUI blocks bring their own styles. */
 .md {
   @apply text-sm leading-relaxed break-words;
 }
 .md > * + * {
   @apply mt-2;
 }
-.md h1 {
+.md h1:not(.openui-block *) {
   @apply text-lg font-semibold;
 }
-.md h2 {
+.md h2:not(.openui-block *) {
   @apply text-base font-semibold;
 }
-.md h3 {
+.md h3:not(.openui-block *) {
   @apply font-semibold;
 }
-.md ul {
+.md ul:not(.openui-block *) {
   @apply list-disc pl-5;
 }
-.md ol {
+.md ol:not(.openui-block *) {
   @apply list-decimal pl-5;
 }
-.md a {
+.md a:not(.openui-block *) {
   @apply text-slate-900 underline underline-offset-2;
 }
-.md code {
+.md code:not(.openui-block *) {
   @apply rounded bg-slate-100 px-1 py-0.5 font-mono text-[0.85em];
 }
-.md pre {
+.md pre:not(.openui-block *) {
   @apply overflow-x-auto rounded-xl border border-slate-200 bg-neutral-950 p-3 text-neutral-100;
 }
-.md pre code {
+.md pre code:not(.openui-block *) {
   @apply bg-transparent p-0 text-inherit;
 }
-.md blockquote {
+.md blockquote:not(.openui-block *) {
   @apply border-l-4 border-slate-200 pl-3 text-slate-600;
 }
-.md table {
+.md table:not(.openui-block *) {
   @apply block overflow-x-auto border-collapse text-xs;
 }
-.md th,
-.md td {
+.md th:not(.openui-block *),
+.md td:not(.openui-block *) {
   @apply border border-slate-200 px-2 py-1;
 }
 

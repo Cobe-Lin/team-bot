@@ -157,6 +157,8 @@
 - **项目**：快捷创建于 `~/.team-bot/projects/<name>`（数据目录下，与代码分开） 并 `git init`；可挂多个本地 repo；bot 在每个群绑定一个或多个 repo，并有群级（项目级）环境变量、定时任务、repo 配置。一个 bot 可同时在多个群。
 - 所有会话与项目/repo 绑定；私聊可选绑定项目。
 - **翻聊天记录**：bot 每轮只收到上次之后的新消息（最近 30 条、3 万字以内全文给出，更早的只给编号区间）。缺上下文时（中途被拉进来、「按上面说的」等），bot 用 team-bot MCP 工具自己找：`search_chat`（关键词）、`read_chat_history`（按 `before_id` 往前翻页）、`read_message`（单条全文、附件、其他 bot 的工具调用与思考过程）。可见范围与群里的真人一致：整个会话，包括 bot 入群前和「新话题」之前的消息；`get_secret` 等私密工具的输入输出本就不落库，也不会读到。系统提示词里写明了先翻记录、再追问。
+- **图表回复（OpenUI）**：bot 的回复涉及数据统计和分析时，可以在 Markdown 里写一个 ```` ```openui-lang ```` 代码块，前端用 [OpenUI](https://github.com/thesysdev/openui)（`@openuidev/react-lang` + `react-ui`）渲染成图表、指标卡和表格。只开放展示类组件（去掉表单、按钮等可交互组件）；写法说明放在每个 bot 的系统提示词里（约 1 万字），由 `node web/scripts/gen-openui-prompt.mjs` 从组件库生成到 `src/team_bot/chats/openui_prompt.md`，升级 OpenUI 后重新生成。渲染代码按需加载（约 530 kB gzip），只有含图表的回复才会下载；解析失败时退回显示源码。提示词要求图表纵向排列，适配手机。
+- **分享链接**：聊天里勾选多条消息（最多 200 条）生成只读链接 `/s/<token>`，可选「登录用户可见」或「任何人可见」（公开链接连同附件免登录可看）。链接只包含选中消息的文字、附件和图表，不含 bot 的工具调用与思考过程；原消息删除后从分享页消失。创建者可在分享页随时停止分享，之后链接返回 404。
 
 ## 10. 定时任务（Q21=A）
 
@@ -182,7 +184,7 @@
 
 ## 14. 数据模型（概要）
 
-`users`、`email_verifications`、`bots`（owner、visibility、allow_reference、harness、model、effort、api_key_override、prompt…）、`bot_specs`（多对多）、`specs`、`env_vars`（scope、encrypted_value、sensitive）、`bot_env_bindings`、`projects`、`repos`、`chats`（type=dm/group、project_id）、`chat_members`（user 或 bot）、`chat_bot_bindings`（repos、项目级 env、driver_session_id）、`messages`、`attachments`、`approvals`、`bypass_grants`、`danger_rules`、`schedules`、`audit_logs`、`push_subscriptions`、`settings`。
+`users`、`email_verifications`、`bots`（owner、visibility、allow_reference、harness、model、effort、api_key_override、prompt…）、`bot_specs`（多对多）、`specs`、`env_vars`（scope、encrypted_value、sensitive）、`bot_env_bindings`、`projects`、`repos`、`chats`（type=dm/group、project_id）、`chat_members`（user 或 bot）、`chat_bot_bindings`（repos、项目级 env、driver_session_id）、`messages`、`attachments`、`approvals`、`bypass_grants`、`danger_rules`、`schedules`、`audit_logs`、`push_subscriptions`、`shares`（token、visibility、message_ids、revoked_at）、`settings`。
 
 ## 15. 里程碑（各在 `feat/*` 分支，带 pytest / vitest，确认后合并）
 

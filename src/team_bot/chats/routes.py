@@ -614,7 +614,7 @@ def download_attachment(
     att = session.get(Attachment, attachment_id)
     if att is None or att.chat_id != chat_id or not Path(att.path).is_file():
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="attachment_not_found")
-    inline = not download and _viewable(att.content_type)
+    inline = not download and viewable(att.content_type)
     return FileResponse(
         att.path,
         media_type=att.content_type,
@@ -624,7 +624,7 @@ def download_attachment(
     )
 
 
-def _viewable(content_type: str) -> bool:
+def viewable(content_type: str) -> bool:
     """Whether a type is safe to display in the app's origin."""
     kind = content_type.split(";")[0].strip().lower()
     if kind == "image/svg+xml":

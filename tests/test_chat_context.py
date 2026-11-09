@@ -166,3 +166,15 @@ def test_usage_is_recorded_on_the_reply(client, alice, fake):
     settle(client)
     reply = messages(client, alice, chat["id"])[-1]
     assert reply["meta"]["usage"] == {"context_tokens": 3000, "context_window": 4000}
+
+
+def test_bots_learn_to_draw_charts(client, alice, fake):
+    """Every bot is told how to add an OpenUI chart block to statistical replies."""
+    bot = make_bot(client, alice)
+    chat = open_dm(client, alice, bot["id"])
+    send(client, alice, chat["id"], "本周数据")
+    settle(client)
+    prompt = fake.calls[0].system_prompt
+    assert "## 数据可视化" in prompt
+    assert "```openui-lang" in prompt
+    assert "BarChart(" in prompt

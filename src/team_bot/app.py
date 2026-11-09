@@ -45,6 +45,7 @@ from team_bot.push.service import Pusher
 from team_bot.schedules.routes import bot_router as bot_schedules_router
 from team_bot.schedules.routes import router as schedules_router
 from team_bot.schedules.service import Scheduler
+from team_bot.shares.routes import router as shares_router
 from team_bot.tools.registry import mcp_specs
 
 
@@ -126,6 +127,7 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
         bot_schedules_router,
         drafts_router,
         push_router,
+        shares_router,
         ws_router,
     )
     for router in routers:

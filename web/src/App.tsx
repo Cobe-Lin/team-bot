@@ -19,6 +19,7 @@ import {ChatsRoute} from './pages/GroupChat';
 import {LoginPage} from './pages/LoginPage';
 import {ProjectsPage} from './pages/ProjectsPage';
 import {RegisterPage} from './pages/RegisterPage';
+import {SharePage} from './pages/SharePage';
 import {SkillJobPage} from './pages/SkillJobPage';
 import {VerifyEmailPage} from './pages/VerifyEmailPage';
 
@@ -59,6 +60,7 @@ export function AppRoutes() {
       <Route path="/login" element={<LoginPage />} />
       <Route path="/register" element={<RegisterPage />} />
       <Route path="/verify-email" element={<VerifyEmailPage />} />
+      <Route path="/s/:token" element={<SharePage />} />
       <Route element={<RequireAuth />}>
         <Route element={<Shell />}>
           <Route index element={<Navigate to="/chats" replace />} />

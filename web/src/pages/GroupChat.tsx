@@ -451,6 +451,7 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
         <Notice tone="error">{stream.error}</Notice>
         {stream.messages ? (
           <MessageList
+            chatId={chat.id}
             messages={stream.messages}
             hasMore={stream.hasMore}
             onLoadOlder={stream.loadOlder}

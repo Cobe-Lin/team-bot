@@ -13,8 +13,9 @@ import {ContextControl} from '../components/ContextControl';
 import {DownloadButton} from '../components/DownloadButton';
 import {ImagePreview} from '../components/ImagePreview';
 import {Icon} from '../components/icons';
-import {Markdown} from '../components/Markdown';
+import {hasOpenUI, Markdown} from '../components/Markdown';
 import {RunTrace, Spinner} from '../components/RunTrace';
+import {MAX_SHARE, ShareDialog} from '../components/ShareDialog';
 import {Button, EmptyState, Loading, Modal, Notice} from '../components/ui';
 import {useApi} from '../hooks';
 import {useRealtime, type RealtimeEvent} from '../realtime';
@@ -185,13 +186,15 @@ function ChatList({activeId, extraActions}: {activeId: number | null; extraActio
   );
 }
 
-function Attachments({msg, token}: {msg: ChatMessage; token: string | null}) {
-  const files = msg.meta.attachments ?? [];
+type AttachmentInfo = NonNullable<ChatMessage['meta']['attachments']>[number];
+
+/** Images, videos and file chips of a message; `href` gives each file's URL (with a query string). */
+export function AttachmentList({files, href: hrefFor}: {files: AttachmentInfo[]; href(id: number): string}) {
   if (files.length === 0) return null;
   return (
     <ul className="mt-1.5 flex flex-wrap gap-1.5">
       {files.map((f) => {
-        const href = `/api/chats/${msg.chat_id}/attachments/${f.id}?token=${encodeURIComponent(token ?? '')}`;
+        const href = hrefFor(f.id);
         const save = `${href}&download=1`;
         return (
           <li key={f.id} className={f.content_type.startsWith('video/') ? 'w-full' : undefined}>
@@ -236,7 +239,15 @@ function Attachments({msg, token}: {msg: ChatMessage; token: string | null}) {
   );
 }
 
-/** Renders one message; `renderCard` handles approval/draft cards. */
+function Attachments({msg, token}: {msg: ChatMessage; token: string | null}) {
+  return (
+    <AttachmentList
+      files={msg.meta.attachments ?? []}
+      href={(id) => `/api/chats/${msg.chat_id}/attachments/${id}?token=${encodeURIComponent(token ?? '')}`}
+    />
+  );
+}
+
 /** One-line summary of a message for quote previews. */
 export function excerpt(msg: Pick<ChatMessage, 'content' | 'meta'>, max = 200): string {
   let text = msg.content.split(/\s+/).filter(Boolean).join(' ');
@@ -284,18 +295,32 @@ function QuoteBlock({quote}: {quote: QuoteRef}) {
   );
 }
 
+/** Whether a message can be put in a share link (finished text with something in it). */
+export function shareable(msg: ChatMessage): boolean {
+  return msg.kind === 'text' && msg.status !== 'streaming' && Boolean(msg.content.trim() || msg.meta.attachments?.length);
+}
+
+/** Renders one message; `renderCard` handles approval/draft cards. */
 export function MessageItem({
   msg,
   mine,
   avatar,
   renderCard,
   onQuote,
+  onSelect,
+  selecting = false,
+  selected = false,
 }: {
   msg: ChatMessage;
   mine: boolean;
   avatar?: string | null;
   renderCard?(msg: ChatMessage): ReactNode;
   onQuote?(msg: ChatMessage): void;
+  /** Starts selecting with this message, or toggles it while selecting. */
+  onSelect?(msg: ChatMessage): void;
+  /** Selection mode: rows toggle on click and hover actions are hidden. */
+  selecting?: boolean;
+  selected?: boolean;
 }) {
   const {token} = useAuth();
   if (msg.kind === 'system') {
@@ -305,19 +330,63 @@ export function MessageItem({
     return <div className="py-1">{renderCard ? renderCard(msg) : <MessageCard msg={msg} />}</div>;
   }
   const streaming = msg.status === 'streaming';
-  const quotable = onQuote && !streaming && (msg.content.trim() || msg.meta.attachments?.length);
-  return (
-    <div id={`msg-${msg.id}`} className={`group flex gap-2.5 rounded-lg py-1.5 transition-colors ${mine ? 'flex-row-reverse' : ''}`}>
+  // Charts need room, so replies with an OpenUI block use the full width.
+  const wide = !mine && hasOpenUI(msg.content);
+  const quotable = !selecting && onQuote && !streaming && (msg.content.trim() || msg.meta.attachments?.length);
+  const pickable = Boolean(onSelect) && shareable(msg);
+  // Chart replies use the full width, so their actions sit beside the sender's name instead.
+  const actionClass = `${wide ? '' : 'mb-1 self-end '}shrink-0 cursor-pointer rounded-full p-1.5 text-slate-500 hover:bg-slate-200 hover:text-slate-800 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100`;
+  const actions = (
+    <>
+      {quotable && (
+        <button
+          type="button"
+          onClick={() => onQuote(msg)}
+          aria-label={`引用 ${msg.sender_name} 的消息`}
+          title="引用"
+          className={actionClass}
+        >
+          <Icon name="quote" size={16} />
+        </button>
+      )}
+      {!selecting && pickable && (
+        <button
+          type="button"
+          onClick={() => onSelect?.(msg)}
+          aria-label={`选择 ${msg.sender_name} 的消息以分享`}
+          title="多选分享"
+          className={actionClass}
+        >
+          <Icon name="listCheck" size={16} />
+        </button>
+      )}
+    </>
+  );
+  const row = (
+    <div
+      id={`msg-${msg.id}`}
+      className={`group flex min-w-0 flex-1 gap-2.5 rounded-lg py-1.5 transition-colors ${mine ? 'flex-row-reverse' : ''} ${selecting ? 'pointer-events-none' : ''}`}
+    >
       {!mine &&
         (avatar ? (
           <BotAvatar bot={{avatar_url: avatar, name: msg.sender_name}} size={32} />
         ) : (
           <InitialAvatar name={msg.sender_name} size={32} />
         ))}
-      <div className={`flex min-w-0 max-w-[85%] flex-col sm:max-w-[75%] ${mine ? 'items-end' : 'items-start'}`}>
-        {!mine && <span className="mb-0.5 text-xs text-slate-500">{msg.sender_name}</span>}
+      <div
+        className={`flex min-w-0 flex-col ${mine ? 'items-end' : 'items-start'} ${wide ? 'w-full' : 'max-w-[85%] sm:max-w-[75%]'}`}
+      >
+        {!mine &&
+          (wide ? (
+            <div className="flex w-full items-center justify-between gap-2">
+              <span className="mb-0.5 text-xs text-slate-500">{msg.sender_name}</span>
+              <div className="-my-1 flex">{actions}</div>
+            </div>
+          ) : (
+            <span className="mb-0.5 text-xs text-slate-500">{msg.sender_name}</span>
+          ))}
         <div
-          className={`min-w-0 max-w-full text-slate-900 ${mine ? 'rounded-3xl rounded-br-md bg-slate-100 px-4 py-2.5' : 'py-0.5'}`}
+          className={`min-w-0 max-w-full text-slate-900 ${wide ? 'w-full ' : ''}${mine ? 'rounded-3xl rounded-br-md bg-slate-100 px-4 py-2.5' : 'py-0.5'}`}
         >
           {msg.meta.quote && <QuoteBlock quote={msg.meta.quote} />}
           {!mine && <RunTrace msg={msg} />}
@@ -325,7 +394,7 @@ export function MessageItem({
             <p className="whitespace-pre-wrap break-words text-sm">{msg.content}</p>
           ) : msg.content ? (
             <>
-              <Markdown>{msg.content}</Markdown>
+              <Markdown streaming={streaming}>{msg.content}</Markdown>
               {streaming && <span aria-hidden className="ml-0.5 inline-block h-4 w-1.5 animate-pulse rounded-sm bg-slate-400 align-text-bottom" />}
             </>
           ) : null}
@@ -340,18 +409,24 @@ export function MessageItem({
           <span className="mt-1 text-xs text-slate-500">已中断{msg.meta.error && msg.meta.error !== 'interrupted' ? `：${msg.meta.error}` : ''}</span>
         )}
       </div>
-      {quotable && (
-        <button
-          type="button"
-          onClick={() => onQuote(msg)}
-          aria-label={`引用 ${msg.sender_name} 的消息`}
-          title="引用"
-          className="mb-1 shrink-0 cursor-pointer self-end rounded-full p-1.5 text-slate-500 hover:bg-slate-200 hover:text-slate-800 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
-        >
-          <Icon name="quote" size={16} />
-        </button>
-      )}
+      {!wide && actions}
     </div>
+  );
+  if (!selecting) return row;
+  return (
+    <label
+      className={`-mx-2 flex items-start gap-2 rounded-lg px-2 ${pickable ? 'cursor-pointer hover:bg-slate-100' : 'opacity-60'} ${selected ? 'bg-indigo-50 hover:bg-indigo-50' : ''}`}
+    >
+      <input
+        type="checkbox"
+        checked={selected}
+        disabled={!pickable}
+        onChange={() => onSelect?.(msg)}
+        aria-label={`选择 ${msg.sender_name} 的消息`}
+        className="mt-3 size-4 shrink-0 cursor-pointer accent-indigo-600 disabled:cursor-not-allowed"
+      />
+      {row}
+    </label>
   );
 }
 
@@ -657,6 +732,7 @@ export function useChatStream(chatId: number, initialBusy: number[]) {
 
 /** Scrollable message list that sticks to the bottom while the user is there. */
 export function MessageList({
+  chatId,
   messages,
   hasMore,
   onLoadOlder,
@@ -665,6 +741,8 @@ export function MessageList({
   onQuote,
   onLoadThrough,
 }: {
+  /** Chat the messages belong to; enables picking messages for a share link. */
+  chatId?: number;
   messages: ChatMessage[];
   hasMore: boolean;
   onLoadOlder(): void;
@@ -678,6 +756,26 @@ export function MessageList({
   const box = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const last = messages[messages.length - 1];
+  const [selected, setSelected] = useState<number[] | null>(null);
+  const [sharing, setSharing] = useState(false);
+  const selecting = selected !== null;
+
+  useEffect(() => setSelected(null), [chatId]);
+  useEffect(() => {
+    if (!selecting) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape' && !sharing) setSelected(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selecting, sharing]);
+
+  const toggle = (msg: ChatMessage) =>
+    setSelected((cur) => {
+      if (cur === null) return [msg.id];
+      if (cur.includes(msg.id)) return cur.filter((id) => id !== msg.id);
+      return cur.length >= MAX_SHARE ? cur : [...cur, msg.id];
+    });
 
   useLayoutEffect(() => {
     const el = box.current;
@@ -728,9 +826,35 @@ export function MessageList({
           avatar={m.bot_id ? avatars.get(m.bot_id) : null}
           renderCard={renderCard}
           onQuote={onQuote}
+          onSelect={chatId === undefined ? undefined : toggle}
+          selecting={selecting}
+          selected={selected?.includes(m.id) ?? false}
         />
       ))}
     </div>
+    {selecting && chatId !== undefined && (
+      <div role="toolbar" aria-label="分享所选消息" className="flex items-center gap-2 border-t border-slate-200 bg-white px-3 py-2 sm:px-5">
+        <p className="min-w-0 flex-1 truncate text-sm text-slate-700" aria-live="polite">
+          已选 {selected.length} 条{selected.length >= MAX_SHARE ? `（最多 ${MAX_SHARE} 条）` : ''}
+        </p>
+        <Button size="sm" variant="ghost" onClick={() => setSelected(null)}>
+          取消
+        </Button>
+        <Button size="sm" variant="primary" disabled={selected.length === 0} onClick={() => setSharing(true)}>
+          <Icon name="link" size={14} />
+          分享链接
+        </Button>
+      </div>
+    )}
+    {chatId !== undefined && (
+      <ShareDialog
+        open={sharing}
+        chatId={chatId}
+        messageIds={[...(selected ?? [])].sort((a, b) => a - b)}
+        onClose={() => setSharing(false)}
+        onCreated={() => setSelected(null)}
+      />
+    )}
     </JumpToMessage.Provider>
   );
 }
@@ -816,6 +940,7 @@ function DmView({chat}: {chat: ChatDetail}) {
       <Notice tone="error">{stream.error}</Notice>
       {stream.messages ? (
         <MessageList
+          chatId={chat.id}
           messages={stream.messages}
           hasMore={stream.hasMore}
           onLoadOlder={stream.loadOlder}

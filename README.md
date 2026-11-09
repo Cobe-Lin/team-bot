@@ -128,6 +128,10 @@ pnpm -C web test
 
 Code follows the Google style guides (Python docstrings enforced by ruff's `pydocstyle`).
 
+Bots can answer with charts: a fenced `openui-lang` block in a reply renders through
+[OpenUI](https://github.com/thesysdev/openui). After upgrading `@openuidev/*`, regenerate the
+syntax guide bots receive with `node web/scripts/gen-openui-prompt.mjs`.
+
 ## License
 
 Apache-2.0
