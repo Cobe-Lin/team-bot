@@ -13,6 +13,30 @@ export interface LocalItem {
   imported_id: number | null;
 }
 
+/** What a GitHub import would bring in, read before anything is saved. */
+export interface ImportPreview {
+  url: string | null;
+  commit: string | null;
+  kind: 'skill' | 'plugin' | null;
+  name: string | null;
+  description: string | null;
+  files: {path: string; size: number; script: boolean}[];
+  manifest: string | null;
+  notes: string[];
+  choices: {path: string; name: string; description: string; source: string}[];
+}
+
+/** A skill listed on the skills.sh open directory. */
+export interface SkillHit {
+  source: string;
+  skill: string;
+  name: string;
+  installs: number;
+  ref: string;
+  page_url: string;
+  repo_url: string;
+}
+
 export interface Extension {
   id: number;
   owner_id: number | null;

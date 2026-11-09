@@ -127,7 +127,7 @@ def test_github_import_subfolder(client, alice):
     bad = client.post(
         "/api/extensions/import/github", json={"url": "https://x.com/a"}, headers=alice
     )
-    assert bad.json()["detail"] == "invalid_github_url"
+    assert bad.json()["detail"] == "invalid_skill_source"
     missing = client.post(
         "/api/extensions/import/github",
         json={"url": "https://github.com/acme/tools/tree/main/nope"},

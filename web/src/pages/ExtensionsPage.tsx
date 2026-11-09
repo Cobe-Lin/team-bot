@@ -11,7 +11,7 @@ import {CategoryPicker, DEFAULT_CATEGORY} from '../components/CategoryPicker';
 import {Icon} from '../components/icons';
 import {Badge, Button, Card, EmptyState, Loading, Modal, Notice, PageHeader, Select, TextArea, TextInput} from '../components/ui';
 import {useApi} from '../hooks';
-import type {Extension, LocalItem, SkillJob} from '../types';
+import type {Extension, ImportPreview, LocalItem, SkillHit, SkillJob} from '../types';
 
 type Tab = 'market' | 'mine' | 'jobs';
 
@@ -231,14 +231,16 @@ function JobList({jobs}: {jobs: SkillJob[] | undefined}) {
   );
 }
 
-type ImportMode = 'upload' | 'github' | 'paste' | 'local';
+type ImportMode = 'upload' | 'search' | 'github' | 'paste' | 'local';
 
 /** Stable key of a local framework item. */
 const localKey = (i: LocalItem) => `${i.source}/${i.kind}/${i.name}`;
 
 /**
- * Imports a skill or plugin from a zip, a GitHub URL, pasted SKILL.md, or
- * (admins only) the agent frameworks installed on the server host.
+ * Imports a skill or plugin from a zip, GitHub (a URL, `owner/repo@skill`
+ * or a pasted `npx skills add` command, always previewed first), pasted
+ * SKILL.md, or (admins only) the agent frameworks on the server host. The
+ * search tab finds open-source skills on skills.sh and previews one.
  */
 function ImportModal({onClose}: {onClose(): void}) {
   const {authed, user} = useAuth();
@@ -254,9 +256,32 @@ function ImportModal({onClose}: {onClose(): void}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<Extension | null>(null);
+  const [preview, setPreview] = useState<ImportPreview | null>(null);
+  const [previewing, setPreviewing] = useState(false);
+  const previewReady = mode === 'github' && !!preview?.url;
+
+  /** Fetches what importing `source` would add; nothing is saved. */
+  async function runPreview(source: string) {
+    setUrl(source);
+    setPreview(null);
+    setError(null);
+    setPreviewing(true);
+    try {
+      setPreview(await authed<ImportPreview>('/api/extensions/import/preview', {body: {source}}));
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setPreviewing(false);
+    }
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (mode === 'search') return;
+    if (mode === 'github' && !preview?.url) {
+      await runPreview(url.trim());
+      return;
+    }
     setBusy(true);
     setError(null);
     const category = categoryInput.trim() || DEFAULT_CATEGORY;
@@ -291,7 +316,7 @@ function ImportModal({onClose}: {onClose(): void}) {
         form.append('visibility', visibility);
         ext = await authed<Extension>('/api/extensions/import/upload', {body: form});
       } else if (mode === 'github') {
-        ext = await authed<Extension>('/api/extensions/import/github', {body: {url, category, visibility}});
+        ext = await authed<Extension>('/api/extensions/import/github', {body: {url: preview!.url, category, visibility}});
       } else {
         ext = await authed<Extension>('/api/extensions/import/paste', {body: {content, category, visibility}});
       }
@@ -328,7 +353,8 @@ function ImportModal({onClose}: {onClose(): void}) {
           {(
             [
               ['upload', '上传文件'],
-              ['github', 'GitHub'],
+              ['search', '查找开源'],
+              ['github', 'GitHub / npx'],
               ['paste', '粘贴 SKILL.md'],
               ...(user?.is_admin ? ([['local', '本机框架']] as const) : []),
             ] as const
@@ -358,14 +384,30 @@ function ImportModal({onClose}: {onClose(): void}) {
             <span className="mt-1 block text-xs text-slate-500">压缩包里包含 SKILL.md（skill）或 .claude-plugin/plugin.json（插件）。</span>
           </label>
         )}
-        {mode === 'github' && (
-          <TextInput
-            label="GitHub 地址"
-            required
-            placeholder="https://github.com/owner/repo/tree/main/skills/my-skill"
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
+        {mode === 'search' && (
+          <SkillSearch
+            onPick={(ref) => {
+              setMode('github');
+              void runPreview(ref);
+            }}
           />
+        )}
+        {mode === 'github' && (
+          <>
+            <TextInput
+              label="来源"
+              required
+              placeholder="https://github.com/owner/repo 或 npx skills add owner/repo --skill name"
+              hint="支持 GitHub 地址、owner/repo@skill、skills.sh 链接和 npx skills add 命令。命令只会被解析，不会执行；导入前先预览内容。"
+              value={url}
+              onChange={(e) => {
+                setUrl(e.target.value);
+                setPreview(null);
+              }}
+            />
+            {previewing && <Loading />}
+            {preview && <PreviewPanel preview={preview} onChoose={(source) => void runPreview(source)} />}
+          </>
         )}
         {mode === 'paste' && (
           <TextArea
@@ -378,16 +420,197 @@ function ImportModal({onClose}: {onClose(): void}) {
           />
         )}
         {mode === 'local' && <LocalPicker picked={picked} onPick={setPicked} onLoaded={setLocalItems} />}
-        <CategoryPicker value={categoryInput} onChange={setCategory} />
-        <Select label="可见性" value={visibility} onChange={(e) => setVisibility(e.target.value)} options={VISIBILITY_OPTIONS} />
+        {mode !== 'search' && (mode !== 'github' || previewReady) && (
+          <>
+            <CategoryPicker value={categoryInput} onChange={setCategory} />
+            <Select label="可见性" value={visibility} onChange={(e) => setVisibility(e.target.value)} options={VISIBILITY_OPTIONS} />
+          </>
+        )}
         <div className="flex justify-end gap-2">
           <Button onClick={onClose}>取消</Button>
-          <Button type="submit" variant="primary" disabled={busy}>
-            {busy ? '导入中…' : mode === 'local' && picked.size > 1 ? `导入 ${picked.size} 项` : '导入'}
-          </Button>
+          {mode !== 'search' && (
+            <Button type="submit" variant="primary" disabled={busy || previewing}>
+              {busy
+                ? '导入中…'
+                : mode === 'github'
+                  ? previewReady
+                    ? '确认导入'
+                    : '预览'
+                  : mode === 'local' && picked.size > 1
+                    ? `导入 ${picked.size} 项`
+                    : '导入'}
+            </Button>
+          )}
         </div>
       </form>
     </Modal>
+  );
+}
+
+/** Shows what a GitHub import would add, or the skills to choose from. */
+function PreviewPanel({preview, onChoose}: {preview: ImportPreview; onChoose(source: string): void}) {
+  if (!preview.url) {
+    return (
+      <div className="mb-4">
+        <p className="mb-2 text-sm text-slate-700">这个仓库里有 {preview.choices.length} 个 skill，选择一个预览：</p>
+        <ul className="max-h-72 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200">
+          {preview.choices.map((c) => (
+            <li key={c.path}>
+              <button
+                type="button"
+                onClick={() => onChoose(c.source)}
+                className="flex w-full cursor-pointer items-start gap-2 px-3 py-2 text-left hover:bg-slate-50"
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-medium text-slate-900">{c.name}</span>
+                  <span className="line-clamp-2 text-xs text-slate-600">{c.description}</span>
+                  <span className="block truncate font-mono text-xs text-slate-500">{c.path}</span>
+                </span>
+                <Icon name="chevron" size={16} className="mt-1 shrink-0 text-slate-400" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  }
+  const scripts = preview.files.filter((f) => f.script);
+  return (
+    <div className="mb-4 space-y-3 rounded-lg border border-slate-200 p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        {preview.kind && <KindBadge kind={preview.kind} />}
+        <span className="font-medium text-slate-900">{preview.name}</span>
+      </div>
+      {preview.description && <p className="text-sm text-slate-700">{preview.description}</p>}
+      <a
+        href={preview.url}
+        target="_blank"
+        rel="noreferrer"
+        className="inline-flex max-w-full cursor-pointer items-center gap-1 text-xs text-indigo-700 hover:underline"
+      >
+        <span className="truncate">{preview.url}</span>
+        <Icon name="external" size={12} className="shrink-0" />
+      </a>
+      <p className="text-xs text-slate-600">
+        {preview.commit
+          ? `已固定到提交 ${preview.commit.slice(0, 7)}，导入的就是这里看到的文件。`
+          : '仓库没有返回提交号，导入时会重新下载当前版本。'}
+      </p>
+      {scripts.length > 0 && (
+        <Notice tone="warning">
+          <span className="inline-flex items-start gap-1.5">
+            <Icon name="alert" size={16} className="mt-0.5 shrink-0" />
+            <span>包含 {scripts.length} 个脚本文件。挂载后 bot 可能会运行它们，请先确认来源可信。</span>
+          </span>
+        </Notice>
+      )}
+      {preview.notes.map((n) => (
+        <Notice key={n} tone="warning">
+          {NOTE_TEXT[n] ?? n}
+        </Notice>
+      ))}
+      <details>
+        <summary className="cursor-pointer text-sm text-slate-700">文件（{preview.files.length}）</summary>
+        <ul className="mt-2 max-h-48 overflow-y-auto font-mono text-xs">
+          {preview.files.map((f) => (
+            <li key={f.path} className={`flex justify-between gap-3 py-0.5 ${f.script ? 'text-amber-800' : 'text-slate-700'}`}>
+              <span className="truncate">
+                {f.path}
+                {f.script && ' · 脚本'}
+              </span>
+              <span className="shrink-0 text-slate-500">{f.size} B</span>
+            </li>
+          ))}
+        </ul>
+      </details>
+      {preview.manifest && (
+        <details>
+          <summary className="cursor-pointer text-sm text-slate-700">{preview.kind === 'plugin' ? 'plugin.json' : 'SKILL.md'}</summary>
+          <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap rounded bg-slate-50 p-2 text-xs text-slate-800">{preview.manifest}</pre>
+        </details>
+      )}
+    </div>
+  );
+}
+
+/** Finds open-source skills on skills.sh from a description in any language. */
+function SkillSearch({onPick}: {onPick(ref: string): void}) {
+  const {authed} = useAuth();
+  const [query, setQuery] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [found, setFound] = useState<{queries: string[]; results: SkillHit[]} | null>(null);
+
+  async function search() {
+    if (!query.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setFound(await authed<{queries: string[]; results: SkillHit[]}>('/api/extensions/search', {body: {query: query.trim()}}));
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="mb-4">
+      <div className="flex items-end gap-2">
+        <div className="min-w-0 flex-1">
+          <TextInput
+            label="想要什么样的 skill"
+            placeholder="例如：帮我审查 PR、处理 PDF 表单、React 性能优化"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void search();
+              }
+            }}
+          />
+        </div>
+        <Button variant="primary" className="mb-4 shrink-0" onClick={() => void search()} disabled={busy || !query.trim()}>
+          <Icon name="search" size={16} />
+          {busy ? '搜索中…' : '搜索'}
+        </Button>
+      </div>
+      <p className="-mt-2 mb-3 text-xs text-slate-500">在 skills.sh 开源目录中搜索；中文描述会先由后台助手转成英文关键词。</p>
+      <Notice tone="error">{error}</Notice>
+      {found && (
+        <>
+          <p className="mb-2 text-xs text-slate-500">关键词：{found.queries.join('、')}</p>
+          {found.results.length === 0 ? (
+            <p className="text-sm text-slate-600">没有找到，换个说法试试。</p>
+          ) : (
+            <ul className="max-h-80 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200">
+              {found.results.map((h) => (
+                <li key={h.ref} className="flex flex-wrap items-center gap-2 px-3 py-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-medium text-slate-900">{h.name}</div>
+                    <div className="truncate font-mono text-xs text-slate-500">{h.source}</div>
+                  </div>
+                  <span className="shrink-0 text-xs text-slate-600">{h.installs.toLocaleString()} 次安装</span>
+                  <a
+                    href={h.page_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    aria-label={`在 skills.sh 查看 ${h.name}`}
+                    className="shrink-0 cursor-pointer rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                  >
+                    <Icon name="external" size={16} />
+                  </a>
+                  <Button size="sm" onClick={() => onPick(h.ref)}>
+                    预览
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </div>
   );
 }
 

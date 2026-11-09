@@ -2,7 +2,7 @@
 
 import shutil
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Form, HTTPException, Query, Request, UploadFile, status
@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from team_bot.auth.deps import AdminUser, CurrentUser, SessionDep
 from team_bot.db import utcnow
-from team_bot.extensions import local, store
+from team_bot.extensions import local, search, sources, store
 from team_bot.extensions.service import (
     can_edit_extension,
     can_read_extension,
@@ -22,6 +22,9 @@ from team_bot.extensions.service import (
 from team_bot.models import Extension, User
 
 router = APIRouter(prefix="/api/extensions", tags=["extensions"])
+
+MAX_PREVIEW = 30_000
+"""Characters of the manifest shown in an import preview."""
 
 Visibility = Literal["private", "public"]
 Kind = Literal["skill", "plugin"]
@@ -91,9 +94,86 @@ class MetaIn(BaseModel):
 
 
 class GithubIn(MetaIn):
-    """Import from a GitHub repository or folder URL."""
+    """Import from GitHub.
+
+    ``url`` takes anything :func:`sources.parse_source` accepts: a GitHub
+    URL, ``owner/repo@skill``, a skills.sh link or an ``npx skills add``
+    command (parsed, never run).
+    """
 
     url: str = Field(min_length=1, max_length=500)
+
+
+class SourceIn(BaseModel):
+    """A GitHub source to preview, in any form :class:`GithubIn` accepts."""
+
+    source: str = Field(min_length=1, max_length=500)
+
+
+class PreviewFile(BaseModel):
+    """A file of a previewed import.
+
+    Attributes:
+        script: Looks like code the agent could run (scripts/, bin/ or a
+            script extension), so it deserves a look before importing.
+    """
+
+    path: str
+    size: int
+    script: bool
+
+
+class SkillChoice(BaseModel):
+    """One of several skills in a repository; ``source`` previews it."""
+
+    path: str
+    name: str
+    description: str
+    source: str
+
+
+class PreviewOut(BaseModel):
+    """What importing a GitHub source would add, without saving anything.
+
+    When the repository holds several skills and none was named, only
+    ``choices`` is filled. Otherwise ``url`` is pinned to the previewed
+    commit, so importing it gets exactly these files.
+    """
+
+    url: str | None = None
+    commit: str | None = None
+    kind: str | None = None
+    name: str | None = None
+    description: str | None = None
+    files: list[PreviewFile] = Field(default_factory=list)
+    manifest: str | None = None
+    notes: list[str] = Field(default_factory=list)
+    choices: list[SkillChoice] = Field(default_factory=list)
+
+
+class SearchIn(BaseModel):
+    """A need described in natural language."""
+
+    query: str = Field(min_length=1, max_length=500)
+
+
+class SkillHitOut(BaseModel):
+    """A skill found on skills.sh; ``ref`` is what the importer takes."""
+
+    source: str
+    skill: str
+    name: str
+    installs: int
+    ref: str
+    page_url: str
+    repo_url: str
+
+
+class SearchOut(BaseModel):
+    """Search results and the keyword queries that produced them."""
+
+    queries: list[str]
+    results: list[SkillHitOut]
 
 
 class LocalIn(MetaIn):
@@ -276,27 +356,125 @@ async def import_upload(
     return ext_out(session, ext, user, notes)
 
 
+_SCRIPT_SUFFIXES = {
+    ".py", ".sh", ".bash", ".zsh", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".php",
+    ".ps1", ".bat", ".cmd", ".exe", ".bin",
+}  # fmt: skip
+
+
+def _is_script(path: str) -> bool:
+    p = PurePosixPath(path)
+    return p.parts[0] in ("scripts", "bin") or p.suffix.lower() in _SCRIPT_SUFFIXES
+
+
+async def _fetch_source(request: Request, raw: str) -> tuple[bytes, str, str, str | None]:
+    """Downloads a GitHub source and picks the folder to import.
+
+    Returns:
+        ``(tarball, folder, url, commit)`` where ``url`` names the folder at
+        the commit when the tarball records one, else at the requested ref.
+
+    Raises:
+        store.ExtensionError: Bad source, failed download, unknown skill, or
+            :class:`sources.ManySkills`.
+    """
+    src = sources.parse_source(raw)
+    data = await request.app.state.github_fetcher(src.owner, src.repo, src.ref)
+    scan = sources.scan_tarball(data)
+    folder = sources.pick_folder(src, scan)
+    url = sources.source_url(src.owner, src.repo, scan.commit or src.ref, folder)
+    return data, folder, url, scan.commit
+
+
+@router.post("/import/preview", response_model=PreviewOut)
+async def preview_github(body: SourceIn, request: Request, user: CurrentUser) -> PreviewOut:
+    """Shows what importing a GitHub source would add; saves nothing.
+
+    Accepts the same sources as the GitHub import, including pasted
+    ``npx skills add`` commands. Hooks are stripped exactly as on import.
+    """
+    try:
+        data, folder, url, commit = await _fetch_source(request, body.source)
+    except sources.ManySkills as exc:
+        src = sources.parse_source(body.source)
+        return PreviewOut(
+            choices=[
+                SkillChoice(
+                    path=s.path,
+                    name=s.name,
+                    description=s.description,
+                    source=sources.source_url(src.owner, src.repo, exc.commit or src.ref, s.path),
+                )
+                for s in exc.skills
+            ]
+        )
+    except store.ExtensionError as exc:
+        raise _error(exc) from exc
+    tmp = store.staging_dir(_home(request))
+    try:
+        try:
+            root = store.extract_tar_subdir(data, folder, tmp)
+            notes = store.sanitize(root)
+            manifest = store.read_manifest(root)
+        except store.ExtensionError as exc:
+            raise _error(exc) from exc
+        name = "SKILL.md" if manifest.kind == "skill" else ".claude-plugin/plugin.json"
+        text = store.read_text(root / name) or ""
+        files = [
+            PreviewFile(path=f["path"], size=f["size"], script=_is_script(f["path"]))
+            for f in store.file_tree(root)
+        ]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return PreviewOut(
+        url=url,
+        commit=commit,
+        kind=manifest.kind,
+        name=manifest.name,
+        description=manifest.description,
+        files=files,
+        manifest=text[:MAX_PREVIEW],
+        notes=notes,
+    )
+
+
 @router.post("/import/github", response_model=ExtensionOut, status_code=status.HTTP_201_CREATED)
 async def import_github(
     body: GithubIn, request: Request, session: SessionDep, user: CurrentUser
 ) -> ExtensionOut:
-    """Imports a skill or plugin from a GitHub repository or sub-folder URL."""
+    """Imports a skill or plugin from GitHub (see :class:`GithubIn` for the forms)."""
     home = _home(request)
     try:
-        owner, repo, ref, path = store.parse_github_url(body.url)
-        data = await request.app.state.github_fetcher(owner, repo, ref)
+        data, folder, _url, _commit = await _fetch_source(request, body.url)
+        src = sources.parse_source(body.url)
     except store.ExtensionError as exc:
         raise _error(exc) from exc
+    url = sources.source_url(src.owner, src.repo, src.ref, folder)
     tmp = store.staging_dir(home)
     try:
         try:
-            root = store.extract_tar_subdir(data, path, tmp)
+            root = store.extract_tar_subdir(data, folder, tmp)
         except store.ExtensionError as exc:
             raise _error(exc) from exc
-        ext, notes = create_from_dir(session, home, root, user, body, "github", body.url.strip())
+        ext, notes = create_from_dir(session, home, root, user, body, "github", url)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return ext_out(session, ext, user, notes)
+
+
+@router.post("/search", response_model=SearchOut)
+async def search_open_skills(body: SearchIn, request: Request, user: CurrentUser) -> SearchOut:
+    """Finds open-source skills on skills.sh for a described need.
+
+    Nothing is installed; each hit's ``ref`` goes to the import preview.
+    """
+    try:
+        queries, hits = await search.find_skills(
+            request.app.state, body.query, request.app.state.skill_searcher
+        )
+    except search.SearchError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    return SearchOut(queries=queries, results=[SkillHitOut(**h) for h in hits])
 
 
 @router.post("/import/paste", response_model=ExtensionOut, status_code=status.HTTP_201_CREATED)

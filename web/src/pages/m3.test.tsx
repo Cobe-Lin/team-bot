@@ -184,3 +184,97 @@ test('env var form guesses sensitivity from the name and never shows values', as
     expect(JSON.parse(String(call![1]!.body))).toMatchObject({name: 'DB_PASSWORD', sensitive: true, project_id: null});
   });
 });
+
+const SHA = '1a2c79d4e6c4a2283dc2c614b6538cbe1ed5ca62';
+const pinned = `https://github.com/acme/tools/tree/${SHA}/skills/deploy`;
+const deployPreview = {
+  url: pinned,
+  commit: SHA,
+  kind: 'skill',
+  name: 'deploy',
+  description: 'Deploy apps',
+  files: [
+    {path: 'SKILL.md', size: 40, script: false},
+    {path: 'scripts/deploy.sh', size: 12, script: true},
+  ],
+  manifest: '---\nname: deploy\n---',
+  notes: [],
+  choices: [],
+};
+
+test('a pasted npx command is previewed, a skill chosen, then the pinned folder imported', async () => {
+  const previews: string[] = [];
+  const api = mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/extensions?scope=market': () => [200, []],
+    'GET /api/extensions/categories': () => [200, []],
+    'POST /api/extensions/import/preview': (raw) => {
+      const body = raw as {source: string};
+      previews.push(body.source);
+      if (body.source === 'npx skills add acme/tools') {
+        return [
+          200,
+          {
+            ...deployPreview,
+            url: null,
+            files: [],
+            choices: [{path: 'skills/deploy', name: 'deploy', description: 'Deploy apps', source: pinned}],
+          },
+        ];
+      }
+      return [200, deployPreview];
+    },
+    'POST /api/extensions/import/github': () => [201, {...ext, id: 4, owner_id: 1, notes: []}],
+    'GET /api/extensions/4': () => [200, {...ext, id: 4, owner_id: 1, files: []}],
+  });
+  renderAt('/skills');
+  await userEvent.click(await screen.findByRole('button', {name: '导入'}));
+  await userEvent.click(screen.getByRole('tab', {name: 'GitHub / npx'}));
+  const dialog = within(screen.getByRole('dialog'));
+  fireEvent.change(dialog.getByLabelText('来源'), {target: {value: 'npx skills add acme/tools'}});
+  expect(dialog.queryByRole('button', {name: '导入'})).not.toBeInTheDocument();
+  await userEvent.click(dialog.getByRole('button', {name: '预览'}));
+  await userEvent.click(await dialog.findByRole('button', {name: /deploy/}));
+  expect(await dialog.findByText(/已固定到提交 1a2c79d/)).toBeInTheDocument();
+  expect(dialog.getByText(/包含 1 个脚本文件/)).toBeInTheDocument();
+  expect(previews).toEqual(['npx skills add acme/tools', pinned]);
+  expect(api.mock.calls.some(([u]) => u === '/api/extensions/import/github')).toBe(false);
+
+  await userEvent.click(dialog.getByRole('button', {name: '确认导入'}));
+  await waitFor(() => {
+    const call = api.mock.calls.find(([u]) => u === '/api/extensions/import/github');
+    expect(JSON.parse(String(call![1]!.body))).toMatchObject({url: pinned});
+  });
+});
+
+test('searching open-source skills previews a hit', async () => {
+  const hit = {
+    source: 'acme/tools',
+    skill: 'deploy',
+    name: 'deploy',
+    installs: 1234,
+    ref: 'acme/tools@deploy',
+    page_url: 'https://skills.sh/acme/tools/deploy',
+    repo_url: 'https://github.com/acme/tools',
+  };
+  const api = mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/extensions?scope=market': () => [200, []],
+    'GET /api/extensions/categories': () => [200, []],
+    'POST /api/extensions/search': () => [200, {queries: ['deploy'], results: [hit]}],
+    'POST /api/extensions/import/preview': () => [200, deployPreview],
+  });
+  renderAt('/skills');
+  await userEvent.click(await screen.findByRole('button', {name: '导入'}));
+  await userEvent.click(screen.getByRole('tab', {name: '查找开源'}));
+  const dialog = within(screen.getByRole('dialog'));
+  await userEvent.type(dialog.getByLabelText('想要什么样的 skill'), '帮我部署应用{Enter}');
+  expect(await dialog.findByText('1,234 次安装')).toBeInTheDocument();
+  expect(dialog.getByRole('link', {name: '在 skills.sh 查看 deploy'})).toHaveAttribute('href', hit.page_url);
+  await userEvent.click(dialog.getByRole('button', {name: '预览'}));
+  expect(await dialog.findByRole('button', {name: '确认导入'})).toBeInTheDocument();
+  expect(screen.getByRole('tab', {name: 'GitHub / npx'})).toHaveAttribute('aria-selected', 'true');
+  expect(dialog.getByLabelText('来源')).toHaveValue('acme/tools@deploy');
+  const call = api.mock.calls.find(([u]) => u === '/api/extensions/import/preview');
+  expect(JSON.parse(String(call![1]!.body))).toEqual({source: 'acme/tools@deploy'});
+});

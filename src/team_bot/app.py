@@ -31,6 +31,7 @@ from team_bot.danger.routes import router as danger_router
 from team_bot.db import make_engine, make_session_factory
 from team_bot.drafts.routes import router as drafts_router
 from team_bot.envvars.routes import router as env_router
+from team_bot.extensions import search as ext_search
 from team_bot.extensions import store as ext_store
 from team_bot.extensions.jobs import SkillJobRunner
 from team_bot.extensions.jobs import router as skill_jobs_router
@@ -131,6 +132,7 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
     app.state.server_logins = {}
     app.state.cloner = Cloner(app.state)
     app.state.github_fetcher = ext_store.fetch_github_tarball
+    app.state.skill_searcher = ext_search.search_skills_sh
     app.state.hub.listeners.append(app.state.pusher.on_message)
     app.state.runner.approver_factory = app.state.broker.approver
     app.state.runner.mcp_factory = lambda run: mcp_specs(app.state, run)
