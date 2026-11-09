@@ -1,0 +1,33 @@
+web/src/components/Shell.tsx
+  s_91539652c6fb69::t_f5a745a358e6e6 23
+web/src/pages/harness-install.test.tsx
+  s_91539652c6fb69::t_f5a745a358e6e6 115
+docs/design.md
+  s_91539652c6fb69::t_f5a745a358e6e6 85
+web/src/pages/AdminSettingsPage.tsx
+  s_91539652c6fb69::t_f5a745a358e6e6 77
+src/team_bot/cli.py
+  s_91539652c6fb69::t_f5a745a358e6e6 175
+README.md
+  s_91539652c6fb69::t_f5a745a358e6e6 29
+scripts/install.sh
+  s_91539652c6fb69::t_f5a745a358e6e6 48
+web/src/components/HarnessList.tsx
+  s_91539652c6fb69::t_f5a745a358e6e6 205,208,232
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "acdbf9ccebaa1f6f8c56236602e38a6beaeba487",
+  "prompts": {},
+  "sessions": {
+    "s_91539652c6fb69": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "99f5fd49-9ce6-44ab-aa2a-b86b213b575b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
