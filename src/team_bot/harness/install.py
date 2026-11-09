@@ -22,10 +22,13 @@ class Recipe:
     Attributes:
         argv: Command run to install it.
         login: What the user still has to do once it is installed.
+        unusable: Why the CLI can still be missing after a clean install,
+            when that is not just the npm PATH (e.g. a desktop app it needs).
     """
 
     argv: tuple[str, ...]
     login: str
+    unusable: str | None = None
 
     @property
     def command(self) -> str:
@@ -33,8 +36,8 @@ class Recipe:
         return shlex.join(self.argv)
 
 
-def _npm(package: str, login: str) -> Recipe:
-    return Recipe(("npm", "install", "-g", package), login)
+def _npm(package: str, login: str, unusable: str | None = None) -> Recipe:
+    return Recipe(("npm", "install", "-g", package), login, unusable)
 
 
 RECIPES: dict[str, Recipe] = {
@@ -62,7 +65,13 @@ RECIPES: dict[str, Recipe] = {
         "@tencent-ai/codebuddy-code",
         "在服务器终端运行一次 codebuddy，用 WorkBuddy 同一账号登录。",
     ),
-    "zcode": _npm("zcode-acp-server", "复用 ZCode 桌面端的登录：先安装并登录 ZCode 桌面端。"),
+    "zcode": _npm(
+        "zcode-acp-server",
+        "复用 ZCode 桌面端的登录：先安装并登录 ZCode 桌面端。",
+        "zcode-acp-server 已装好，但它还要用 ZCode 桌面端自带的 CLI（zcode.cjs）和登录，"
+        "服务器上没找到。请在这台机器上安装并登录 ZCode 桌面端；没有图形界面的服务器，"
+        "把 zcode.cjs 的路径写进环境变量 ZCODE_BIN 后重启 team-bot。",
+    ),
 }
 """Install recipes by harness name. Harnesses missing here have none."""
 
@@ -198,7 +207,8 @@ class Installer:
         info = next((h for h in harnesses if h["name"] == job.name), None)
         if info and not info["available"]:
             job.fail(
-                "安装命令已完成，但 team-bot 仍找不到这个 CLI，"
+                recipe.unusable
+                or "安装命令已完成，但 team-bot 仍找不到这个 CLI，"
                 "可能 npm 全局目录不在服务器的 PATH 中。把它加入 PATH 后重启 team-bot。"
             )
             return

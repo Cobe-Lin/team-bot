@@ -11,6 +11,7 @@ ACP has no system-prompt field.
 import asyncio
 import contextlib
 import logging
+import os
 import re
 import shlex
 import shutil
@@ -61,7 +62,10 @@ CODEBUDDY_HINT = (
     "安装 CodeBuddy Code：npm i -g @tencent-ai/codebuddy-code，"
     "再运行一次 codebuddy 用 WorkBuddy 同一账号登录"
 )
-ZCODE_HINT = "安装 ZCode ACP 桥：npm i -g zcode-acp-server（会复用 ZCode 桌面端的登录）"
+ZCODE_HINT = (
+    "安装 ZCode ACP 桥：npm i -g zcode-acp-server。它还要用 ZCode 桌面端自带的 CLI 和登录；"
+    "没有桌面端的服务器上，把 ZCode 的 zcode.cjs 路径写进环境变量 ZCODE_BIN 后重启 team-bot"
+)
 
 
 _INIT_PARAMS = {
@@ -75,7 +79,15 @@ _INIT_PARAMS = {
 
 
 def _zcode_version_cmd() -> str:
-    """Prefers ``zcode`` on PATH, else the CLI bundled with ZCode.app."""
+    """Finds the ZCode CLI the way the bridge does.
+
+    Order: ``ZCODE_BIN``, then ``zcode`` on PATH, then the CLI bundled with
+    ZCode.app. A ``.cjs``/``.js`` file runs through ``node``.
+    """
+    custom = os.environ.get("ZCODE_BIN", "").strip()
+    if custom:
+        run = "node " if custom.endswith((".cjs", ".js")) else ""
+        return f"{run}{shlex.quote(custom)} --version"
     if shutil.which("zcode") is None and ZCODE_BUNDLED.is_file() and shutil.which("node"):
         return f"node {shlex.quote(str(ZCODE_BUNDLED))} --version"
     return "zcode --version"

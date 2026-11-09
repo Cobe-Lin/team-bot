@@ -72,6 +72,13 @@ def test_failed_install_explains_why(client, alice):
     client.post("/api/harnesses/fake/install", headers=alice)
     assert "PATH" in _wait(client, alice)["error"]
 
+    # A recipe that knows the real reason (a desktop app it needs) says that instead.
+    client.app.state.installer = Installer(
+        {"fake": Recipe((sys.executable, "-c", "pass"), "login", "还需要桌面端")}
+    )
+    client.post("/api/harnesses/fake/install", headers=alice)
+    assert _wait(client, alice)["error"] == "还需要桌面端"
+
 
 def test_missing_npm_asks_for_node(client, alice, monkeypatch):
     _setup(client, ["npm", "install", "-g", "x"])

@@ -345,10 +345,22 @@ def test_zcode_falls_back_to_the_desktop_app_cli(monkeypatch, tmp_path):
 
     bundled = tmp_path / "zcode.cjs"
     bundled.write_text("")
+    monkeypatch.delenv("ZCODE_BIN", raising=False)
     monkeypatch.setattr(acp, "ZCODE_BUNDLED", bundled)
     monkeypatch.setattr(acp.shutil, "which", lambda b: None if b == "zcode" else f"/bin/{b}")
     zcode = next(d for d in acp.known_acp_drivers() if d.name == "zcode")
     assert zcode.version_argv == ["node", str(bundled), "--version"]
+
+
+def test_zcode_honors_zcode_bin(monkeypatch):
+    from team_bot.harness import acp
+
+    monkeypatch.setenv("ZCODE_BIN", "/opt/ZCode/resources/glm/zcode.cjs")
+    zcode = next(d for d in acp.known_acp_drivers() if d.name == "zcode")
+    assert zcode.version_argv == ["node", "/opt/ZCode/resources/glm/zcode.cjs", "--version"]
+    monkeypatch.setenv("ZCODE_BIN", "/usr/local/bin/zcode")
+    zcode = next(d for d in acp.known_acp_drivers() if d.name == "zcode")
+    assert zcode.version_argv == ["/usr/local/bin/zcode", "--version"]
 
 
 def test_parse_help_catalog():
