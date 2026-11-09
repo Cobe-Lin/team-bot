@@ -1,0 +1,23 @@
+src/team_bot/harness/claude.py
+  s_91539652c6fb69::t_1e159db450c101 137-140
+src/team_bot/accounts/cli.py
+  s_91539652c6fb69::t_1e159db450c101 79
+tests/test_accounts.py
+  s_91539652c6fb69::t_3746cd7a864783 253-265
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9f0db4742d427f64a47715db0f3041dbd75da735",
+  "prompts": {},
+  "sessions": {
+    "s_91539652c6fb69": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "99f5fd49-9ce6-44ab-aa2a-b86b213b575b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
