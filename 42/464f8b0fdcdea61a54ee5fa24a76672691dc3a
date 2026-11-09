@@ -1,0 +1,79 @@
+src/team_bot/bots/routes.py
+  s_91539652c6fb69::t_696ea49e17db9c 28
+  s_91539652c6fb69::t_7d9af51e238a3e 304
+  s_91539652c6fb69::t_5c7722a6dee1e0 83,111,168,221,303,305-314,318-321,392,506-507
+  s_91539652c6fb69::t_ff0ac58838de61 315-317
+web/src/pages/BotEditorPage.tsx
+  s_91539652c6fb69::t_778c992727be0d 12,34,57,82,128,676-681
+tests/test_env_groups.py
+  s_91539652c6fb69::t_f614be8566b457 1-64,68,77-106
+  s_91539652c6fb69::t_d65004f13ff968 69-76
+  s_91539652c6fb69::t_9faa240b01cd5e 65-67
+web/src/dotenv.test.ts
+  s_91539652c6fb69::t_9f5bb05c8f097a 1-38,45
+  s_91539652c6fb69::t_f1d4ccb2404ab8 39-44
+web/src/pages/m7.test.tsx
+  s_91539652c6fb69::t_750b4808305c95 156
+src/team_bot/tools/registry.py
+  s_91539652c6fb69::t_dd71bf1b4fcdde 26
+  s_91539652c6fb69::t_5d3c8511794f0e 95-102
+  s_91539652c6fb69::t_308b925f7205fb 29
+src/team_bot/chats/context.py
+  s_91539652c6fb69::t_5d3c8511794f0e 134
+  s_91539652c6fb69::t_3a9a0ab1328364 18,20
+src/team_bot/models/envvar.py
+  s_91539652c6fb69::t_6705f0441e5c28 22-23,37
+src/team_bot/chats/routes.py
+  s_91539652c6fb69::t_3892846de97763 39,463-467
+  s_91539652c6fb69::t_3ca4e9d42c0501 84-90,96,137,243,444,453,460-462,468-484
+  s_91539652c6fb69::t_ddc693f36f1c7d 485-486
+web/src/types.ts
+  s_91539652c6fb69::t_6055a81fc34e4b 105-106,174-175,259-264,276-277
+web/src/components/EnvBindingPicker.tsx
+  s_91539652c6fb69::t_22b0f30734698e 1-31,33-34,36-78,82-90
+  s_91539652c6fb69::t_ff0ac58838de61 35,79-81
+  s_91539652c6fb69::t_89b8626f2f0e40 32
+src/team_bot/envvars/service.py
+  s_91539652c6fb69::t_5d3c8511794f0e 6-7,10,43-84
+src/team_bot/models/bot.py
+  s_91539652c6fb69::t_6ea1c0d415abcc 30-31,62
+src/team_bot/migrations/versions/0020_env_groups.py
+  s_91539652c6fb69::t_f9a33f7f889fb0 22
+  s_91539652c6fb69::t_6705f0441e5c28 1-21,23-35
+web/src/pages/EnvVarsPage.tsx
+  s_91539652c6fb69::t_c5548f57e7daa1 4,8-11,15,17-21,24,26-49,55,57,59,71-78,84-92,98,100-135,141,149-156,161-188,193,199,210,216,224,229,262-263,282-314,316-330,332-338,340-397,399-411,414-423,425-435,437-446,449-450
+  s_91539652c6fb69::t_9f5bb05c8f097a 315,331,339
+  s_91539652c6fb69::t_6b39af87eb041e 22-23,25,398,412-413,424
+  s_91539652c6fb69::t_40d614c3ab94cb 436
+  s_91539652c6fb69::t_d3d2c13d079aaa 447-448
+web/src/pages/GroupChat.tsx
+  s_91539652c6fb69::t_08f14722e2ef7d 201-202,204,212-217,270-291
+  s_91539652c6fb69::t_6aea9d368527db 7,13,363
+src/team_bot/envvars/routes.py
+  s_91539652c6fb69::t_f9a33f7f889fb0 14,36,52-84,96,110,163,170-228,241-242
+web/src/dotenv.ts
+  s_91539652c6fb69::t_f1d4ccb2404ab8 59-60
+  s_91539652c6fb69::t_6055a81fc34e4b 1-58,61-92
+src/team_bot/models/chat.py
+  s_91539652c6fb69::t_6ea1c0d415abcc 52-53,87
+web/src/pages/envgroups.test.tsx
+  s_91539652c6fb69::t_1f55943d74bbf7 2-19,21-40,42-77
+  s_91539652c6fb69::t_6b39af87eb041e 41
+  s_91539652c6fb69::t_17628dd5abcf08 1,20
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "42464f8b0fdcdea61a54ee5fa24a76672691dc3a",
+  "prompts": {},
+  "sessions": {
+    "s_91539652c6fb69": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "99f5fd49-9ce6-44ab-aa2a-b86b213b575b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
