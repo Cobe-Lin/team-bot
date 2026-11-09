@@ -240,13 +240,13 @@ test('the bot editor lists only enabled skills and adds more from a picker', asy
     },
   });
   renderAt('/bots/8');
-  const list = await screen.findByRole('list', {name: '已启用的 Skill 与插件'});
+  const list = await screen.findByRole('list', {name: '已启用的Skill'});
   expect(list).toHaveTextContent('review');
   expect(screen.queryByText('billing')).not.toBeInTheDocument();
 
-  await userEvent.click(screen.getByRole('button', {name: '添加'}));
+  await userEvent.click(screen.getByRole('button', {name: '添加Skill'}));
   expect(screen.queryByRole('button', {name: '添加 review'})).not.toBeInTheDocument();
-  await userEvent.type(screen.getByLabelText('搜索 Skill 与插件'), '账单');
+  await userEvent.type(screen.getByLabelText('搜索Skill'), '账单');
   expect(screen.queryByRole('button', {name: '添加 notes'})).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', {name: '添加 billing'}));
   expect(list).toHaveTextContent('billing');
@@ -255,6 +255,56 @@ test('the bot editor lists only enabled skills and adds more from a picker', asy
 
   await userEvent.click(screen.getByRole('button', {name: '保存'}));
   await waitFor(() => expect(patched.extension_ids).toEqual([2]));
+});
+
+test('plugins the harness cannot load are disabled and dropped on a harness switch', async () => {
+  let patched: Record<string, unknown> = {};
+  const plugin = {
+    id: 5,
+    owner_id: 1,
+    owner_name: 'Alice',
+    kind: 'plugin',
+    name: 'reviewers',
+    title: 'reviewers',
+    description: '评审子代理',
+    category: '',
+    visibility: 'private',
+    source: 'bot',
+    source_url: null,
+    components: {agents: 2},
+    harnesses: ['claude', 'codebuddy'],
+  };
+  const mine = {
+    ...bot,
+    id: 9,
+    harness: 'claude',
+    is_owner: true,
+    can_edit: true,
+    owner_id: 1,
+    env_var_ids: [],
+    has_api_key: false,
+    extensions: [{id: 5, kind: 'plugin', name: 'reviewers', title: 'reviewers'}],
+  };
+  mockApi({
+    ...common,
+    'GET /api/harnesses': () => [200, [...harnesses, {...harnesses[0], name: 'codex', label: 'Codex'}]],
+    'GET /api/extensions?scope=all': () => [200, [plugin]],
+    'GET /api/bots/9': () => [200, mine],
+    'PATCH /api/bots/9': (body) => {
+      patched = body as Record<string, unknown>;
+      return [200, mine];
+    },
+  });
+  renderAt('/bots/9');
+  const list = await screen.findByRole('list', {name: '已启用的插件'});
+  expect(list).toHaveTextContent('reviewers');
+  await userEvent.selectOptions(screen.getByLabelText('Harness'), 'codex');
+  expect(screen.queryByRole('list', {name: '已启用的插件'})).not.toBeInTheDocument();
+  expect(screen.getByText(/codex 不能加载插件 reviewers/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', {name: '添加插件'}));
+  expect(screen.getByRole('button', {name: '添加 reviewers'})).toBeDisabled();
+  await userEvent.click(screen.getByRole('button', {name: '保存'}));
+  await waitFor(() => expect(patched.extension_ids).toEqual([]));
 });
 
 test('the 后台助手 only shows its runtime', async () => {

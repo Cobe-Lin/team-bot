@@ -330,6 +330,13 @@ async def get_bot(state, run, args: dict) -> str:
         )
 
 
+def _harness_note(ext_kind: str, parts: dict | None) -> str:
+    from team_bot.extensions import compat
+
+    only = compat.supported_harnesses(ext_kind, parts)
+    return f"（仅 {'/'.join(only)} 可用）" if only else ""
+
+
 @tool("list_extensions")
 async def list_extensions(state, run, args: dict) -> str:
     """Lists skills and plugins the human who started the turn can mount."""
@@ -340,11 +347,214 @@ async def list_extensions(state, run, args: dict) -> str:
         exts = session.scalars(select(Extension).where(visible).order_by(Extension.id))
         lines = [
             f"- id={e.id} [{'插件' if e.kind == 'plugin' else 'Skill'}] {e.name}"
+            + _harness_note(e.kind, e.components)
             + (f"：{e.description[:200]}" if e.description else "")
             + ("（发起人自己的）" if e.owner_id == run.trigger_user_id else "")
             for e in exts
         ]
     return "\n".join(lines) if lines else "暂无可用的 Skill 或插件"
+
+
+_PARTS = {
+    "skills": "Skill",
+    "commands": "命令",
+    "agents": "子代理",
+    "mcp_stdio": "本地 MCP",
+    "mcp_remote": "远程 MCP",
+    "lsp": "LSP",
+    "hooks": "hooks",
+}
+
+
+def _parts_text(parts: dict | None) -> str:
+    return "、".join(f"{_PARTS.get(k, k)} {v}" for k, v in (parts or {}).items()) or "无"
+
+
+@tool("search_skills")
+async def search_skills(state, run, args: dict) -> str:
+    """Finds open-source skills on skills.sh for a described need."""
+    from team_bot.extensions import search
+
+    query = str(args.get("query") or "").strip()[:500]
+    if not query:
+        raise ToolError("需要 query：用一句话描述要找的能力")
+    try:
+        queries, hits = await search.find_skills(state, query, state.skill_searcher)
+    except search.SearchError as exc:
+        raise ToolError(f"搜索失败：{exc}") from exc
+    if not hits:
+        return f"没有找到匹配的 Skill（搜索词：{'、'.join(queries)}）"
+    lines = [f"搜索词：{'、'.join(queries)}"] + [
+        f"- {h['name']}（{h['installs']} 次安装）source={h['ref']} 页面：{h['page_url']}"
+        for h in hits
+    ]
+    return "\n".join(lines)
+
+
+async def _preview(state, source: str):
+    from team_bot.extensions import store
+    from team_bot.extensions.routes import preview_source
+
+    source = source.strip()
+    if not source or len(source) > 500:
+        raise ToolError("需要 source：GitHub 地址、owner/repo@skill、npm 包名或 npx 命令")
+    try:
+        return await preview_source(state, source)
+    except store.ExtensionError as exc:
+        raise ToolError(f"无法读取 {source}：{exc}") from exc
+
+
+def _choices_text(preview) -> str:
+    lines = ["这个来源里有多个 Skill / 插件，请选一个，用它的 source 再调用："]
+    lines += [
+        f"- [{'插件' if c.kind == 'plugin' else 'Skill'}] {c.name}：{c.description[:150]}"
+        f" source={c.source}"
+        for c in preview.choices
+    ]
+    return "\n".join(lines)
+
+
+def _installed_same(state, run, kind: str, name: str) -> str:
+    with state.session_factory() as session:
+        visible = Extension.visibility == "public"
+        if run.trigger_user_id is not None:
+            visible = or_(visible, Extension.owner_id == run.trigger_user_id)
+        same = session.scalars(
+            select(Extension).where(visible, Extension.kind == kind, Extension.name == name)
+        ).all()
+    return "、".join(f"id={e.id}" for e in same)
+
+
+@tool("preview_extension")
+async def preview_extension(state, run, args: dict) -> str:
+    """Shows what installing a skill or plugin source would add; installs nothing."""
+    p = await _preview(state, str(args.get("source") or ""))
+    if p.choices:
+        return _choices_text(p)
+    scripts = [f.path for f in p.files if f.script]
+    same = _installed_same(state, run, p.kind or "", p.name or "")
+    lines = [
+        f"类型：{'插件' if p.kind == 'plugin' else 'Skill'}",
+        f"名称：{p.name}",
+        f"描述：{p.description}",
+        f"来源（已固定版本）：{p.source}",
+        f"页面：{p.url}",
+        f"内容：{_parts_text(p.components)}",
+        "可用 harness：" + ("全部" if p.harnesses is None else "、".join(p.harnesses)),
+        f"文件 {len(p.files)} 个" + (f"，其中脚本：{', '.join(scripts[:20])}" if scripts else ""),
+    ]
+    if same:
+        lines.append(f"注意：系统里已经有同名的{p.kind}（{same}）")
+    lines += [f"提示：{n}" for n in p.notes]
+    if p.manifest:
+        lines += ["清单内容（节选）：", p.manifest[:3000]]
+    return "\n".join(lines)
+
+
+def _meta_args(args: dict) -> dict:
+    category = str(args.get("category") or "").strip()[:40] or "其他"
+    visibility = args.get("visibility") or "public"
+    if visibility not in ("public", "private"):
+        raise ToolError("visibility 只能是 public 或 private")
+    return {"category": category, "visibility": visibility}
+
+
+@tool("install_extension")
+async def install_extension(state, run, args: dict) -> str:
+    """Posts a card that installs a skill or plugin from GitHub or npm on confirm."""
+    p = await _preview(state, str(args.get("source") or ""))
+    if p.choices:
+        return _choices_text(p)
+    data = {
+        "mode": "install",
+        "source": p.source,
+        "url": p.url,
+        "kind": p.kind,
+        "name": p.name,
+        "description": (p.description or "")[:1000],
+        "components": p.components,
+        "harnesses": p.harnesses,
+        "scripts": [f.path for f in p.files if f.script][:50],
+        "notes": p.notes,
+    } | _meta_args(args)
+    _post_draft(state, run, "extension", data)
+    return _DRAFT_REPLY
+
+
+#: Limits for a folder a bot hands over with ``create_extension``.
+DRAFT_DIR_MAX = 50 * 1024 * 1024
+DRAFT_DIR_FILES = 2000
+_SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv"}
+
+
+def drafts_root(home: Path) -> Path:
+    """Where folders proposed by ``create_extension`` wait for confirmation."""
+    return home / "drafts" / "extensions"
+
+
+def _copy_folder(src: Path, dest: Path) -> None:
+    """Copies regular files of ``src`` (no symlinks, no VCS or dependency folders)."""
+    total = count = 0
+    for path in sorted(src.rglob("*")):
+        rel = path.relative_to(src)
+        if any(part in _SKIP_DIRS for part in rel.parts) or path.is_symlink():
+            continue
+        if not path.is_file():
+            continue
+        total += path.stat().st_size
+        count += 1
+        if total > DRAFT_DIR_MAX or count > DRAFT_DIR_FILES:
+            raise ToolError("目录太大（上限 50MB / 2000 个文件）")
+        target = dest / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, target)
+
+
+def _workspace_dir(run, raw: str) -> Path:
+    roots = [Path(r).resolve() for r in (run.context.cwd, *run.context.writable_roots)]
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        path = Path(run.context.cwd) / path
+    path = path.resolve()
+    if not any(path.is_relative_to(root) for root in roots):
+        raise ToolError("只能使用工作目录里的文件夹")
+    if not path.is_dir():
+        raise ToolError(f"文件夹不存在：{raw}")
+    return path
+
+
+@tool("create_extension")
+async def create_extension(state, run, args: dict) -> str:
+    """Posts a card that adds a skill or plugin written in the workspace on confirm."""
+    from team_bot.extensions import compat, store
+    from team_bot.extensions.routes import is_script
+
+    src = _workspace_dir(run, str(args.get("path") or ""))
+    meta = _meta_args(args)
+    token = uuid.uuid4().hex
+    dest = drafts_root(state.settings.home) / token
+    try:
+        _copy_folder(src, dest)
+        manifest = store.read_manifest(dest)
+        parts = compat.components(dest, manifest.kind)
+    except store.ExtensionError as exc:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise ToolError(f"不是有效的 Skill 或插件：{exc}") from exc
+    except ToolError:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise
+    data = {
+        "mode": "create",
+        "staged": token,
+        "kind": manifest.kind,
+        "name": manifest.name,
+        "description": manifest.description[:1000],
+        "components": parts,
+        "harnesses": compat.supported_harnesses(manifest.kind, parts),
+        "scripts": [f["path"] for f in store.file_tree(dest) if is_script(f["path"])][:50],
+    } | meta
+    _post_draft(state, run, "extension", data)
+    return _DRAFT_REPLY
 
 
 def _schedule_line(schedule, owner_name: str) -> str:

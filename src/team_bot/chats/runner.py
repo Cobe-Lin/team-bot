@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from team_bot.chats.context import TurnContext, build_context
 from team_bot.chats.service import broadcast_update, member_user_ids, post_message, sender_name
 from team_bot.chats.worktree import WorktreeError
+from team_bot.extensions.compat import NATIVE_PLUGIN_HARNESSES
 from team_bot.harness.base import (
     Approver,
     McpServerSpec,
@@ -500,8 +501,9 @@ class ChatRunner:
             self._finish(session, reply, "error", meta, error=f"未知的 harness：{harness}")
             return
         ctx = run.context
-        # Claude Code loads skills/plugins natively; other CLIs get a listing.
-        native = harness == "claude"
+        # Claude Code and CodeBuddy load skills/plugins natively; other CLIs get
+        # a listing of skills and commands plus the plugins' local MCP servers.
+        native = harness in NATIVE_PLUGIN_HARNESSES
         prompt_text = ctx.system_prompt
         if not native and ctx.skills_prompt:
             prompt_text = f"{prompt_text}\n\n{ctx.skills_prompt}"
@@ -513,7 +515,7 @@ class ChatRunner:
             effort=effort,
             resume=ctx.resume,
             env=ctx.env,
-            mcp=self.mcp_factory(run),
+            mcp=self.mcp_factory(run) + ([] if native else ctx.plugin_mcp),
             writable_roots=ctx.writable_roots,
             plugins=ctx.plugins if native else [],
             history=history,

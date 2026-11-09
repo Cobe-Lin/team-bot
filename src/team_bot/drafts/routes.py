@@ -1,5 +1,6 @@
 """Draft cards posted by preset bots, confirmed or discarded by humans."""
 
+import shutil
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Request, status
@@ -9,6 +10,8 @@ from sqlalchemy.orm import Session
 from team_bot.auth.deps import CurrentUser, SessionDep
 from team_bot.bots.routes import BotIn, BotPatch, create_bot, update_bot
 from team_bot.chats.service import broadcast_update, get_membership, message_dict
+from team_bot.extensions import compat, store
+from team_bot.extensions.routes import MetaIn, create_from_dir, install_source
 from team_bot.extensions.service import can_read_extension
 from team_bot.models import Bot, Extension, Message, User
 from team_bot.schedules.routes import ScheduleIn, create_schedule
@@ -60,6 +63,20 @@ class BotDraft(BaseModel):
     schedules: Annotated[list[ScheduleDraft], Field(max_length=20)] | None = None
 
 
+class ExtensionDraft(MetaIn):
+    """A skill or plugin the Skill Bot proposes to add.
+
+    ``mode`` ``install`` downloads the pinned GitHub or npm ``source``;
+    ``create`` takes the folder the bot staged under ``staged``.
+    """
+
+    mode: Literal["install", "create"]
+    source: str | None = None
+    staged: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")] | None = None
+    kind: str | None = None
+    name: str | None = None
+
+
 class ConfirmIn(BaseModel):
     """Optional edits the human made to the draft before confirming."""
 
@@ -84,24 +101,34 @@ def _settle(request: Request, session: Session, msg: Message, user: User, **fiel
 
 
 @router.post("/{message_id}/confirm")
-def confirm(
+async def confirm(
     message_id: int, body: ConfirmIn, request: Request, session: SessionDep, user: CurrentUser
 ) -> dict:
-    """Creates (or updates) the drafted bot, then its drafted schedules.
+    """Applies a draft card: a bot (with its schedules) or a skill or plugin.
 
-    Schedules are validated with the rest of the draft before anything is
+    For bot drafts, schedules are validated with the rest of the draft before anything is
     written, and deliver to the confirming user's DM with the bot.
     """
     msg = _pending_draft(session, message_id, user)
+    if msg.meta.get("draft_type") == "extension":
+        return await _confirm_extension(msg, body, request, session, user)
     data = {**msg.meta.get("data", {}), **(body.data or {})}
     try:
         if msg.meta.get("draft_type") != "bot":
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid_draft")
         draft = BotDraft.model_validate(data)
+        harness = draft.harness
+        if harness is None and draft.bot_id is not None:
+            target = session.get(Bot, draft.bot_id)
+            harness = target.harness if target else None
+        harness = harness or "claude"
+        # Plugins the harness cannot load are dropped rather than failing the card.
         readable = [
             i
             for i in draft.extension_ids or []
-            if (e := session.get(Extension, i)) and can_read_extension(e, user)
+            if (e := session.get(Extension, i))
+            and can_read_extension(e, user)
+            and compat.compatible(e.kind, e.components, harness)
         ]
         if draft.bot_id is not None:
             result = _apply_update(draft, readable, request, session, user)
@@ -147,8 +174,67 @@ def _apply_update(
     return update_bot(draft.bot_id, BotPatch(**fields), request, session, user)
 
 
+def _staged_dir(request: Request, draft: ExtensionDraft):
+    from team_bot.tools.registry import drafts_root
+
+    return drafts_root(request.app.state.settings.home) / (draft.staged or "")
+
+
+async def _confirm_extension(
+    msg: Message, body: ConfirmIn, request: Request, session: Session, user: User
+) -> dict:
+    """Installs or creates the drafted skill or plugin, owned by the confirmer.
+
+    Only market metadata (category, visibility) may be changed on the card;
+    what gets installed is fixed by the bot's draft.
+    """
+    data = dict(msg.meta.get("data", {}))
+    edits = body.data or {}
+    if edits.get("category"):
+        data["category"] = edits["category"]
+    data["visibility"] = body.visibility
+    try:
+        draft = ExtensionDraft.model_validate(data)
+    except ValidationError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid_draft") from exc
+    meta = MetaIn(category=draft.category, visibility=draft.visibility)
+    if draft.mode == "install":
+        if not draft.source:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid_draft")
+        try:
+            ext, notes = await install_source(request.app.state, session, user, draft.source, meta)
+        except store.ExtensionError as exc:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    else:
+        staged = _staged_dir(request, draft)
+        if not draft.staged or not staged.is_dir():
+            raise HTTPException(status.HTTP_410_GONE, "draft_files_missing")
+        try:
+            ext, notes = create_from_dir(
+                session, request.app.state.settings.home, staged, user, meta, "bot"
+            )
+        finally:
+            shutil.rmtree(staged, ignore_errors=True)
+    session.refresh(msg)
+    return _settle(
+        request,
+        session,
+        msg,
+        user,
+        status="confirmed",
+        result_id=ext.id,
+        data={**data, "installed_notes": notes},
+    )
+
+
 @router.post("/{message_id}/discard")
 def discard(message_id: int, request: Request, session: SessionDep, user: CurrentUser) -> dict:
-    """Marks a draft as discarded."""
+    """Marks a draft as discarded and drops files staged for it."""
     msg = _pending_draft(session, message_id, user)
+    if msg.meta.get("draft_type") == "extension" and msg.meta.get("data", {}).get("staged"):
+        try:
+            draft = ExtensionDraft.model_validate(msg.meta["data"])
+            shutil.rmtree(_staged_dir(request, draft), ignore_errors=True)
+        except ValidationError:
+            pass
     return _settle(request, session, msg, user, status="discarded")

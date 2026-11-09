@@ -9,7 +9,8 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from team_bot.extensions import store
+from team_bot.extensions import compat, store
+from team_bot.harness.base import McpServerSpec
 from team_bot.models import Bot, Extension, User
 from team_bot.presets import preset_plugins
 
@@ -26,11 +27,17 @@ def can_edit_extension(ext: Extension, user: User) -> bool:
     return ext.owner_id == user.id or (ext.is_preset and user.is_admin)
 
 
+def refresh_components(home: Path, ext: Extension) -> None:
+    """Re-reads what the installed extension contains (see :mod:`compat`)."""
+    ext.components = compat.components(store.extension_dir(home, ext.id), ext.kind)
+
+
 def seed_extension_presets(session: Session, home: Path) -> None:
     """Installs bundled plugins (e.g. skill-creator) that are missing.
 
     Files of existing presets are refreshed from the package on every start so
-    upgrades ship new versions; metadata edits by admins are kept.
+    upgrades ship new versions; metadata edits by admins are kept. Extensions
+    installed before components were recorded are scanned here too.
     """
     existing = {
         e.preset_key: e
@@ -53,6 +60,9 @@ def seed_extension_presets(session: Session, home: Path) -> None:
             session.add(ext)
             session.flush()
         store.install(path, home, ext.id)
+        refresh_components(home, ext)
+    for ext in session.scalars(select(Extension).where(Extension.components.is_(None))):
+        refresh_components(home, ext)
     session.commit()
 
 
@@ -79,6 +89,7 @@ def copy_extension(session: Session, home: Path, ext: Extension, user: User) -> 
     session.add(copy)
     session.flush()
     store.install(store.extension_dir(home, ext.id), home, copy.id)
+    copy.components = ext.components
     return copy
 
 
@@ -143,12 +154,23 @@ def plugin_dirs(home: Path, exts: list[Extension]) -> list[str]:
     return dirs
 
 
+def plugin_mcp(home: Path, exts: list[Extension], env: dict[str, str]) -> list[McpServerSpec]:
+    """Local MCP servers of mounted plugins, for harnesses that cannot load plugins."""
+    specs: list[McpServerSpec] = []
+    for ext in exts:
+        if ext.kind == "plugin":
+            specs += compat.plugin_mcp_specs(store.extension_dir(home, ext.id), env)
+    return specs
+
+
 def skills_prompt(home: Path, exts: list[Extension]) -> str:
     """A system-prompt section listing skills for harnesses without plugins.
 
-    Plugins are Claude Code specific, so only their bundled skills are listed.
+    For plugins, their bundled skills and slash commands are listed; other
+    parts (sub-agents, hooks, LSP) need a harness that loads plugins.
     """
     lines = []
+    commands = []
     for ext in exts:
         root = store.extension_dir(home, ext.id)
         if ext.kind == "skill":
@@ -160,9 +182,19 @@ def skills_prompt(home: Path, exts: list[Extension]) -> str:
                 except store.ExtensionError:
                     continue
                 lines.append(f"- {manifest.name}：{manifest.description}（{skill_md}）")
-    if not lines:
-        return ""
-    return (
-        "## 可用 Skills\n任务与下列 Skill 的描述相符时，先读取对应的 SKILL.md 并按其中的说明执行"
-        "（相对路径以 SKILL.md 所在目录为准）：\n" + "\n".join(lines)
-    )
+            for name, desc, path in compat.plugin_commands(root):
+                commands.append(f"- /{name}{'：' + desc if desc else ''}（{path}）")
+    parts = []
+    if lines:
+        parts.append(
+            "## 可用 Skills\n任务与下列 Skill 的描述相符时，"
+            "先读取对应的 SKILL.md 并按其中的说明执行"
+            "（相对路径以 SKILL.md 所在目录为准）：\n" + "\n".join(lines)
+        )
+    if commands:
+        parts.append(
+            "## 可用命令\n用户输入下列斜杠命令，或任务与命令描述相符时，"
+            "读取对应的文件并按其中的说明执行"
+            "（$ARGUMENTS 换成用户在命令后写的内容）：\n" + "\n".join(commands)
+        )
+    return "\n\n".join(parts)

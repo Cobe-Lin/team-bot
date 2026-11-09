@@ -14,11 +14,12 @@ from sqlalchemy.orm import Session
 
 from team_bot.auth.deps import AdminUser, CurrentUser, SessionDep
 from team_bot.db import utcnow
-from team_bot.extensions import local, search, sources, store
+from team_bot.extensions import compat, local, search, sources, store
 from team_bot.extensions.service import (
     can_edit_extension,
     can_read_extension,
     copy_extension,
+    refresh_components,
 )
 from team_bot.models import Extension, User
 
@@ -51,6 +52,9 @@ class ExtensionOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     notes: list[str] = Field(default_factory=list)
+    components: dict[str, int] = Field(default_factory=dict)
+    harnesses: list[str] | None = None
+    """Harnesses that can mount it; ``None`` means every harness."""
 
 
 class FileEntry(BaseModel):
@@ -125,12 +129,13 @@ class PreviewFile(BaseModel):
 
 
 class SkillChoice(BaseModel):
-    """One of several skills in a repository; ``source`` previews it."""
+    """One of several skills or plugins in a repository; ``source`` previews it."""
 
     path: str
     name: str
     description: str
     source: str
+    kind: str = "skill"
 
 
 class PreviewOut(BaseModel):
@@ -154,6 +159,8 @@ class PreviewOut(BaseModel):
     manifest: str | None = None
     notes: list[str] = Field(default_factory=list)
     choices: list[SkillChoice] = Field(default_factory=list)
+    components: dict[str, int] = Field(default_factory=dict)
+    harnesses: list[str] | None = None
 
 
 class SearchIn(BaseModel):
@@ -227,6 +234,8 @@ def ext_out(session: Session, ext: Extension, user: User, notes=()) -> Extension
         created_at=ext.created_at,
         updated_at=ext.updated_at,
         notes=list(notes),
+        components=ext.components or {},
+        harnesses=compat.supported_harnesses(ext.kind, ext.components),
     )
 
 
@@ -288,6 +297,7 @@ def create_from_dir(
     session.add(ext)
     session.flush()
     store.install(root, home, ext.id)
+    refresh_components(home, ext)
     session.commit()
     return ext, notes
 
@@ -367,7 +377,8 @@ _SCRIPT_SUFFIXES = {
 }  # fmt: skip
 
 
-def _is_script(path: str) -> bool:
+def is_script(path: str) -> bool:
+    """Whether ``path`` looks like code the agent could run."""
     p = PurePosixPath(path)
     return p.parts[0] in ("scripts", "bin") or p.suffix.lower() in _SCRIPT_SUFFIXES
 
@@ -383,18 +394,22 @@ class _Fetched:
     """Commit (GitHub) or resolved version (npm), when known."""
 
 
-async def _download_source(request: Request, src: sources.SkillSource):
+async def _download_source(state, src: sources.SkillSource):
     """Returns ``(tarball, scan, commit-or-version)`` for a parsed source."""
     if src.npm:
-        data, version = await request.app.state.npm_fetcher(src.npm, src.ref)
+        data, version = await state.npm_fetcher(src.npm, src.ref)
         return data, sources.scan_tarball(data), version
-    data = await request.app.state.github_fetcher(src.owner, src.repo, src.ref)
+    data = await state.github_fetcher(src.owner, src.repo, src.ref)
     scan = sources.scan_tarball(data)
     return data, scan, scan.commit
 
 
-async def _fetch_source(request: Request, raw: str) -> _Fetched:
+async def fetch_source(state, raw: str) -> _Fetched:
     """Downloads a GitHub or npm source and picks the folder to import.
+
+    Args:
+        state: The app state (holds the GitHub and npm fetchers).
+        raw: Anything :func:`sources.parse_source` accepts.
 
     Raises:
         store.ExtensionError: Bad source, failed download, unknown skill, or
@@ -402,51 +417,47 @@ async def _fetch_source(request: Request, raw: str) -> _Fetched:
             for packages).
     """
     src = sources.parse_source(raw)
-    data, scan, at = await _download_source(request, src)
+    data, scan, at = await _download_source(state, src)
     if src.npm:
         scan.commit = at
     folder = sources.pick_folder(src, scan)
     return _Fetched(src, data, folder, at)
 
 
-@router.post("/import/preview", response_model=PreviewOut)
-async def preview_github(body: SourceIn, request: Request, user: CurrentUser) -> PreviewOut:
-    """Shows what importing a GitHub or npm source would add; saves nothing.
+async def preview_source(state, raw: str) -> PreviewOut:
+    """What importing ``raw`` would add, without saving anything.
 
-    Accepts the same sources as the import, including pasted ``npx skills
-    add`` and npm commands. Hooks are stripped exactly as on import.
+    Raises:
+        store.ExtensionError: Bad source, failed download or invalid content.
     """
     try:
-        got = await _fetch_source(request, body.source)
+        got = await fetch_source(state, raw)
     except sources.ManySkills as exc:
-        src = sources.parse_source(body.source)
+        src = sources.parse_source(raw)
         return PreviewOut(
             choices=[
                 SkillChoice(
                     path=s.path,
                     name=s.name,
                     description=s.description,
-                    source=src.pinned(exc.commit, s.path),
+                    source=s.source or src.pinned(exc.commit, s.path),
+                    kind=s.kind,
                 )
                 for s in exc.skills
             ]
         )
-    except store.ExtensionError as exc:
-        raise _error(exc) from exc
-    tmp = store.staging_dir(_home(request))
+    tmp = store.staging_dir(state.settings.home)
     try:
-        try:
-            root = store.extract_tar_subdir(got.data, got.folder, tmp)
-            notes = store.sanitize(root)
-            manifest = store.read_manifest(root)
-        except store.ExtensionError as exc:
-            raise _error(exc) from exc
+        root = store.extract_tar_subdir(got.data, got.folder, tmp)
+        notes = store.sanitize(root)
+        manifest = store.read_manifest(root)
         name = "SKILL.md" if manifest.kind == "skill" else ".claude-plugin/plugin.json"
         text = store.read_text(root / name) or ""
         files = [
-            PreviewFile(path=f["path"], size=f["size"], script=_is_script(f["path"]))
+            PreviewFile(path=f["path"], size=f["size"], script=is_script(f["path"]))
             for f in store.file_tree(root)
         ]
+        parts = compat.components(root, manifest.kind)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     npm = got.src.npm is not None
@@ -462,7 +473,45 @@ async def preview_github(body: SourceIn, request: Request, user: CurrentUser) ->
         files=files,
         manifest=text[:MAX_PREVIEW],
         notes=notes,
+        components=parts,
+        harnesses=compat.supported_harnesses(manifest.kind, parts),
     )
+
+
+async def install_source(
+    state, session: Session, user: User, raw: str, meta: MetaIn
+) -> tuple[Extension, list[str]]:
+    """Downloads ``raw`` and installs it as an extension owned by ``user``.
+
+    Raises:
+        store.ExtensionError: Bad source, failed download or several choices.
+        HTTPException: 422 when the folder is not a valid skill or plugin.
+    """
+    home = state.settings.home
+    got = await fetch_source(state, raw)
+    if got.src.npm:
+        origin, url = "npm", got.src.web_url(got.at, got.folder)
+    else:
+        origin, url = "github", got.src.web_url(None, got.folder)
+    tmp = store.staging_dir(home)
+    try:
+        root = store.extract_tar_subdir(got.data, got.folder, tmp)
+        return create_from_dir(session, home, root, user, meta, origin, url)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@router.post("/import/preview", response_model=PreviewOut)
+async def preview_github(body: SourceIn, request: Request, user: CurrentUser) -> PreviewOut:
+    """Shows what importing a GitHub or npm source would add; saves nothing.
+
+    Accepts the same sources as the import, including pasted ``npx skills
+    add`` and npm commands. Hooks are stripped exactly as on import.
+    """
+    try:
+        return await preview_source(request.app.state, body.source)
+    except store.ExtensionError as exc:
+        raise _error(exc) from exc
 
 
 @router.post("/import/github", response_model=ExtensionOut, status_code=status.HTTP_201_CREATED)
@@ -470,24 +519,10 @@ async def import_github(
     body: GithubIn, request: Request, session: SessionDep, user: CurrentUser
 ) -> ExtensionOut:
     """Imports a skill or plugin from GitHub or npm (see :class:`GithubIn`)."""
-    home = _home(request)
     try:
-        got = await _fetch_source(request, body.url)
+        ext, notes = await install_source(request.app.state, session, user, body.url, body)
     except store.ExtensionError as exc:
         raise _error(exc) from exc
-    if got.src.npm:
-        origin, url = "npm", got.src.web_url(got.at, got.folder)
-    else:
-        origin, url = "github", got.src.web_url(None, got.folder)
-    tmp = store.staging_dir(home)
-    try:
-        try:
-            root = store.extract_tar_subdir(got.data, got.folder, tmp)
-        except store.ExtensionError as exc:
-            raise _error(exc) from exc
-        ext, notes = create_from_dir(session, home, root, user, body, origin, url)
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
     return ext_out(session, ext, user, notes)
 
 
@@ -698,6 +733,7 @@ def write_file(
             target.write_bytes(old)
         raise _error(exc) from exc
     ext.name, ext.description = manifest.name, manifest.description
+    refresh_components(_home(request), ext)
     ext.updated_at = utcnow()
     session.commit()
     return ext_out(session, ext, user)
@@ -717,6 +753,7 @@ def delete_file(
     if not target.is_file():
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="file_not_found")
     target.unlink()
+    refresh_components(_home(request), ext)
     ext.updated_at = utcnow()
     session.commit()
     return ext_out(session, ext, user)

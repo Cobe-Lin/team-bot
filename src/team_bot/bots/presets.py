@@ -5,7 +5,7 @@ import hashlib
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from team_bot.models import Bot
+from team_bot.models import Bot, BotExtension, Extension
 from team_bot.presets import load_presets
 
 TOOL_KIND = "tool"
@@ -13,6 +13,10 @@ TOOL_KIND = "tool"
 
 BACKGROUND_KINDS = frozenset({TOOL_KIND})
 """System bots that never join chats; only admins see and edit them."""
+
+
+PRESET_EXTENSIONS: dict[str, tuple[str, ...]] = {"skill_bot": ("skill-creator",)}
+"""Bundled plugins (by preset key) mounted on a system bot when it is first created."""
 
 
 def is_background(bot: Bot) -> bool:
@@ -58,6 +62,13 @@ def seed_system_bots(session: Session, initial: dict[str, dict] | None = None) -
             for name, value in (initial or {}).get(kind, {}).items():
                 if value:
                     setattr(bot, name, value)
+            keys = PRESET_EXTENSIONS.get(kind, ())
+            ids = [
+                e.id
+                for key in keys
+                if (e := session.scalar(select(Extension).where(Extension.preset_key == key)))
+            ]
+            bot.extensions = [BotExtension(extension_id=i, position=n) for n, i in enumerate(ids)]
             session.add(bot)
         elif bot.preset_digest == persona_digest(bot.description) and bot.description != body:
             apply_bot_preset(bot, meta, body)

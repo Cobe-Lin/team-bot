@@ -42,7 +42,7 @@ def test_system_bots_are_seeded_once_and_admin_only(client, alice, bob):
     with client.app.state.session_factory() as session:
         seed_system_bots(session)
     kinds = [b["system_kind"] for b in client.get("/api/bots", headers=alice).json()]
-    assert sorted(k for k in kinds if k) == ["bot_creator", "tool"]
+    assert sorted(k for k in kinds if k) == ["bot_creator", "skill_bot", "tool"]
     resp = client.patch(f"/api/bots/{creator['id']}", json={"name": "x"}, headers=bob)
     assert resp.status_code == 403
 

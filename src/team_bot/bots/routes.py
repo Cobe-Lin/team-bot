@@ -26,6 +26,7 @@ from team_bot.bots.service import (
 )
 from team_bot.danger.rules import RULES_BY_ID, catalog
 from team_bot.envvars.service import clean_group
+from team_bot.extensions import compat
 from team_bot.extensions.service import can_read_extension, mounted
 from team_bot.instance.settings import get_setting
 from team_bot.models import Bot, BotEnvBinding, EnvVar, Extension, HarnessAccount, User
@@ -292,6 +293,21 @@ def _check_extensions(session: Session, ids: list[int], user: User) -> None:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="extension_not_found")
 
 
+def _check_compat(session: Session, ids: list[int], harness: str) -> None:
+    """Rejects plugins the bot's harness cannot load."""
+    bad = [
+        ext.name
+        for eid in ids
+        if (ext := session.get(Extension, eid)) is not None
+        and not compat.compatible(ext.kind, ext.components, harness)
+    ]
+    if bad:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"extension_incompatible: {', '.join(bad)}",
+        )
+
+
 def _set_env(session: Session, bot: Bot, ids: list[int], user: User) -> None:
     for vid in ids:
         var = session.get(EnvVar, vid)
@@ -372,6 +388,7 @@ def create_bot(body: BotIn, request: Request, session: SessionDep, user: Current
     _check_harness(request, body.harness)
     _check_account(session, body.account_id, body.harness)
     _check_extensions(session, body.extension_ids, user)
+    _check_compat(session, body.extension_ids, body.harness)
     bot = Bot(
         owner_id=user.id,
         name=body.name,
@@ -501,6 +518,8 @@ def update_bot(
     if body.extension_ids is not None:
         _check_extensions(session, body.extension_ids, user)
         set_extensions(bot, body.extension_ids)
+    if body.extension_ids is not None or "harness" in fields:
+        _check_compat(session, [be.extension_id for be in bot.extensions], bot.harness)
     if body.env_var_ids is not None:
         _set_env(session, bot, body.env_var_ids, user)
     if body.env_groups is not None:

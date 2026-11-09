@@ -16,7 +16,8 @@ from team_bot.chats.worktree import Worktree
 from team_bot.crypto import Cipher
 from team_bot.db import utcnow
 from team_bot.envvars.service import bound_env_vars, decrypt_value
-from team_bot.extensions.service import mounted, plugin_dirs, skills_prompt
+from team_bot.extensions.service import mounted, plugin_dirs, plugin_mcp, skills_prompt
+from team_bot.harness.base import McpServerSpec
 from team_bot.models import Bot, Chat, ChatMember, Project, Repo
 
 API_KEY_ENV = {
@@ -52,6 +53,8 @@ class TurnContext:
             synthetic plugin bundling mounted skills).
         skills_prompt: Skill listing appended to the prompt for harnesses that
             cannot load plugins.
+        plugin_mcp: Local MCP servers of mounted plugins, passed to harnesses
+            that cannot load plugins.
         persona_digest: Hash of what defines the bot (name, role, skills),
             leaving out per-turn details such as the current time.
     """
@@ -65,6 +68,7 @@ class TurnContext:
     driver_key: str = ""
     plugins: list[str] = field(default_factory=list)
     skills_prompt: str = ""
+    plugin_mcp: list[McpServerSpec] = field(default_factory=list)
     persona_digest: str = ""
 
 
@@ -159,6 +163,7 @@ def build_context(
         driver_key=driver_key,
         plugins=plugin_dirs(home, exts),
         skills_prompt=skills,
+        plugin_mcp=plugin_mcp(home, exts, env),
         persona_digest=persona_digest(bot, skills),
     )
 

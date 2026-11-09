@@ -131,6 +131,7 @@ def _known_agents() -> list[dict]:
             "install_hint": CODEBUDDY_HINT,
             "model_flag": "--model",
             "effort_flag": "--effort",
+            "plugin_flag": "--plugin-dir",
         },
         {
             "name": "zcode",
@@ -295,6 +296,8 @@ class AcpDriver:
         model_flag: CLI flag selecting a model; enables reading the model
             list from ``--help``.
         effort_flag: CLI flag selecting a reasoning effort.
+        plugin_flag: CLI flag loading a Claude Code plugin directory; given
+            once per mounted plugin (and the bundle of mounted skills).
         session_catalog: Read models and efforts from the selectors a new
             ACP session offers, and pick them through
             ``session/set_config_option`` (or ``session/set_model``).
@@ -311,6 +314,7 @@ class AcpDriver:
         install_hint: str | None = None,
         model_flag: str | None = None,
         effort_flag: str | None = None,
+        plugin_flag: str | None = None,
         session_catalog: bool = False,
         env: dict[str, str] | None = None,
     ) -> None:
@@ -322,6 +326,7 @@ class AcpDriver:
         self.install_hint = install_hint
         self.model_flag = model_flag
         self.effort_flag = effort_flag
+        self.plugin_flag = plugin_flag
         self.session_catalog = session_catalog
         self.env = env or {}
 
@@ -387,12 +392,15 @@ class AcpDriver:
                 )
 
     def command_for(self, req: TurnRequest) -> list[str]:
-        """The agent command line, with model and effort flags when supported."""
+        """The agent command line, with model, effort and plugin flags when supported."""
         argv = list(self.argv)
         if self.model_flag and req.model and req.model != "default":
             argv += [self.model_flag, req.model]
         if self.effort_flag and req.effort:
             argv += [self.effort_flag, req.effort]
+        if self.plugin_flag:
+            for path in req.plugins:
+                argv += [self.plugin_flag, path]
         return argv
 
     async def run(

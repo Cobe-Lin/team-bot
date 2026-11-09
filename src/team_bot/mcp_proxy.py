@@ -121,8 +121,61 @@ async def get_bot(bot_id: int) -> str:
 
 @server.tool()
 async def list_extensions() -> str:
-    """Lists skills and plugins the requester can mount on a bot, with their ids."""
+    """Lists installed skills and plugins the requester can mount, with ids.
+
+    Plugins that only some harnesses can load are marked with those harnesses.
+    """
     return await _forward("list_extensions", {})
+
+
+@server.tool()
+async def search_skills(query: str) -> str:
+    """Searches the open-source skill index skills.sh for a described need.
+
+    Returns candidates with install counts; each ``source`` can be passed to
+    ``preview_extension`` or ``install_extension``. Installs nothing.
+    """
+    return await _forward("search_skills", {"query": query})
+
+
+@server.tool()
+async def preview_extension(source: str) -> str:
+    """Shows what a skill or plugin source contains, without installing it.
+
+    ``source`` is a GitHub URL, ``owner/repo``, ``owner/repo@skill``, a
+    skills.sh link, an ``npx skills add`` / npm install command or an npm
+    package name. Reports kind, components (skills, commands, MCP servers,
+    agents, hooks), which harnesses can use it, scripts and the manifest.
+    When the source holds several skills or plugins it lists them instead.
+    """
+    return await _forward("preview_extension", {"source": source})
+
+
+@server.tool()
+async def install_extension(source: str, category: str = "其他", visibility: str = "public") -> str:
+    """Posts a card that installs a skill or plugin once a human confirms it.
+
+    Args:
+        source: Same forms as ``preview_extension``; preview first and pass
+            one specific skill or plugin.
+        category: Market category, e.g. 开发、文档、设计、数据、效率.
+        visibility: ``public`` (everyone can mount it) or ``private``.
+    """
+    args = {"source": source, "category": category, "visibility": visibility}
+    return await _forward("install_extension", args)
+
+
+@server.tool()
+async def create_extension(path: str, category: str = "其他", visibility: str = "public") -> str:
+    """Posts a card that adds a skill or plugin you wrote, once a human confirms it.
+
+    ``path`` is a folder in your working directory holding either a
+    ``SKILL.md`` (with ``name`` and ``description`` front matter) or a Claude
+    Code plugin (``.claude-plugin/plugin.json``). The folder is copied when
+    the card is posted, so later edits need a new card.
+    """
+    args = {"path": path, "category": category, "visibility": visibility}
+    return await _forward("create_extension", args)
 
 
 @server.tool()

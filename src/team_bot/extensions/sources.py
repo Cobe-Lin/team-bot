@@ -9,6 +9,7 @@ any package code, it downloads the repository or package tarball and imports
 the chosen folder through the normal, previewed path.
 """
 
+import json
 import re
 import shlex
 from dataclasses import dataclass, field
@@ -50,6 +51,11 @@ _NPMJS_RE = re.compile(
 )
 MAX_SKILL_MD = 256 * 1024
 """Largest SKILL.md read while listing a repository's skills."""
+MAX_MANIFEST = 1024 * 1024
+"""Largest plugin.json or marketplace.json read while scanning."""
+_GITHUB_GIT_RE = re.compile(
+    rf"^https://github\.com/(?P<owner>{_PART})/(?P<repo>{_PART}?)(?:\.git)?/?$"
+)
 
 
 @dataclass
@@ -94,11 +100,21 @@ class SkillSource:
 
 @dataclass
 class FoundSkill:
-    """A SKILL.md found in a repository tarball."""
+    """A skill or plugin found in a repository tarball.
+
+    Attributes:
+        path: Folder inside the tarball (``""`` for plugins listed by a
+            marketplace that live in another repository).
+        kind: ``skill`` or ``plugin``.
+        source: Where to import it from when it lives elsewhere (a GitHub
+            URL from ``marketplace.json``); ``None`` for folders of this tarball.
+    """
 
     path: str
     name: str
     description: str
+    kind: str = "skill"
+    source: str | None = None
 
 
 @dataclass
@@ -109,11 +125,14 @@ class RepoScan:
         commit: Commit id recorded by ``git archive``, if present.
         skills: Every skill folder (depth unlimited), sorted by path.
         plugin_dirs: Folders with ``.claude-plugin/plugin.json``.
+        plugins: Those plugin folders with their names, plus plugins a root
+            ``.claude-plugin/marketplace.json`` lists from other repositories.
     """
 
     commit: str | None
     skills: list[FoundSkill] = field(default_factory=list)
     plugin_dirs: list[str] = field(default_factory=list)
+    plugins: list[FoundSkill] = field(default_factory=list)
 
 
 def _install_args(text: str) -> list[str] | None:
@@ -245,10 +264,43 @@ def source_url(owner: str, repo: str, ref: str, path: str) -> str:
     return f"{base}/tree/{ref}/{path}".rstrip("/")
 
 
+def _read_json(archive, member) -> dict:
+    if member.size > MAX_MANIFEST:
+        return {}
+    src = archive.extractfile(member)
+    if src is None:
+        return {}
+    with src:
+        try:
+            data = json.loads(src.read().decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _remote_plugin(entry: dict) -> FoundSkill | None:
+    """A marketplace entry whose source is another GitHub repository."""
+    src = entry.get("source")
+    name = slugify(str(entry.get("name") or ""))
+    if not isinstance(src, dict) or not name:
+        return None
+    m = _GITHUB_GIT_RE.match(str(src.get("url") or ""))
+    if src.get("source") == "github" and isinstance(src.get("repo"), str):
+        m = _SHORT_RE.match(src["repo"])
+    if src.get("source") not in ("url", "git-subdir", "github") or not m:
+        return None
+    ref = str(src.get("sha") or src.get("ref") or "HEAD")
+    path = str(src.get("path") or "").strip("/") if src.get("source") == "git-subdir" else ""
+    url = source_url(m["owner"], m["repo"], ref, path)
+    description = str(entry.get("description") or "").strip()[:1024]
+    return FoundSkill("", name, description, kind="plugin", source=url)
+
+
 def scan_tarball(data: Tarball) -> RepoScan:
     """Lists the skills and plugins in a repository or package tarball.
 
-    Nothing is extracted; only small ``SKILL.md`` files are read.
+    Nothing is extracted; only small ``SKILL.md``, ``plugin.json`` and
+    ``marketplace.json`` files are read.
 
     Raises:
         ExtensionError: ``invalid_archive`` or ``unsafe_path``.
@@ -256,6 +308,7 @@ def scan_tarball(data: Tarball) -> RepoScan:
     with open_tarball(data) as archive:
         comment = (archive.pax_headers or {}).get("comment", "")
         scan = RepoScan(commit=comment if _COMMIT_RE.match(comment) else None)
+        remote: list[FoundSkill] = []
         for member in archive:
             rel = _safe_rel(member.name)
             if rel is None or len(rel.parts) < 2 or not member.isfile():
@@ -264,7 +317,17 @@ def scan_tarball(data: Tarball) -> RepoScan:
             folder = rel.parent.as_posix() if rel.parent.parts else ""
             if rel.name == "plugin.json" and rel.parent.name == ".claude-plugin":
                 parent = rel.parent.parent
-                scan.plugin_dirs.append(parent.as_posix() if parent.parts else "")
+                where = parent.as_posix() if parent.parts else ""
+                scan.plugin_dirs.append(where)
+                meta = _read_json(archive, member)
+                name = slugify(str(meta.get("name") or parent.name or "plugin"))
+                desc = str(meta.get("description") or "").strip()[:1024]
+                scan.plugins.append(FoundSkill(where, name, desc, kind="plugin"))
+            elif rel.as_posix() == ".claude-plugin/marketplace.json":
+                entries = _read_json(archive, member).get("plugins")
+                for entry in entries if isinstance(entries, list) else []:
+                    if isinstance(entry, dict) and (found := _remote_plugin(entry)):
+                        remote.append(found)
             elif rel.name == "SKILL.md" and member.size <= MAX_SKILL_MD:
                 src = archive.extractfile(member)
                 if src is None:
@@ -279,6 +342,9 @@ def scan_tarball(data: Tarball) -> RepoScan:
                 if name and description:
                     scan.skills.append(FoundSkill(folder, name, description[:1024]))
     scan.skills.sort(key=lambda s: s.path)
+    scan.plugins.sort(key=lambda s: s.path)
+    local = {p.name for p in scan.plugins}
+    scan.plugins += [p for p in remote if p.name not in local]
     return scan
 
 
@@ -297,29 +363,44 @@ class ManySkills(ExtensionError):
         self.commit = commit
 
 
+def _inside_plugin(path: str, plugin_dirs: list[str]) -> bool:
+    """Whether a skill folder belongs to one of the (non-root) plugins."""
+    return any(d and (path == d or path.startswith(d + "/")) for d in plugin_dirs)
+
+
+def candidates(scan: RepoScan) -> list[FoundSkill]:
+    """What can be imported: plugins, plus skills that are not part of one."""
+    loose = [s for s in scan.skills if not _inside_plugin(s.path, scan.plugin_dirs)]
+    return [*scan.plugins, *loose]
+
+
 def pick_folder(source: SkillSource, scan: RepoScan) -> str:
     """Decides which folder of the repository to import.
 
-    An explicit path wins. A skill name matches a folder name or a SKILL.md
-    ``name``. Without either, the repository root is used when it is itself
-    a skill or plugin, else its only skill.
+    An explicit path wins. A skill name matches a folder name or the name of
+    a skill or plugin. Without either, the repository root is used when it is
+    itself a skill or plugin, else its only skill or plugin. Skills bundled in
+    a plugin are imported with the plugin, so they are not offered alone.
 
     Raises:
         ExtensionError: ``github_skill_not_found`` for an unknown skill name.
-        ManySkills: Several skills and nothing to choose by.
+        ManySkills: Several skills or plugins and nothing to choose by.
     """
     if source.path:
         return source.path
+    found = candidates(scan)
     if source.skill:
         wanted = slugify(source.skill)
-        for skill in scan.skills:
-            if PurePosixPath(skill.path).name == source.skill or skill.name == wanted:
-                return skill.path
+        for item in [*found, *scan.skills]:
+            if item.source is None and (
+                PurePosixPath(item.path).name == source.skill or item.name == wanted
+            ):
+                return item.path
         raise ExtensionError("github_skill_not_found")
     if "" in scan.plugin_dirs or any(s.path == "" for s in scan.skills):
         return ""
-    if len(scan.skills) == 1 and not scan.plugin_dirs:
-        return scan.skills[0].path
-    if len(scan.skills) > 1:
-        raise ManySkills(scan.skills, scan.commit)
+    if len(found) == 1 and found[0].source is None:
+        return found[0].path
+    if found:
+        raise ManySkills(found, scan.commit)
     return ""

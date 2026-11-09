@@ -170,27 +170,74 @@ function ExtensionLabel({ext}: {ext: Pick<Extension, 'kind' | 'name'> & {descrip
   );
 }
 
-/**
- * The bot's enabled skills and plugins, with an「添加」panel that appends
- * from everything the user can mount.
- */
+/** Whether a bot on `harness` can mount `ext`; skills work everywhere. */
+export function canMount(ext: Pick<Extension, 'kind' | 'harnesses'>, harness: string): boolean {
+  return ext.kind === 'skill' || !ext.harnesses || ext.harnesses.includes(harness);
+}
+
+/** The bot's skills and plugins, in one list per kind. */
 function ExtensionPicker({
   available,
   mounted,
   selected,
+  harness,
   onChange,
 }: {
   available: Extension[];
   /** The bot's saved extensions, for names of ones no longer listed. */
   mounted: Bot['extensions'];
   selected: number[];
+  harness: string;
+  onChange(ids: number[]): void;
+}) {
+  return (
+    <div className="space-y-5">
+      {(['skill', 'plugin'] as const).map((kind) => (
+        <KindPicker
+          key={kind}
+          kind={kind}
+          available={available.filter((e) => e.kind === kind)}
+          mounted={mounted.filter((e) => e.kind === kind)}
+          selected={selected}
+          harness={harness}
+          onChange={onChange}
+        />
+      ))}
+      {available.length === 0 && (
+        <p className="text-sm text-slate-500">
+          还没有可用的 Skill 或插件，去 <Link className="text-indigo-600 underline" to="/skills">Skill 与插件</Link> 找「Skill 助手」安装。
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Enabled skills or plugins of one kind, with an「添加」panel that appends from
+ * everything the user can mount. Plugins the bot's harness cannot load are
+ * listed but disabled.
+ */
+function KindPicker({
+  kind,
+  available,
+  mounted,
+  selected,
+  harness,
+  onChange,
+}: {
+  kind: Extension['kind'];
+  available: Extension[];
+  mounted: Bot['extensions'];
+  selected: number[];
+  harness: string;
   onChange(ids: number[]): void;
 }) {
   const [adding, setAdding] = useState(false);
   const [query, setQuery] = useState('');
+  const label = kind === 'plugin' ? '插件' : 'Skill';
   const byId = new Map<number, Pick<Extension, 'id' | 'kind' | 'name'> & {description?: string}>(mounted.map((e) => [e.id, e]));
   for (const e of available) byId.set(e.id, e);
-  const enabled = selected.map((id) => byId.get(id)).filter((e) => e !== undefined);
+  const enabled = selected.map((id) => byId.get(id)).filter((e) => e !== undefined && e.kind === kind) as Pick<Extension, 'id' | 'kind' | 'name'>[];
   const q = query.trim().toLowerCase();
   const candidates = available.filter(
     (e) => !selected.includes(e.id) && (!q || `${e.name} ${e.description ?? ''}`.toLowerCase().includes(q)),
@@ -199,10 +246,19 @@ function ExtensionPicker({
 
   return (
     <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-sm font-medium text-slate-800">{label}</h3>
+        {!adding && (
+          <Button size="sm" onClick={() => setAdding(true)} disabled={available.length === 0}>
+            <Icon name="plus" size={14} />
+            添加{label}
+          </Button>
+        )}
+      </div>
       {enabled.length === 0 ? (
-        <p className="text-sm text-slate-500">还没有启用 Skill 或插件。</p>
+        <p className="text-sm text-slate-500">还没有启用{label}。</p>
       ) : (
-        <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200" aria-label="已启用的 Skill 与插件">
+        <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200" aria-label={`已启用的${label}`}>
           {enabled.map((e) => (
             <li key={e.id} className="flex items-center gap-2 py-1.5 pr-1.5 pl-3">
               <ExtensionLabel ext={e} />
@@ -220,17 +276,12 @@ function ExtensionPicker({
         </ul>
       )}
 
-      {!adding ? (
-        <Button size="sm" onClick={() => setAdding(true)} disabled={available.length === 0}>
-          <Icon name="plus" size={14} />
-          添加
-        </Button>
-      ) : (
+      {adding && (
         <div className="rounded-lg border border-slate-200 bg-slate-50 p-2">
           <div className="flex items-center gap-2">
             <input
               type="search"
-              aria-label="搜索 Skill 与插件"
+              aria-label={`搜索${label}`}
               placeholder="搜索名称或描述"
               autoFocus
               value={query}
@@ -252,27 +303,30 @@ function ExtensionPicker({
             <p className="px-1 pt-2 text-sm text-slate-500">{none ? '已全部启用。' : '没有匹配的条目。'}</p>
           ) : (
             <ul className="mt-2 max-h-64 divide-y divide-slate-100 overflow-y-auto rounded-md border border-slate-200 bg-white">
-              {candidates.map((e) => (
-                <li key={e.id}>
-                  <button
-                    type="button"
-                    onClick={() => onChange([...selected, e.id])}
-                    aria-label={`添加 ${e.name}`}
-                    className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left hover:bg-slate-50"
-                  >
-                    <ExtensionLabel ext={e} />
-                    <Icon name="plus" size={16} className="shrink-0 text-indigo-600" />
-                  </button>
-                </li>
-              ))}
+              {candidates.map((e) => {
+                const ok = canMount(e, harness);
+                return (
+                  <li key={e.id}>
+                    <button
+                      type="button"
+                      onClick={() => onChange([...selected, e.id])}
+                      disabled={!ok}
+                      aria-label={`添加 ${e.name}`}
+                      title={ok ? undefined : `当前引擎 ${harness} 不能加载这个插件`}
+                      className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left hover:bg-slate-50 disabled:cursor-not-allowed disabled:bg-white"
+                    >
+                      <span className={`flex min-w-0 flex-1 flex-col ${ok ? '' : 'opacity-60'}`}>
+                        <ExtensionLabel ext={e} />
+                        {!ok && <span className="mt-0.5 text-xs text-slate-600">仅 {e.harnesses?.join(' / ')} 可用</span>}
+                      </span>
+                      {ok && <Icon name="plus" size={16} className="shrink-0 text-indigo-600" />}
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>
-      )}
-      {available.length === 0 && (
-        <p className="text-sm text-slate-500">
-          还没有可用的 Skill 或插件，去 <Link className="text-indigo-600 underline" to="/skills">Skill 与插件</Link> 导入或创建。
-        </p>
       )}
     </div>
   );
@@ -451,10 +505,25 @@ export function BotEditorPage() {
   const loaded = useApi<Bot>(isNew ? null : `/api/bots/${id}`);
   const harnesses = useApi<Harness[]>('/api/harnesses');
   const extensions = useApi<Extension[]>('/api/extensions?scope=all');
+  const [droppedNote, setDroppedNote] = useState<string | null>(null);
+
   const envVars = useApi<EnvVar[]>('/api/env-vars');
   const accounts = useApi<HarnessAccount[]>('/api/accounts');
   const [bot, setBot] = useState<Bot | null>(null);
   const [form, setForm] = useState<Form>(EMPTY);
+  /** Switches engine and unmounts plugins the new one cannot load. */
+  function changeHarness(next: string) {
+    const blocked = (extensions.data ?? []).filter((x) => form.extension_ids.includes(x.id) && !canMount(x, next));
+    setDroppedNote(blocked.length ? `${next} 不能加载插件 ${blocked.map((x) => x.name).join('、')}，已从这个 Bot 移除。` : null);
+    setForm((f) => ({
+      ...f,
+      harness: next,
+      model: '',
+      effort: '',
+      account_id: '',
+      extension_ids: f.extension_ids.filter((id) => !blocked.some((x) => x.id === id)),
+    }));
+  }
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -598,7 +667,7 @@ export function BotEditorPage() {
           <Select
             label="Harness"
             value={form.harness}
-            onChange={(e) => setForm((f) => ({...f, harness: e.target.value, model: '', effort: '', account_id: ''}))}
+            onChange={(e) => changeHarness(e.target.value)}
             options={(harnesses.data ?? [{name: form.harness, label: form.harness, available: true} as Harness]).map((h) => ({
               value: h.name,
               label: h.available ? `${h.label}${h.version ? ` · ${h.version}` : ''}` : `${h.label}（未安装）`,
@@ -661,12 +730,14 @@ export function BotEditorPage() {
         {!background && (
         <Section
           title="Skill 与插件"
-          hint={`Claude Code 引擎原生加载 Skill 和插件；其他引擎只会在系统提示词里列出 Skill。${system ? '系统 Bot 只能挂载公开的条目。' : ''}`}
+          hint={`Skill 所有引擎都能用；插件由 Claude Code / CodeBuddy 原生加载，其他引擎只能用插件里的 Skill、命令和本地 MCP，只含其他组件的插件不能挂载。${system ? '系统 Bot 只能挂载公开的条目。' : ''}`}
         >
+          {droppedNote && <Notice tone="warning">{droppedNote}</Notice>}
           <ExtensionPicker
             available={(extensions.data ?? []).filter((e) => !system || e.visibility === 'public')}
             mounted={bot?.extensions ?? []}
             selected={form.extension_ids}
+            harness={form.harness}
             onChange={(ids) => set('extension_ids', ids)}
           />
         </Section>

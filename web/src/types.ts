@@ -54,7 +54,7 @@ export interface Extension {
   description: string;
   category: string;
   visibility: 'private' | 'public';
-  source: 'upload' | 'github' | 'npm' | 'paste' | 'created' | 'preset';
+  source: 'upload' | 'github' | 'npm' | 'paste' | 'created' | 'preset' | 'bot';
   source_url: string | null;
   is_preset: boolean;
   /** Owner, or an admin on a built-in plugin. */
@@ -64,6 +64,10 @@ export interface Extension {
   updated_at: string;
   /** Import notes such as `hooks_removed` or `has_mcp`. */
   notes: string[];
+  /** Counts of what the extension bundles: skills, commands, agents, mcp_stdio, ... */
+  components: Record<string, number>;
+  /** Harnesses that can mount it; `null` means every harness. */
+  harnesses: string[] | null;
 }
 
 /** A file inside an extension or a job draft. */
@@ -374,7 +378,7 @@ export interface ApprovalMeta {
 
 /** Meta of a draft card posted by a preset bot. */
 export interface DraftMeta {
-  draft_type: 'bot';
+  draft_type: 'bot' | 'extension';
   status: 'pending' | 'confirmed' | 'discarded';
   data: Record<string, unknown>;
   result_id?: number;

@@ -245,3 +245,83 @@ test("discarding a draft posts to the discard endpoint", async () => {
     expect(call?.[1]?.method).toBe("POST");
   });
 });
+
+const extDraft = {
+  ...draft,
+  id: 13,
+  sender_name: "Skill 助手",
+  content: "reviewers",
+  meta: {
+    draft_type: "extension",
+    status: "pending",
+    data: {
+      mode: "install",
+      source: "https://github.com/o/r/tree/abc/plugins/reviewers",
+      url: "https://github.com/o/r/tree/abc/plugins/reviewers",
+      kind: "plugin",
+      name: "reviewers",
+      description: "评审子代理",
+      components: { agents: 2 },
+      harnesses: ["claude", "codebuddy"],
+      scripts: ["bin/run.sh"],
+      notes: [],
+      category: "",
+    },
+  },
+};
+
+test("extension drafts show compatibility and confirm with a category", async () => {
+  const api = mockApi({
+    "POST /api/auth/refresh": () => [200, tokenFor(alice)],
+    "GET /api/chats": () => [200, [dm]],
+    "GET /api/chats/3": () => [200, dm],
+    "GET /api/chats/3/messages?limit=50": () => [200, [extDraft]],
+    "POST /api/chats/3/read": () => [200, {}],
+    "GET /api/extensions/categories": () => [200, ["编程"]],
+    "POST /api/drafts/13/confirm": () => [200, extDraft],
+  });
+  renderAt("/chats/3");
+  const group = await screen.findByRole("group", {
+    name: "Skill 助手 的插件安装草稿",
+  });
+  expect(within(group).getByText("包含 2 个子代理")).toBeInTheDocument();
+  expect(within(group).getByText("codebuddy")).toBeInTheDocument();
+  expect(within(group).getByText(/bin\/run\.sh/)).toBeInTheDocument();
+  await userEvent.selectOptions(
+    within(group).getByLabelText("可见范围"),
+    "private",
+  );
+  await userEvent.click(
+    within(group).getByRole("button", { name: /确认安装/ }),
+  );
+  await waitFor(() => {
+    const call = api.mock.calls.find(([u]) => u === "/api/drafts/13/confirm");
+    expect(JSON.parse(String(call![1]!.body))).toEqual({
+      data: { category: "其他" },
+      visibility: "private",
+    });
+  });
+});
+
+test("installed extension drafts link to the skill page", async () => {
+  const done = {
+    ...extDraft,
+    meta: { ...extDraft.meta, status: "confirmed", result_id: 8, decided_by: "Alice" },
+  };
+  mockApi({
+    "POST /api/auth/refresh": () => [200, tokenFor(alice)],
+    "GET /api/chats": () => [200, [dm]],
+    "GET /api/chats/3": () => [200, dm],
+    "GET /api/chats/3/messages?limit=50": () => [200, [done]],
+    "POST /api/chats/3/read": () => [200, {}],
+  });
+  renderAt("/chats/3");
+  const group = await screen.findByRole("group", {
+    name: "Skill 助手 的插件安装草稿",
+  });
+  expect(within(group).getByText("已安装")).toBeInTheDocument();
+  expect(within(group).getByRole("link", { name: "查看插件" })).toHaveAttribute(
+    "href",
+    "/skills/8",
+  );
+});

@@ -106,7 +106,7 @@ def test_market_fork_copies_private_extensions(client, alice, bob):
     bot = make_bot(client, alice, extension_ids=[skill["id"]], visibility="public", api_key="sk")
     market = client.get("/api/bots?scope=market", headers=bob).json()
     assert [b["id"] for b in market if not b["system_kind"]] == [bot["id"]]
-    assert {b["system_kind"] for b in market} == {"bot_creator", None}
+    assert {b["system_kind"] for b in market} == {"bot_creator", "skill_bot", None}
     fork = client.post(f"/api/bots/{bot['id']}/fork", headers=bob)
     assert fork.status_code == 201
     copy = fork.json()

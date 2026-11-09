@@ -6,13 +6,16 @@ import { Link } from "react-router";
 
 import { useAuth } from "../auth";
 import { useApi } from "../hooks";
+import { HarnessNote, KindBadge, NOTE_TEXT, partsText } from "../pages/ExtensionsPage";
 import type {
   ApprovalMeta,
   AuditEntry,
   BypassGrant,
   ChatMessage,
   DraftMeta,
+  Extension,
 } from "../types";
+import { CategoryPicker, DEFAULT_CATEGORY } from "./CategoryPicker";
 import { Icon } from "./icons";
 import {
   Badge,
@@ -170,6 +173,7 @@ const DRAFT_FIELDS: Record<
     { key: "name", label: "名称" },
     { key: "description", label: "人设与职责", long: true },
   ],
+  extension: [],
 };
 
 /** A scheduled task drafted together with a bot. */
@@ -240,8 +244,169 @@ function DraftSchedules({
   );
 }
 
-/** A bot proposed by the bot creator; created only after a human confirms. */
+/** A draft card: a bot from the bot creator, or a skill / plugin from the Skill 助手. */
 export function DraftCard({ msg }: { msg: ChatMessage }) {
+  const meta = msg.meta as unknown as DraftMeta;
+  if (meta.draft_type === "extension") return <ExtensionDraftCard msg={msg} />;
+  return <BotDraftCard msg={msg} />;
+}
+
+/**
+ * A skill or plugin the Skill 助手 wants to install or create. Nothing is added
+ * until a human confirms; the confirmer becomes its owner.
+ */
+function ExtensionDraftCard({ msg }: { msg: ChatMessage }) {
+  const { authed } = useAuth();
+  const meta = msg.meta as unknown as DraftMeta;
+  const data = meta.data;
+  const kind = (data.kind === "plugin" ? "plugin" : "skill") as Extension["kind"];
+  const create = data.mode === "create";
+  const [category, setCategory] = useState(String(data.category ?? ""));
+  const [visibility, setVisibility] = useState(
+    data.visibility === "private" ? "private" : "public",
+  );
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const pending = meta.status === "pending";
+  const label = kind === "plugin" ? "插件" : "Skill";
+  const scripts = Array.isArray(data.scripts)
+    ? (data.scripts as string[])
+    : [];
+  const notes = (
+    Array.isArray(data.installed_notes) ? data.installed_notes : data.notes
+  ) as string[] | undefined;
+  const parts = partsText(data.components as Record<string, number> | undefined);
+  const status =
+    meta.status === "confirmed"
+      ? { label: create ? "已创建" : "已安装", tone: "emerald" as const }
+      : (DRAFT_STATUS[meta.status] ?? DRAFT_STATUS.pending);
+
+  const act = async (path: string, body?: unknown) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await authed(`/api/drafts/${msg.id}/${path}`, { method: "POST", body });
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      role="group"
+      aria-label={`${msg.sender_name} 的${label}${create ? "创建" : "安装"}草稿`}
+      className={`mx-auto max-w-xl rounded-xl border bg-white p-3 shadow-sm sm:p-4 ${pending ? "border-indigo-300" : "border-slate-200"}`}
+    >
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <Icon
+          name="sparkles"
+          size={18}
+          className={pending ? "text-indigo-600" : "text-slate-500"}
+        />
+        <span className="text-sm font-semibold text-slate-900">
+          {msg.sender_name} 准备{create ? "创建" : "安装"}{label}
+        </span>
+        <Badge tone={status.tone}>{status.label}</Badge>
+      </div>
+      <div className="mb-3 space-y-1.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <KindBadge kind={kind} />
+          <span className="font-mono text-sm font-medium break-all text-slate-900">
+            {String(data.name ?? "")}
+          </span>
+        </div>
+        {typeof data.description === "string" && data.description && (
+          <p className="text-sm break-words text-slate-700">
+            {data.description}
+          </p>
+        )}
+        {!create && typeof data.url === "string" && (
+          <a
+            href={data.url}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex max-w-full cursor-pointer items-center gap-1 text-xs text-indigo-700 hover:underline"
+          >
+            <span className="truncate">{data.url}</span>
+            <Icon name="external" size={12} className="shrink-0" />
+          </a>
+        )}
+        {parts && <p className="text-xs text-slate-600">包含 {parts}</p>}
+        <HarnessNote
+          harnesses={data.harnesses as string[] | null | undefined}
+        />
+      </div>
+      {pending && scripts.length > 0 && (
+        <Notice tone="warning">
+          包含 {scripts.length} 个脚本文件（{scripts.slice(0, 3).join("、")}
+          {scripts.length > 3 ? " 等" : ""}）。挂载后 bot 可能会运行它们，请先确认来源可信。
+        </Notice>
+      )}
+      {(notes ?? []).map((n) => (
+        <Notice key={n} tone="warning">
+          {NOTE_TEXT[n] ?? n}
+        </Notice>
+      ))}
+      {pending ? (
+        <>
+          <CategoryPicker value={category} onChange={setCategory} />
+          <Notice tone="error">{error}</Notice>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="可见范围"
+              value={visibility}
+              onChange={(e) => setVisibility(e.target.value)}
+              className="cursor-pointer rounded-lg border border-slate-300 px-2 py-1.5 text-base sm:text-sm"
+            >
+              <option value="public">公开到市场</option>
+              <option value="private">仅自己可见</option>
+            </select>
+            <div className="ml-auto flex gap-2">
+              <Button size="sm" disabled={busy} onClick={() => act("discard")}>
+                放弃
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={busy}
+                onClick={() =>
+                  act("confirm", {
+                    data: { category: category.trim() || DEFAULT_CATEGORY },
+                    visibility,
+                  })
+                }
+              >
+                <Icon name="check" size={14} />
+                {create ? "确认创建" : "确认安装"}
+              </Button>
+            </div>
+          </div>
+        </>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          {meta.status === "confirmed" && meta.result_id && (
+            <Link
+              to={`/skills/${meta.result_id}`}
+              className="cursor-pointer text-indigo-700 underline"
+            >
+              查看{label}
+            </Link>
+          )}
+          {meta.decided_by && (
+            <span className="text-xs text-slate-500">
+              由 {meta.decided_by} 处理
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A bot proposed by the bot creator; created only after a human confirms. */
+function BotDraftCard({ msg }: { msg: ChatMessage }) {
   const { authed } = useAuth();
   const meta = msg.meta as unknown as DraftMeta;
   const fields = DRAFT_FIELDS[meta.draft_type] ?? DRAFT_FIELDS.bot;

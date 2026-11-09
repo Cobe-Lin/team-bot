@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from team_bot.db import Base, UtcDateTime, utcnow
@@ -24,6 +24,8 @@ class Extension(Base):
         source_url: GitHub URL, or ``local:<framework>/<kind>/<name>`` for local imports.
         preset_key: Stable key of a built-in preset, for idempotent seeding.
         forked_from_id: Extension this one was copied from.
+        components: Counts of what the extension holds (see
+            :func:`team_bot.extensions.compat.components`); ``None`` until scanned.
     """
 
     __tablename__ = "extensions"
@@ -44,6 +46,7 @@ class Extension(Base):
     forked_from_id: Mapped[int | None] = mapped_column(
         ForeignKey("extensions.id", ondelete="SET NULL"), default=None
     )
+    components: Mapped[dict | None] = mapped_column(JSON, default=None)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow, onupdate=utcnow)
 
