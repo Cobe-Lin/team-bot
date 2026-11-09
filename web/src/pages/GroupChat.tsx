@@ -4,12 +4,13 @@
  */
 import {useMemo, useRef, useState} from 'react';
 import type {FormEvent, ReactNode} from 'react';
-import {useNavigate} from 'react-router';
+import {Link, useNavigate} from 'react-router';
 
 import {useAuth} from '../auth';
 import {loadDraft} from '../drafts';
 import {BypassButton} from '../components/Approvals';
 import {ContextControl} from '../components/ContextControl';
+import {EnvBindingPicker} from '../components/EnvBindingPicker';
 import {Icon} from '../components/icons';
 import {Badge, Button, EmptyState, Loading, Modal, Notice, Select, TextArea, TextInput} from '../components/ui';
 import {useApi} from '../hooks';
@@ -197,7 +198,10 @@ function BindingModal({chat, member, onClose}: {chat: ChatDetail; member: ChatMe
   const [worktree, setWorktree] = useState(Boolean(member.worktree));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const refs = member.env_groups ?? [];
+  const [groups, setGroups] = useState<string[]>(() => refs.filter((r) => r.owner_id === user?.id).map((r) => r.name));
   const foreign = member.env_var_ids.filter((id) => !vars.data?.some((v) => v.id === id));
+  const foreignGroups = refs.filter((r) => r.owner_id !== user?.id);
 
   const save = async () => {
     setError(null);
@@ -205,7 +209,12 @@ function BindingModal({chat, member, onClose}: {chat: ChatDetail; member: ChatMe
     try {
       await authed(`/api/chats/${chat.id}/members/${member.id}/binding`, {
         method: 'PUT',
-        body: {repo_ids: repoIds, env_var_ids: envIds, worktree: worktree && repoIds.length > 0},
+        body: {
+          repo_ids: repoIds,
+          env_var_ids: envIds,
+          env_groups: [...foreignGroups, ...groups.map((name) => ({owner_id: user!.id, name}))],
+          worktree: worktree && repoIds.length > 0,
+        },
       });
       onClose();
     } catch (e) {
@@ -258,23 +267,28 @@ function BindingModal({chat, member, onClose}: {chat: ChatDetail; member: ChatMe
           </div>
           <fieldset className="mb-4">
             <legend className="mb-1 text-sm font-medium text-slate-700">项目级环境变量</legend>
-            <p className="mb-1.5 text-xs text-slate-500">只能绑定你自己在本项目下创建的变量；敏感变量需确认后才能读取。</p>
-            <div className="rounded-lg border border-slate-200 p-1">
-              {vars.data.length === 0 && (
-                <p className="px-2 py-1.5 text-sm text-slate-500">
-                  你在本项目下还没有变量，去 <a href="/env" className="text-indigo-600 underline">环境变量</a> 页添加。
-                </p>
-              )}
-              {vars.data.map((v) => (
-                <CheckRow key={v.id} checked={envIds.includes(v.id)} onChange={(on) => setEnvIds((ids) => toggle(ids, v.id, on))}>
-                  <code className="font-mono text-sm">{v.name}</code>
-                  {v.sensitive && <Badge tone="red">敏感</Badge>}
-                </CheckRow>
-              ))}
-              {foreign.length > 0 && (
-                <p className="px-2 py-1.5 text-xs text-slate-500">另有 {foreign.length} 个由其他成员绑定的变量会保留。</p>
-              )}
-            </div>
+            <p className="mb-1.5 text-xs text-slate-500">
+              只能绑定你自己在本项目下创建的变量；敏感变量需确认后才能读取。勾选整组时，之后加入该组的变量也会自动带上。
+            </p>
+            <EnvBindingPicker
+              vars={vars.data}
+              ids={envIds}
+              groups={groups}
+              onChange={(next) => {
+                setEnvIds(next.ids);
+                setGroups(next.groups);
+              }}
+              empty={
+                <>
+                  你在本项目下还没有变量，去 <Link to="/env" className="text-indigo-600 underline">环境变量</Link> 页添加。
+                </>
+              }
+            />
+            {(foreign.length > 0 || foreignGroups.length > 0) && (
+              <p className="mt-1.5 text-xs text-slate-500">
+                另有其他成员绑定的 {[foreign.length && `${foreign.length} 个变量`, foreignGroups.length && `${foreignGroups.length} 个变量组`].filter(Boolean).join('、')}会保留。
+              </p>
+            )}
           </fieldset>
           <div className="flex justify-end gap-2">
             <Button onClick={onClose}>取消</Button>
@@ -346,6 +360,7 @@ function MembersPanel({chat, onClose}: {chat: ChatDetail; onClose?(): void}) {
                     {m.repo_ids.length ? m.repo_ids.map(repoName).join('、') : '项目根目录'}
                     {m.worktree && ' · 独立工作区'}
                     {m.env_var_ids.length > 0 && ` · ${m.env_var_ids.length} 个变量`}
+                    {(m.env_groups?.length ?? 0) > 0 && ` · ${m.env_groups!.length} 个变量组`}
                   </p>
                 )}
               </div>

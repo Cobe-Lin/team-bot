@@ -153,6 +153,6 @@ test('group chat binds a repo and autocompletes mentions', async () => {
   await userEvent.click(within(dialog).getByRole('button', {name: '保存'}));
   await waitFor(() => {
     const call = api.mock.calls.find(([u]) => u === '/api/chats/4/members/2/binding');
-    expect(JSON.parse(String(call![1]!.body))).toEqual({repo_ids: [9], env_var_ids: [], worktree: true});
+    expect(JSON.parse(String(call![1]!.body))).toEqual({repo_ids: [9], env_var_ids: [], env_groups: [], worktree: true});
   });
 });

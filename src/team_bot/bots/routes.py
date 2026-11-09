@@ -25,6 +25,7 @@ from team_bot.bots.service import (
     set_smtp,
 )
 from team_bot.danger.rules import RULES_BY_ID, catalog
+from team_bot.envvars.service import clean_group
 from team_bot.extensions.service import can_read_extension, mounted
 from team_bot.instance.settings import get_setting
 from team_bot.models import Bot, BotEnvBinding, EnvVar, Extension, HarnessAccount, User
@@ -79,6 +80,7 @@ class BotIn(BaseModel):
     effort: str | None = Field(default=None, max_length=32)
     extension_ids: list[int] = Field(default_factory=list)
     env_var_ids: list[int] = Field(default_factory=list)
+    env_groups: list[str] = Field(default_factory=list, max_length=50)
     visibility: Visibility = "private"
     allow_reference: bool = False
     email: EmailStr | None = None
@@ -106,6 +108,7 @@ class BotPatch(BaseModel):
     effort: str | None = Field(default=None, max_length=32)
     extension_ids: list[int] | None = None
     env_var_ids: list[int] | None = None
+    env_groups: list[str] | None = Field(default=None, max_length=50)
     visibility: Visibility | None = None
     allow_reference: bool | None = None
     email: EmailStr | Literal[""] | None = None
@@ -162,6 +165,7 @@ class BotOut(BaseModel):
     extensions: list[ExtensionRef]
     danger_config: dict
     env_var_ids: list[int] | None = None
+    env_groups: list[str] | None = None
     has_api_key: bool | None = None
     email: str | None = None
     smtp: SmtpOut | None = None
@@ -214,6 +218,7 @@ def bot_out(request: Request, session: Session, bot: Bot, user: User) -> BotOut:
     if is_owner:
         smtp = get_smtp(request.app.state.cipher, bot)
         out.env_var_ids = bot.env_var_ids
+        out.env_groups = bot.env_groups or []
         out.has_api_key = bot.encrypted_api_key is not None
         out.email = bot.email
         if smtp:
@@ -295,6 +300,25 @@ def _set_env(session: Session, bot: Bot, ids: list[int], user: User) -> None:
     bot.env_bindings = [BotEnvBinding(env_var_id=v) for v in dict.fromkeys(ids)]
 
 
+def _set_env_groups(session: Session, bot: Bot, names: list[str], user: User) -> None:
+    """Binds whole user-scope groups; each new one must hold some of the user's variables."""
+    wanted = list(dict.fromkeys(clean_group(n) for n in names if clean_group(n)))
+    known = set(
+        session.scalars(
+            select(EnvVar.group_name).where(
+                EnvVar.owner_id == user.id,
+                EnvVar.project_id.is_(None),
+                EnvVar.group_name.in_(wanted),
+            )
+        )
+    )
+    # A bound group whose variables were all deleted may stay bound; it picks
+    # them up again if the group is refilled.
+    if set(wanted) - known - set(bot.env_groups or []):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="env_group_not_found")
+    bot.env_groups = wanted
+
+
 def _apply_smtp(request: Request, bot: Bot, smtp: SmtpIn) -> None:
     cipher = request.app.state.cipher
     data = smtp.model_dump()
@@ -365,6 +389,7 @@ def create_bot(body: BotIn, request: Request, session: SessionDep, user: Current
     session.flush()
     set_extensions(bot, body.extension_ids)
     _set_env(session, bot, body.env_var_ids, user)
+    _set_env_groups(session, bot, body.env_groups, user)
     set_api_key(request.app.state.cipher, bot, body.api_key)
     if body.smtp:
         _apply_smtp(request, bot, body.smtp)
@@ -478,6 +503,8 @@ def update_bot(
         set_extensions(bot, body.extension_ids)
     if body.env_var_ids is not None:
         _set_env(session, bot, body.env_var_ids, user)
+    if body.env_groups is not None:
+        _set_env_groups(session, bot, body.env_groups, user)
     if body.api_key is not None:
         set_api_key(request.app.state.cipher, bot, body.api_key.strip() or None)
     if body.smtp_clear:

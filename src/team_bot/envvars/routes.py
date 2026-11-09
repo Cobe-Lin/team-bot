@@ -11,6 +11,7 @@ from team_bot.auth.deps import CurrentUser, SessionDep
 from team_bot.crypto import Cipher
 from team_bot.envvars.service import (
     NAME_RE,
+    clean_group,
     decrypt_value,
     encrypt_value,
     get_cipher,
@@ -32,6 +33,7 @@ class EnvVarIn(BaseModel):
     sensitive: bool | None = None
     description: str = Field(default="", max_length=500)
     project_id: int | None = None
+    group: str = Field(default="", max_length=64)
 
     @field_validator("name")
     @classmethod
@@ -47,6 +49,39 @@ class EnvVarPatch(BaseModel):
     value: str | None = Field(default=None, max_length=65_536)
     sensitive: bool | None = None
     description: str | None = Field(default=None, max_length=500)
+    group: str | None = Field(default=None, max_length=64)
+
+
+class BulkItem(BaseModel):
+    """One variable of a bulk import."""
+
+    name: str
+    value: str = Field(max_length=65_536)
+    sensitive: bool | None = None
+    description: str = Field(default="", max_length=500)
+
+    @field_validator("name")
+    @classmethod
+    def _valid_name(cls, v: str) -> str:
+        if not NAME_RE.match(v):
+            raise ValueError("invalid variable name")
+        return v
+
+
+class BulkIn(BaseModel):
+    """Several variables at once, e.g. pasted from a ``.env`` file.
+
+    Attributes:
+        project_id: Scope for every item; ``None`` for user-global.
+        group: Group every item joins, ``""`` for none.
+        overwrite: Replace existing variables of the same name in this scope
+            (value, sensitivity, description and group); otherwise skip them.
+    """
+
+    items: list[BulkItem] = Field(min_length=1, max_length=200)
+    project_id: int | None = None
+    group: str = Field(default="", max_length=64)
+    overwrite: bool = False
 
 
 class EnvVarOut(BaseModel):
@@ -58,6 +93,7 @@ class EnvVarOut(BaseModel):
     project_id: int | None
     sensitive: bool
     description: str
+    group: str
     masked_value: str
     created_at: datetime
     updated_at: datetime
@@ -71,6 +107,7 @@ def _out(cipher: Cipher, var: EnvVar) -> EnvVarOut:
         project_id=var.project_id,
         sensitive=var.sensitive,
         description=var.description,
+        group=var.group_name,
         masked_value=mask(decrypt_value(cipher, var), var.sensitive),
         created_at=var.created_at,
         updated_at=var.updated_at,
@@ -123,10 +160,70 @@ def create_env_var(
         encrypted_value=encrypt_value(cipher, body.value),
         sensitive=looks_sensitive(body.name) if body.sensitive is None else body.sensitive,
         description=body.description,
+        group_name=clean_group(body.group),
     )
     session.add(var)
     session.commit()
     return _out(cipher, var)
+
+
+class BulkOut(BaseModel):
+    """What a bulk import did."""
+
+    created: list[EnvVarOut]
+    updated: list[EnvVarOut]
+    skipped: list[str]
+
+
+@router.post("/bulk", response_model=BulkOut)
+def bulk_env_vars(
+    body: BulkIn, session: SessionDep, user: CurrentUser, cipher: CipherDep
+) -> BulkOut:
+    """Creates (and with ``overwrite`` updates) several variables in one scope.
+
+    All or nothing: a duplicate name within the request fails the whole
+    import before anything is written.
+    """
+    names = [i.name for i in body.items]
+    if len(set(names)) != len(names):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="env_var_duplicate")
+    if body.project_id is not None:
+        get_accessible_project(session, body.project_id, user)
+    group = clean_group(body.group)
+    scope = (
+        EnvVar.project_id.is_(None)
+        if body.project_id is None
+        else EnvVar.project_id == body.project_id
+    )
+    existing = {
+        v.name: v
+        for v in session.scalars(
+            select(EnvVar).where(EnvVar.owner_id == user.id, scope, EnvVar.name.in_(names))
+        )
+    }
+    created, updated, skipped = [], [], []
+    for item in body.items:
+        sensitive = looks_sensitive(item.name) if item.sensitive is None else item.sensitive
+        var = existing.get(item.name)
+        if var is not None and not body.overwrite:
+            skipped.append(item.name)
+            continue
+        if var is None:
+            var = EnvVar(owner_id=user.id, project_id=body.project_id, name=item.name)
+            session.add(var)
+            created.append(var)
+        else:
+            updated.append(var)
+        var.encrypted_value = encrypt_value(cipher, item.value)
+        var.sensitive = sensitive
+        var.description = item.description
+        var.group_name = group
+    session.commit()
+    return BulkOut(
+        created=[_out(cipher, v) for v in created],
+        updated=[_out(cipher, v) for v in updated],
+        skipped=skipped,
+    )
 
 
 @router.patch("/{var_id}", response_model=EnvVarOut)
@@ -141,6 +238,8 @@ def update_env_var(
         var.sensitive = body.sensitive
     if body.description is not None:
         var.description = body.description
+    if body.group is not None:
+        var.group_name = clean_group(body.group)
     session.commit()
     return _out(cipher, var)
 

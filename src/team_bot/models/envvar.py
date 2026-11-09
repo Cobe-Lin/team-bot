@@ -19,6 +19,8 @@ class EnvVar(Base):
         project_id: ``None`` for user-global scope, else the project it belongs to.
         encrypted_value: ``nonce || ciphertext || tag``.
         sensitive: Whether the value is kept out of bot process environments.
+        group_name: Optional group, e.g. one database's host, port and
+            password; bots can bind the whole group. ``""`` for none.
     """
 
     __tablename__ = "env_vars"
@@ -32,6 +34,7 @@ class EnvVar(Base):
     encrypted_value: Mapped[bytes] = mapped_column(LargeBinary)
     sensitive: Mapped[bool] = mapped_column(Boolean, default=False)
     description: Mapped[str] = mapped_column(String(500), default="")
+    group_name: Mapped[str] = mapped_column(String(64), default="", server_default="")
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow, onupdate=utcnow)
 

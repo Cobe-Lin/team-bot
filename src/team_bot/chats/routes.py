@@ -36,6 +36,7 @@ from team_bot.chats.service import (
     quote_meta,
     trim_trace,
 )
+from team_bot.envvars.service import clean_group
 from team_bot.models import (
     Attachment,
     Bot,
@@ -80,11 +81,19 @@ class MemberIn(BaseModel):
     email: str | None = Field(default=None, max_length=320)
 
 
+class EnvGroupRef(BaseModel):
+    """A project-scope env var group; groups are per owner."""
+
+    owner_id: int
+    name: str = Field(min_length=1, max_length=64)
+
+
 class BindingIn(BaseModel):
     """A bot's repos and project-level env vars in this group."""
 
     repo_ids: list[int] = Field(default_factory=list, max_length=50)
     env_var_ids: list[int] = Field(default_factory=list, max_length=100)
+    env_groups: list[EnvGroupRef] = Field(default_factory=list, max_length=50)
     worktree: bool = False
 
 
@@ -125,6 +134,7 @@ class MemberOut(BaseModel):
     added_by: int | None = None
     repo_ids: list[int] = []
     env_var_ids: list[int] = []
+    env_groups: list[EnvGroupRef] = []
     worktree: bool = False
     worktree_branch: str | None = None
 
@@ -230,6 +240,7 @@ def chat_detail(request: Request, session: Session, chat: Chat, membership: Chat
                     added_by=m.added_by,
                     repo_ids=m.repo_ids or [],
                     env_var_ids=m.env_var_ids or [],
+                    env_groups=m.env_groups or [],
                     worktree=m.worktree,
                     worktree_branch=worktree.branch_name(chat.id, m.bot_id) if m.worktree else None,
                 )
@@ -430,6 +441,7 @@ def bind_member(
     )
     if len(own) != len(added):
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="env_var_not_found")
+    groups = _env_groups(session, chat, member, body.env_groups, user)
     if body.worktree and not repo_ids:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="worktree_needs_repo")
     changing = body.worktree or member.worktree
@@ -438,10 +450,38 @@ def bind_member(
     _sync_worktrees(request, session, chat, member, repo_ids if body.worktree else [])
     member.repo_ids = repo_ids
     member.env_var_ids = env_ids
+    member.env_groups = groups
     member.worktree = body.worktree
     session.commit()
     _notify_changed(session, request.app.state.hub, chat)
     return chat_detail(request, session, chat, membership)
+
+
+def _env_groups(
+    session: Session, chat: Chat, member: ChatMember, refs: list[EnvGroupRef], user: User
+) -> list[dict]:
+    """Validates a member's group bindings the way single variables are.
+
+    Only the editor's own project-scope groups may be added; groups someone
+    else bound earlier may be kept.
+    """
+    previous = {(g["owner_id"], g["name"]) for g in member.env_groups or []}
+    wanted = list(dict.fromkeys((r.owner_id, clean_group(r.name)) for r in refs))
+    added = [name for owner, name in wanted if (owner, name) not in previous]
+    if any(owner != user.id for owner, name in wanted if (owner, name) not in previous):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="env_group_not_found")
+    known = set(
+        session.scalars(
+            select(EnvVar.group_name).where(
+                EnvVar.owner_id == user.id,
+                EnvVar.project_id == chat.project_id,
+                EnvVar.group_name.in_(added),
+            )
+        )
+    )
+    if set(added) - known:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="env_group_not_found")
+    return [{"owner_id": owner, "name": name} for owner, name in wanted]
 
 
 def _member_repos(session: Session, chat: Chat, ids: list[int]) -> list[Repo]:

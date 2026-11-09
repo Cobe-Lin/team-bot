@@ -102,6 +102,8 @@ export interface EnvVar {
   project_id: number | null;
   sensitive: boolean;
   description: string;
+  /** Group name, '' for none; groups are per scope and bindable as a whole. */
+  group: string;
   masked_value: string;
   created_at: string;
   updated_at: string;
@@ -169,6 +171,8 @@ export interface Bot {
   extensions: {id: number; kind: 'skill' | 'plugin'; name: string; title: string}[];
   danger_config: DangerConfig;
   env_var_ids: number[] | null;
+  /** Whole user-scope env var groups bound to the bot (owner only). */
+  env_groups?: string[] | null;
   has_api_key: boolean | null;
   /** Shared harness account the bot runs on; null follows the harness default. */
   account_id: number | null;
@@ -252,6 +256,12 @@ export interface Chat {
   busy?: boolean;
 }
 
+/** A project-scope env var group bound in a group chat. */
+export interface EnvGroupRef {
+  owner_id: number;
+  name: string;
+}
+
 /** A user or bot in a chat. */
 export interface ChatMember {
   id: number;
@@ -263,6 +273,8 @@ export interface ChatMember {
   added_by: number | null;
   repo_ids: number[];
   env_var_ids: number[];
+  /** Whole project-scope env var groups; a group belongs to one owner. */
+  env_groups?: EnvGroupRef[];
   /** Works in its own git worktrees of `repo_ids`. */
   worktree?: boolean;
   /** Branch those worktrees use, when `worktree` is on. */

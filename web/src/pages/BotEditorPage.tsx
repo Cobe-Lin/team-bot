@@ -9,6 +9,7 @@ import {Link, useNavigate, useParams} from 'react-router';
 import {useAuth} from '../auth';
 import {BotSchedules} from '../components/BotSchedules';
 import {DangerRulesEditor} from '../components/DangerRules';
+import {EnvBindingPicker} from '../components/EnvBindingPicker';
 import {HarnessInstallHint} from '../components/HarnessList';
 import {Icon} from '../components/icons';
 import {Markdown} from '../components/Markdown';
@@ -30,6 +31,7 @@ interface Form {
   account_id: string;
   extension_ids: number[];
   env_var_ids: number[];
+  env_groups: string[];
   visibility: 'private' | 'public';
   allow_reference: boolean;
   email: string;
@@ -52,6 +54,7 @@ const EMPTY: Form = {
   account_id: '',
   extension_ids: [],
   env_var_ids: [],
+  env_groups: [],
   visibility: 'private',
   allow_reference: false,
   email: '',
@@ -76,6 +79,7 @@ function toForm(bot: Bot): Form {
     account_id: bot.account_id ? String(bot.account_id) : '',
     extension_ids: bot.extensions.map((e) => e.id),
     env_var_ids: bot.env_var_ids ?? [],
+    env_groups: bot.env_groups ?? [],
     visibility: bot.visibility,
     allow_reference: bot.allow_reference,
     email: bot.email ?? '',
@@ -121,6 +125,7 @@ function toBody(form: Form, isNew: boolean, system = false, background = false):
     account_id: form.account_id ? Number(form.account_id) : null,
     extension_ids: form.extension_ids,
     env_var_ids: form.env_var_ids,
+    env_groups: form.env_groups,
     visibility: form.visibility,
     allow_reference: form.visibility === 'public' && form.allow_reference,
     email: form.email,
@@ -150,42 +155,6 @@ function Section({title, hint, children}: {title: string; hint?: ReactNode; chil
       {hint && <p className="mt-0.5 text-sm text-slate-500">{hint}</p>}
       <div className="mt-4">{children}</div>
     </Card>
-  );
-}
-
-/** Checkbox list for multi-select of env vars. */
-function CheckList<T extends {id: number}>({
-  items,
-  selected,
-  onChange,
-  render,
-  empty,
-}: {
-  items: T[];
-  selected: number[];
-  onChange(ids: number[]): void;
-  render(item: T): ReactNode;
-  empty: ReactNode;
-}) {
-  if (items.length === 0) return <p className="text-sm text-slate-500">{empty}</p>;
-  return (
-    <ul className="max-h-64 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200">
-      {items.map((item) => (
-        <li key={item.id}>
-          <label className="flex cursor-pointer items-center gap-3 px-3 py-2 hover:bg-slate-50">
-            <input
-              type="checkbox"
-              className="size-4 accent-indigo-600"
-              checked={selected.includes(item.id)}
-              onChange={(e) =>
-                onChange(e.target.checked ? [...selected, item.id] : selected.filter((i) => i !== item.id))
-              }
-            />
-            <span className="min-w-0 flex-1 text-sm">{render(item)}</span>
-          </label>
-        </li>
-      ))}
-    </ul>
   );
 }
 
@@ -704,21 +673,17 @@ export function BotEditorPage() {
         )}
 
         {!system && (
-        <Section title="环境变量" hint="运行时注入；敏感变量的值只能通过 get_secret 工具在审批后读取。">
-          <CheckList
-            items={(envVars.data ?? []).filter((v) => v.scope === 'user')}
-            selected={form.env_var_ids}
-            onChange={(ids) => set('env_var_ids', ids)}
+        <Section title="环境变量" hint="运行时注入；敏感变量的值只能通过 get_secret 工具在审批后读取。勾选整组时，之后加入该组的变量也会自动带上。">
+          <EnvBindingPicker
+            vars={(envVars.data ?? []).filter((v) => v.scope === 'user')}
+            ids={form.env_var_ids}
+            groups={form.env_groups}
+            onChange={({ids, groups}) => setForm((f) => ({...f, env_var_ids: ids, env_groups: groups}))}
             empty={
               <>
                 还没有个人环境变量，去 <Link className="text-indigo-600 underline" to="/env">环境变量</Link> 添加。
               </>
             }
-            render={(v) => (
-              <>
-                <code className="font-medium">{v.name}</code> {v.sensitive && <Badge tone="amber">敏感</Badge>}
-              </>
-            )}
           />
         </Section>
         )}

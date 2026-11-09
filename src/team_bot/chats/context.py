@@ -15,9 +15,9 @@ from team_bot.chats import worktree
 from team_bot.chats.worktree import Worktree
 from team_bot.crypto import Cipher
 from team_bot.db import utcnow
-from team_bot.envvars.service import decrypt_value
+from team_bot.envvars.service import bound_env_vars, decrypt_value
 from team_bot.extensions.service import mounted, plugin_dirs, skills_prompt
-from team_bot.models import Bot, Chat, ChatMember, EnvVar, Project, Repo
+from team_bot.models import Bot, Chat, ChatMember, Project, Repo
 
 API_KEY_ENV = {
     "claude": "ANTHROPIC_API_KEY",
@@ -109,13 +109,6 @@ def worktree_cwd(home: Path, chat_id: int, bot_id: int, trees: list[Worktree]) -
     ]
 
 
-def _env_vars(session: Session, bot: Bot, member: ChatMember) -> list[EnvVar]:
-    ids = list(dict.fromkeys([*bot.env_var_ids, *(member.env_var_ids or [])]))
-    if not ids:
-        return []
-    return list(session.scalars(select(EnvVar).where(EnvVar.id.in_(ids))))
-
-
 def build_context(
     session: Session, cipher: Cipher, home: Path, chat: Chat, member: ChatMember
 ) -> TurnContext:
@@ -138,7 +131,7 @@ def build_context(
 
     env: dict[str, str] = {}
     secrets: list[str] = []
-    for var in _env_vars(session, bot, member):
+    for var in bound_env_vars(session, bot, member, chat.project_id):
         if var.sensitive:
             secrets.append(var.name)
         else:

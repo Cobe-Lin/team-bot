@@ -49,6 +49,8 @@ class ChatMember(Base):
             credentials are used regardless.
         repo_ids: Repos a bot works in for this chat (groups only).
         env_var_ids: Project-scoped env vars bound to a bot in this chat.
+        env_groups: Project-scoped env var groups bound as a whole, as
+            ``{"owner_id": int, "name": str}``; a group is per owner.
         worktree: The bot works in its own git worktrees of ``repo_ids``
             instead of the shared checkouts.
         driver_session: Harness session id to resume on the next turn.
@@ -82,6 +84,7 @@ class ChatMember(Base):
     )
     repo_ids: Mapped[list] = mapped_column(JSON, default=list)
     env_var_ids: Mapped[list] = mapped_column(JSON, default=list)
+    env_groups: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
     worktree: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     driver_session: Mapped[str | None] = mapped_column(String(255), default=None)
     driver_key: Mapped[str | None] = mapped_column(String(1100), default=None)

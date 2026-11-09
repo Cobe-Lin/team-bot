@@ -23,10 +23,10 @@ from team_bot.bots.presets import is_background
 from team_bot.bots.service import get_smtp
 from team_bot.chats.service import post_message
 from team_bot.danger.broker import TEAM_BOT_MCP, audit
-from team_bot.envvars.service import decrypt_value
+from team_bot.envvars.service import bound_env_vars, decrypt_value
 from team_bot.harness.base import McpServerSpec, ToolRequest
 from team_bot.mailer import Mail, Mailer, SmtpMailer
-from team_bot.models import Attachment, Bot, Chat, ChatMember, EnvVar, Extension, User
+from team_bot.models import Attachment, Bot, Chat, ChatMember, Extension, User
 
 
 class ToolError(Exception):
@@ -92,10 +92,14 @@ async def get_secret(state, run, args: dict) -> str:
                 ChatMember.chat_id == run.chat_id, ChatMember.bot_id == run.bot_id
             )
         )
-        ids = [*bot.env_var_ids, *((member.env_var_ids if member else None) or [])]
-        var = session.scalar(
-            select(EnvVar).where(EnvVar.id.in_(ids), EnvVar.name == name, EnvVar.sensitive)
-        )
+        chat = session.get(Chat, run.chat_id)
+        project_id = chat.project_id if chat else None
+        found = [
+            v
+            for v in bound_env_vars(session, bot, member, project_id)
+            if v.name == name and v.sensitive
+        ]
+        var = found[-1] if found else None
         if var is None:
             raise ToolError(f"没有绑定名为 {name} 的敏感变量")
         audit(session, "secret.read", bot_id=run.bot_id, chat_id=run.chat_id, name=name)
