@@ -13,6 +13,7 @@ import {AdminUsersPage} from './pages/AdminUsersPage';
 import {BotEditorPage} from './pages/BotEditorPage';
 import {BotsPage} from './pages/BotsPage';
 import {EnvVarsPage} from './pages/EnvVarsPage';
+import {AccountsPage} from './pages/AccountsPage';
 import {ExtensionDetailPage} from './pages/ExtensionDetailPage';
 import {ExtensionsPage} from './pages/ExtensionsPage';
 import {ChatsRoute} from './pages/GroupChat';
@@ -77,6 +78,7 @@ export function AppRoutes() {
           <Route path="/skills/:id" element={<ExtensionDetailPage />} />
           <Route path="/specs" element={<Navigate to="/skills" replace />} />
           <Route path="/env" element={<EnvVarsPage />} />
+          <Route path="/accounts" element={<AccountsPage />} />
           <Route element={<RequireAuth admin />}>
             <Route path="/admin/users" element={<AdminUsersPage />} />
             <Route path="/admin/settings" element={<AdminSettingsPage />} />

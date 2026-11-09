@@ -1,0 +1,92 @@
+import {screen, waitFor, within} from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import {afterEach, expect, test, vi} from 'vitest';
+
+import {alice, mockApi, renderAt, tokenFor} from '../test-utils';
+
+afterEach(() => vi.unstubAllGlobals());
+
+const account = (over: object) => ({
+  id: 1,
+  harness: 'claude',
+  name: '小王的 Max',
+  kind: 'subscription',
+  base_url: null,
+  model: null,
+  is_default: false,
+  note: '',
+  masked_secret: '••••••en',
+  logged_in: true,
+  status: 'unknown',
+  status_detail: '',
+  checked_at: null,
+  bot_count: 0,
+  created_by_name: 'Bob',
+  updated_by_name: 'Bob',
+  can_delete: false,
+  created_at: '2026-11-09T00:00:00Z',
+  updated_at: '2026-11-09T00:00:00Z',
+  ...over,
+});
+
+test('add a claude relay account as the default', async () => {
+  let sent: Record<string, unknown> | undefined;
+  let list = [account({})];
+  mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/accounts': () => [200, list],
+    'POST /api/accounts': (body) => {
+      sent = body as Record<string, unknown>;
+      const created = account({id: 2, ...sent, is_default: true, masked_secret: '••••••xy'});
+      list = [...list, created];
+      return [201, created];
+    },
+  });
+  renderAt('/accounts');
+  expect(await screen.findByText('小王的 Max')).toBeInTheDocument();
+  // Bob created it and Alice is not admin here, so it cannot be deleted.
+  expect(screen.queryByRole('button', {name: '删除'})).not.toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole('button', {name: '添加账号'}));
+  const dialog = screen.getByRole('dialog', {name: '添加账号'});
+  await userEvent.selectOptions(within(dialog).getByLabelText('类型'), 'api_key');
+  await userEvent.type(within(dialog).getByLabelText('名称'), '中转');
+  await userEvent.type(within(dialog).getByLabelText('API Key'), 'sk-relay');
+  await userEvent.type(within(dialog).getByLabelText('中转地址（可选）'), 'https://relay.test');
+  await userEvent.click(within(dialog).getByLabelText(/设为默认/));
+  await userEvent.click(within(dialog).getByRole('button', {name: '保存'}));
+
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  expect(sent).toEqual({
+    harness: 'claude',
+    kind: 'api_key',
+    name: '中转',
+    note: '',
+    is_default: true,
+    secret: 'sk-relay',
+    base_url: 'https://relay.test',
+    model: null,
+  });
+  expect(await screen.findByText('中转')).toBeInTheDocument();
+  expect(screen.getByText('默认')).toBeInTheDocument();
+});
+
+test('codex device login shows the code and finishes', async () => {
+  let polls = 0;
+  mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/accounts': () => [200, [account({id: 3, harness: 'codex', name: 'Codex 号', masked_secret: null, logged_in: false})]],
+    'POST /api/accounts/3/login': () => [200, {status: 'running', url: 'https://auth.openai.com/codex/device', code: 'ABCD-12345', message: ''}],
+    'GET /api/accounts/3/login': () => {
+      polls += 1;
+      return [200, {status: 'done', url: null, code: null, message: '登录成功'}];
+    },
+  });
+  renderAt('/accounts');
+  expect(await screen.findByText('未登录')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', {name: '登录'}));
+  expect(await screen.findByText('ABCD-12345')).toBeInTheDocument();
+  expect(screen.getByRole('link', {name: /auth\.openai\.com/})).toHaveAttribute('href', 'https://auth.openai.com/codex/device');
+  expect(await screen.findByText(/登录成功/, undefined, {timeout: 4000})).toBeInTheDocument();
+  expect(polls).toBeGreaterThan(0);
+});

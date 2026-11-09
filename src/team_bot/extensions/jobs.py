@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from team_bot.accounts.service import default_env
 from team_bot.auth.deps import CurrentUser, SessionDep
 from team_bot.db import utcnow
 from team_bot.extensions import store
@@ -197,6 +198,7 @@ class SkillJobRunner:
             prompt = job.prompt
             harness = get_setting(session, state.cipher, state.settings, "tool_harness")
             model = get_setting(session, state.cipher, state.settings, "tool_model")
+            env = default_env(session, state.cipher, home, harness or "")
             creator = preset_dir(home, session, SKILL_CREATOR)
         driver = state.harnesses.get(harness or "")
         if driver is None:
@@ -213,6 +215,7 @@ class SkillJobRunner:
             cwd=str(workdir),
             system_prompt=_SYSTEM.format(guide=guide),
             model=model,
+            env=env,
             plugins=[str(creator)] if driver.name == "claude" else [],
         )
         control = TurnControl()

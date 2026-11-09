@@ -1,0 +1,252 @@
+import json
+import stat
+
+from helpers import make_bot, open_dm
+
+from team_bot.accounts import cli
+from team_bot.accounts.service import account_env, codex_home
+from team_bot.chats.context import build_context
+from team_bot.models import Bot, Chat, ChatMember, HarnessAccount
+
+TOKEN = "sk-ant-oat01-very-secret-token"
+
+
+def _create(client, headers, **kw):
+    body = {"harness": "claude", "name": "Alice 订阅", "kind": "subscription", "secret": TOKEN}
+    resp = client.post("/api/accounts", json={**body, **kw}, headers=headers)
+    assert resp.status_code == 201, resp.text
+    return resp.json()
+
+
+def test_secret_is_write_only_and_encrypted(client, alice, bob):
+    acc = _create(client, alice)
+    assert TOKEN not in json.dumps(acc)
+    assert acc["masked_secret"] == "••••••en" and acc["logged_in"] is True
+    assert acc["created_by_name"] == "Alice"
+    listed = client.get("/api/accounts", headers=bob).json()
+    assert [a["id"] for a in listed] == [acc["id"]]
+    assert listed[0]["can_delete"] is False
+    with client.app.state.session_factory() as s:
+        assert TOKEN.encode() not in s.get(HarnessAccount, acc["id"]).encrypted_secret
+
+
+def test_validation(client, alice):
+    missing = {"harness": "claude", "name": "x", "kind": "api_key"}
+    assert client.post("/api/accounts", json=missing, headers=alice).status_code == 422
+    bad_url = {**missing, "secret": "k", "base_url": "ftp://x"}
+    assert client.post("/api/accounts", json=bad_url, headers=alice).status_code == 422
+    sub_url = {**missing, "kind": "subscription", "secret": "k", "base_url": "https://r"}
+    assert client.post("/api/accounts", json=sub_url, headers=alice).status_code == 422
+    other = {**missing, "harness": "zcode", "secret": "k"}
+    assert client.post("/api/accounts", json=other, headers=alice).status_code == 422
+    bad_auth = {"harness": "codex", "name": "c", "kind": "subscription", "secret": "nope"}
+    assert client.post("/api/accounts", json=bad_auth, headers=alice).status_code == 422
+
+
+def test_colleagues_edit_but_only_creator_or_admin_deletes(client, alice, bob):
+    acc = _create(client, bob)
+    resp = client.patch(
+        f"/api/accounts/{acc['id']}", json={"name": "新名字", "secret": "sk-new-2"}, headers=bob
+    )
+    assert resp.json()["masked_secret"] == "••••••-2"
+    carol_edit = client.patch(
+        f"/api/accounts/{acc['id']}", json={"note": "额度满了"}, headers=alice
+    )
+    assert carol_edit.json()["updated_by_name"] == "Alice"
+    mine = _create(client, alice)
+    assert client.delete(f"/api/accounts/{mine['id']}", headers=bob).status_code == 403
+    # Alice registered first, so she is the admin.
+    assert client.delete(f"/api/accounts/{acc['id']}", headers=alice).status_code == 204
+    assert client.delete(f"/api/accounts/{mine['id']}", headers=alice).status_code == 204
+    assert client.get("/api/accounts", headers=alice).json() == []
+
+
+def test_one_default_per_harness(client, alice):
+    a = _create(client, alice, is_default=True)
+    b = _create(client, alice, name="B")
+    c = _create(client, alice, harness="codex", kind="subscription", secret=None, is_default=True)
+    client.post(f"/api/accounts/{b['id']}/default", json={"on": True}, headers=alice)
+    rows = {r["id"]: r["is_default"] for r in client.get("/api/accounts", headers=alice).json()}
+    assert rows == {a["id"]: False, b["id"]: True, c["id"]: True}
+    client.post(f"/api/accounts/{b['id']}/default", json={"on": False}, headers=alice)
+    rows = {r["id"]: r["is_default"] for r in client.get("/api/accounts", headers=alice).json()}
+    assert rows[b["id"]] is False
+
+
+def test_claude_env_mapping(client, tmp_path):
+    cipher = client.app.state.cipher
+    acc = HarnessAccount(id=1, harness="claude", kind="subscription")
+    from team_bot.accounts.service import set_secret
+
+    set_secret(cipher, acc, "tok")
+    env = account_env(cipher, tmp_path, acc)
+    assert env["CLAUDE_CODE_OAUTH_TOKEN"] == "tok"
+    # Inherited relay settings are blanked so they cannot win.
+    assert env["ANTHROPIC_BASE_URL"] == env["ANTHROPIC_AUTH_TOKEN"] == ""
+    assert env["ANTHROPIC_API_KEY"] == env["ANTHROPIC_MODEL"] == ""
+
+    acc.kind, acc.base_url, acc.model = "api_key", "https://relay.test", "claude-x"
+    env = account_env(cipher, tmp_path, acc)
+    assert env["ANTHROPIC_BASE_URL"] == "https://relay.test"
+    assert env["ANTHROPIC_AUTH_TOKEN"] == "tok" and env["ANTHROPIC_API_KEY"] == ""
+    assert env["ANTHROPIC_MODEL"] == "claude-x" and env["CLAUDE_CODE_OAUTH_TOKEN"] == ""
+
+    acc.base_url = None
+    assert account_env(cipher, tmp_path, acc)["ANTHROPIC_API_KEY"] == "tok"
+
+
+def test_codex_home_is_private_and_shares_config(tmp_path):
+    server = tmp_path / "server"
+    server.mkdir()
+    (server / "config.toml").write_text('model = "gpt"\n')
+    path = codex_home(tmp_path / "home", 7, server_home=server)
+    assert path == tmp_path / "home" / "accounts" / "7" / "codex"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o700
+    assert (path / "config.toml").read_text() == 'model = "gpt"\n'
+
+
+def _context(client, alice, fake, harness, **bot_fields):
+    bot = make_bot(client, alice)
+    chat = open_dm(client, alice, bot["id"])
+    session = client.app.state.session_factory()
+    row = session.get(Bot, bot["id"])
+    row.harness = harness
+    for k, v in bot_fields.items():
+        setattr(row, k, v)
+    session.commit()
+    member = session.query(ChatMember).filter_by(chat_id=chat["id"], bot_id=bot["id"]).one()
+    state = client.app.state
+    ctx = build_context(
+        session, state.cipher, state.settings.home, session.get(Chat, chat["id"]), member
+    )
+    session.close()
+    return ctx
+
+
+def test_bot_follows_default_or_its_own_account(client, alice, fake):
+    default = _create(client, alice, secret="default-token", is_default=True)
+    own = _create(client, alice, secret="own-token")
+    ctx = _context(client, alice, fake, "claude")
+    assert ctx.env["CLAUDE_CODE_OAUTH_TOKEN"] == "default-token"
+    ctx = _context(client, alice, fake, "claude", account_id=own["id"])
+    assert ctx.env["CLAUDE_CODE_OAUTH_TOKEN"] == "own-token"
+    # An account for another harness is ignored.
+    codex = _create(client, alice, harness="codex", kind="subscription", secret=None)
+    ctx = _context(client, alice, fake, "claude", account_id=codex["id"])
+    assert ctx.env["CLAUDE_CODE_OAUTH_TOKEN"] == "default-token"
+    assert default["id"]
+
+
+def test_bot_api_key_beats_accounts(client, alice, fake):
+    _create(client, alice, is_default=True)
+    from team_bot.bots.service import set_api_key
+
+    bot = make_bot(client, alice)
+    with client.app.state.session_factory() as s:
+        set_api_key(client.app.state.cipher, s.get(Bot, bot["id"]), "bot-key")
+        s.commit()
+    chat = open_dm(client, alice, bot["id"])
+    session = client.app.state.session_factory()
+    row = session.get(Bot, bot["id"])
+    row.harness = "claude"
+    session.commit()
+    member = session.query(ChatMember).filter_by(chat_id=chat["id"], bot_id=bot["id"]).one()
+    state = client.app.state
+    ctx = build_context(
+        session, state.cipher, state.settings.home, session.get(Chat, chat["id"]), member
+    )
+    session.close()
+    assert ctx.env["ANTHROPIC_API_KEY"] == "bot-key"
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in ctx.env
+
+
+def test_codex_account_gets_its_own_home_and_session(client, alice, fake):
+    acc = _create(client, alice, harness="codex", kind="subscription", secret=None)
+    ctx = _context(client, alice, fake, "codex", account_id=acc["id"])
+    assert ctx.env["CODEX_HOME"].endswith(f"accounts/{acc['id']}/codex")
+    assert ctx.driver_key.endswith(f"#account-{acc['id']}")
+
+
+def test_pasted_codex_auth_counts_as_login(client, alice):
+    auth = json.dumps({"tokens": {"refresh_token": "r"}})
+    acc = _create(client, alice, harness="codex", kind="subscription", secret=auth)
+    assert acc["logged_in"] is True and acc["masked_secret"] is None
+    path = codex_home(client.app.state.settings.home, acc["id"]) / "auth.json"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    client.delete(f"/api/accounts/{acc['id']}", headers=alice)
+    assert not path.exists()
+
+
+def test_bot_account_validation_and_harness_switch(client, alice, fake):
+    acc = _create(client, alice)
+    bad = client.post(
+        "/api/bots", json={"name": "B", "harness": "fake", "account_id": acc["id"]}, headers=alice
+    )
+    assert bad.status_code == 422
+    bot = make_bot(client, alice)
+    with client.app.state.session_factory() as s:
+        s.get(Bot, bot["id"]).harness = "claude"
+        s.commit()
+    resp = client.patch(f"/api/bots/{bot['id']}", json={"account_id": acc["id"]}, headers=alice)
+    assert resp.json()["account_id"] == acc["id"]
+    listed = client.get("/api/accounts", headers=alice).json()
+    assert listed[0]["bot_count"] == 1
+    resp = client.patch(f"/api/bots/{bot['id']}", json={"harness": "fake"}, headers=alice)
+    assert resp.json()["account_id"] is None
+
+
+def _script(tmp_path, body: str) -> str:
+    path = tmp_path / "fakecli"
+    path.write_text("#!/bin/sh\n" + body)
+    path.chmod(0o755)
+    return str(path)
+
+
+def test_check_reports_cli_output_without_secrets(client, alice, tmp_path, monkeypatch):
+    exe = _script(tmp_path, 'echo "token is $CLAUDE_CODE_OAUTH_TOKEN"\n')
+    monkeypatch.setattr(cli, "binary", lambda name: exe)
+    acc = _create(client, alice)
+    out = client.post(f"/api/accounts/{acc['id']}/test", headers=alice).json()
+    assert out["status"] == "ok"
+    assert out["status_detail"] == "token is ***"
+
+    monkeypatch.setattr(cli, "binary", lambda name: _script(tmp_path, "echo quota; exit 3\n"))
+    out = client.post(f"/api/accounts/{acc['id']}/test", headers=alice).json()
+    assert out["status"] == "error" and out["status_detail"] == "quota"
+
+
+def test_codex_device_login(client, alice, tmp_path, monkeypatch):
+    exe = _script(
+        tmp_path,
+        'printf "\\033[1mhttps://auth.openai.com/codex/device\\033[0m\\n"\n'
+        'echo "  ABCD-12345"\n'
+        "sleep 0.3\n"
+        'echo "{}" > "$CODEX_HOME/auth.json"\n',
+    )
+    monkeypatch.setattr(cli, "binary", lambda name: exe)
+    acc = _create(client, alice, harness="codex", kind="subscription", secret=None)
+    assert acc["logged_in"] is False
+    resp = client.post(f"/api/accounts/{acc['id']}/login", headers=alice)
+    assert resp.status_code == 200, resp.text
+    job = resp.json()
+    assert job["url"] == "https://auth.openai.com/codex/device"
+    assert job["code"] == "ABCD-12345" and job["status"] == "running"
+
+    from helpers import wait_for
+
+    done = wait_for(
+        lambda: (
+            j
+            if (j := client.get(f"/api/accounts/{acc['id']}/login", headers=alice).json())["status"]
+            != "running"
+            else None
+        )
+    )
+    assert done["status"] == "done"
+    listed = client.get("/api/accounts", headers=alice).json()
+    assert listed[0]["logged_in"] is True
+
+
+def test_device_login_only_for_codex_subscriptions(client, alice):
+    acc = _create(client, alice)
+    assert client.post(f"/api/accounts/{acc['id']}/login", headers=alice).status_code == 422

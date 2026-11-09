@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from team_bot.accounts.service import account_env, account_for
 from team_bot.bots.service import get_api_key
 from team_bot.crypto import Cipher
 from team_bot.db import utcnow
@@ -40,7 +41,8 @@ class TurnContext:
         cwd: Working directory for the agent.
         writable_roots: Extra writable directories (multi-repo groups).
         system_prompt: Persona and chat information.
-        env: Non-sensitive environment variables plus the API key override.
+        env: Non-sensitive environment variables plus the bot's API key or
+            harness account credentials.
         secret_names: Sensitive variables reachable through ``get_secret``.
         resume: Native session to continue, if still valid.
         driver_key: ``harness@toolset:cwd`` identifying the session's validity.
@@ -117,11 +119,16 @@ def build_context(
             secrets.append(var.name)
         else:
             env[var.name] = decrypt_value(cipher, var)
+    driver_key = f"{bot.harness}@{TOOLSET_DIGEST}:{cwd}"
     key = get_api_key(cipher, bot)
     if key and bot.harness in API_KEY_ENV:
         env[API_KEY_ENV[bot.harness]] = key
-
-    driver_key = f"{bot.harness}@{TOOLSET_DIGEST}:{cwd}"
+    elif account := account_for(session, bot):
+        env.update(account_env(cipher, home, account))
+        if "CODEX_HOME" in env:
+            # Codex stores sessions in CODEX_HOME, so another account cannot
+            # resume them; the new session gets the chat history instead.
+            driver_key += f"#account-{account.id}"
     resume = member.driver_session if member.driver_key == driver_key else None
     exts = mounted(session, bot)
     skills = skills_prompt(home, exts)

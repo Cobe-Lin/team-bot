@@ -141,6 +141,8 @@ export interface Bot {
   danger_config: DangerConfig;
   env_var_ids: number[] | null;
   has_api_key: boolean | null;
+  /** Shared harness account the bot runs on; null follows the harness default. */
+  account_id: number | null;
   email: string | null;
   smtp: {host: string; port: number; user: string | null; starttls: boolean; ssl: boolean; has_password: boolean} | null;
   created_at: string;
@@ -383,4 +385,35 @@ export function modelOptions(models: {id: string; label: string}[], current = ''
     .map((m) => ({value: m.id, label: m.label && m.label !== m.id ? `${m.label}（${m.id}）` : m.id}));
   if (current && !opts.some((o) => o.value === current)) opts.unshift({value: current, label: current});
   return [{value: '', label: '默认'}, ...opts];
+}
+
+/** A shared Claude / Codex account colleagues maintain together. */
+export interface HarnessAccount {
+  id: number;
+  harness: 'claude' | 'codex';
+  name: string;
+  kind: 'subscription' | 'api_key';
+  base_url: string | null;
+  model: string | null;
+  is_default: boolean;
+  note: string;
+  masked_secret: string | null;
+  logged_in: boolean;
+  status: 'unknown' | 'ok' | 'error';
+  status_detail: string;
+  checked_at: string | null;
+  bot_count: number;
+  created_by_name: string | null;
+  updated_by_name: string | null;
+  can_delete: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+/** A Codex device-login flow started from the accounts page. */
+export interface AccountLogin {
+  status: 'idle' | 'running' | 'done' | 'failed';
+  url: string | null;
+  code: string | null;
+  message: string;
 }

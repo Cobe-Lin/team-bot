@@ -153,7 +153,7 @@ test('admins edit a system bot persona and its own runtime', async () => {
   await userEvent.type(screen.getByLabelText('名称'), '造物主');
   await userEvent.click(screen.getByRole('button', {name: '保存'}));
   await waitFor(() => expect(patched.name).toBe('造物主'));
-  expect(Object.keys(patched).sort()).toEqual(['danger_config', 'description', 'effort', 'extension_ids', 'harness', 'model', 'name']);
+  expect(Object.keys(patched).sort()).toEqual(['account_id', 'danger_config', 'description', 'effort', 'extension_ids', 'harness', 'model', 'name']);
 });
 
 test('a generated avatar is only a preview until the user applies it', async () => {

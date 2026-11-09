@@ -1,5 +1,6 @@
 """ORM models. Importing this package registers every table on ``Base.metadata``."""
 
+from team_bot.models.account import HarnessAccount
 from team_bot.models.approval import Approval, AuditLog, BypassGrant
 from team_bot.models.bot import Bot, BotEnvBinding, BotExtension
 from team_bot.models.chat import Attachment, Chat, ChatMember, Message
@@ -25,6 +26,7 @@ __all__ = [
     "EmailVerification",
     "EnvVar",
     "Extension",
+    "HarnessAccount",
     "InstanceSetting",
     "Message",
     "Project",

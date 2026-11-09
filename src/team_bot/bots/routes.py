@@ -26,7 +26,7 @@ from team_bot.bots.service import (
 from team_bot.danger.rules import RULES_BY_ID, catalog
 from team_bot.extensions.service import can_read_extension, mounted
 from team_bot.instance.settings import get_setting
-from team_bot.models import Bot, BotEnvBinding, EnvVar, Extension, User
+from team_bot.models import Bot, BotEnvBinding, EnvVar, Extension, HarnessAccount, User
 from team_bot.presets import load_presets
 
 router = APIRouter(prefix="/api/bots", tags=["bots"])
@@ -82,6 +82,7 @@ class BotIn(BaseModel):
     allow_reference: bool = False
     email: EmailStr | None = None
     api_key: str | None = Field(default=None, max_length=500)
+    account_id: int | None = None
     smtp: SmtpIn | None = None
     danger_config: DangerConfig = Field(default_factory=DangerConfig)
 
@@ -108,6 +109,7 @@ class BotPatch(BaseModel):
     allow_reference: bool | None = None
     email: EmailStr | Literal[""] | None = None
     api_key: str | None = Field(default=None, max_length=500)
+    account_id: int | None = None
     smtp: SmtpIn | None = None
     smtp_clear: bool = False
     danger_config: DangerConfig | None = None
@@ -147,6 +149,7 @@ class BotOut(BaseModel):
     harness: str
     model: str | None
     effort: str | None
+    account_id: int | None
     visibility: str
     allow_reference: bool
     forked_from_id: int | None
@@ -183,6 +186,7 @@ def bot_out(request: Request, session: Session, bot: Bot, user: User) -> BotOut:
         harness=bot.harness,
         model=bot.model,
         effort=bot.effort,
+        account_id=bot.account_id,
         visibility=bot.visibility,
         allow_reference=bot.allow_reference,
         forked_from_id=bot.forked_from_id,
@@ -234,6 +238,7 @@ _SYSTEM_FIELDS = {
     "harness",
     "model",
     "effort",
+    "account_id",
 }
 
 
@@ -254,6 +259,14 @@ def _get_owned(session: Session, bot_id: int, user: User) -> Bot:
 def _check_harness(request: Request, name: str) -> None:
     if request.app.state.harnesses.get(name) is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="unknown_harness")
+
+
+def _check_account(session: Session, account_id: int | None, harness: str) -> None:
+    if account_id is None:
+        return
+    account = session.get(HarnessAccount, account_id)
+    if account is None or account.harness != harness:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="account_not_found")
 
 
 def _check_extensions(session: Session, ids: list[int], user: User) -> None:
@@ -317,6 +330,7 @@ def list_bots(
 def create_bot(body: BotIn, request: Request, session: SessionDep, user: CurrentUser) -> BotOut:
     """Creates a bot owned by the current user."""
     _check_harness(request, body.harness)
+    _check_account(session, body.account_id, body.harness)
     _check_extensions(session, body.extension_ids, user)
     bot = Bot(
         owner_id=user.id,
@@ -325,6 +339,7 @@ def create_bot(body: BotIn, request: Request, session: SessionDep, user: Current
         harness=body.harness,
         model=body.model or None,
         effort=body.effort or None,
+        account_id=body.account_id,
         visibility=body.visibility,
         allow_reference=body.allow_reference,
         email=body.email,
@@ -425,6 +440,14 @@ def update_bot(
     if "harness" in fields and body.harness:
         _check_harness(request, body.harness)
         bot.harness = body.harness
+    if "account_id" in fields:
+        _check_account(session, body.account_id, bot.harness)
+        bot.account_id = body.account_id
+    elif bot.account_id is not None:
+        # An account belongs to one harness; switching engines drops it.
+        account = session.get(HarnessAccount, bot.account_id)
+        if account is None or account.harness != bot.harness:
+            bot.account_id = None
     for name in ("name", "description", "visibility", "allow_reference"):
         if fields.get(name) is not None:
             setattr(bot, name, fields[name].strip() if name == "name" else fields[name])

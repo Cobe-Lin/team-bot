@@ -15,7 +15,7 @@ import {Markdown} from '../components/Markdown';
 import {Badge, Button, Card, Loading, Notice, PageHeader, Select, TextArea, TextInput, Toggle} from '../components/ui';
 import {useApi} from '../hooks';
 import {modelOptions} from '../types';
-import type {Bot, DangerConfig, EnvVar, Extension, Harness} from '../types';
+import type {Bot, DangerConfig, EnvVar, Extension, Harness, HarnessAccount} from '../types';
 import {BotAvatar} from './BotsPage';
 
 type Extra = NonNullable<DangerConfig['extra']>[number];
@@ -26,6 +26,8 @@ interface Form {
   harness: string;
   model: string;
   effort: string;
+  /** Shared account id as a string; '' follows the harness default. */
+  account_id: string;
   extension_ids: number[];
   env_var_ids: number[];
   visibility: 'private' | 'public';
@@ -47,6 +49,7 @@ const EMPTY: Form = {
   harness: 'claude',
   model: '',
   effort: '',
+  account_id: '',
   extension_ids: [],
   env_var_ids: [],
   visibility: 'private',
@@ -70,6 +73,7 @@ function toForm(bot: Bot): Form {
     harness: bot.harness,
     model: bot.model ?? '',
     effort: bot.effort ?? '',
+    account_id: bot.account_id ? String(bot.account_id) : '',
     extension_ids: bot.extensions.map((e) => e.id),
     env_var_ids: bot.env_var_ids ?? [],
     visibility: bot.visibility,
@@ -95,6 +99,7 @@ function toBody(form: Form, isNew: boolean, system = false): Record<string, unkn
       harness: form.harness,
       model: form.model,
       effort: form.effort,
+      account_id: form.account_id ? Number(form.account_id) : null,
       extension_ids: form.extension_ids,
       danger_config: danger,
     };
@@ -105,6 +110,7 @@ function toBody(form: Form, isNew: boolean, system = false): Record<string, unkn
     harness: form.harness,
     model: form.model,
     effort: form.effort,
+    account_id: form.account_id ? Number(form.account_id) : null,
     extension_ids: form.extension_ids,
     env_var_ids: form.env_var_ids,
     visibility: form.visibility,
@@ -469,6 +475,7 @@ export function BotEditorPage() {
   const harnesses = useApi<Harness[]>('/api/harnesses');
   const extensions = useApi<Extension[]>('/api/extensions?scope=all');
   const envVars = useApi<EnvVar[]>('/api/env-vars');
+  const accounts = useApi<HarnessAccount[]>('/api/accounts');
   const [bot, setBot] = useState<Bot | null>(null);
   const [form, setForm] = useState<Form>(EMPTY);
   const [error, setError] = useState<string | null>(null);
@@ -593,7 +600,7 @@ export function BotEditorPage() {
           <Select
             label="Harness"
             value={form.harness}
-            onChange={(e) => setForm((f) => ({...f, harness: e.target.value, model: '', effort: ''}))}
+            onChange={(e) => setForm((f) => ({...f, harness: e.target.value, model: '', effort: '', account_id: ''}))}
             options={(harnesses.data ?? [{name: form.harness, label: form.harness, available: true} as Harness]).map((h) => ({
               value: h.name,
               label: h.available ? `${h.label}${h.version ? ` · ${h.version}` : ''}` : `${h.label}（未安装）`,
@@ -618,16 +625,23 @@ export function BotEditorPage() {
               options={[{value: '', label: '默认'}, ...(harness?.efforts ?? []).map((m) => ({value: m.id, label: m.label}))]}
             />
           </div>
+          {(form.harness === 'claude' || form.harness === 'codex') && (
+            <AccountSelect
+              accounts={(accounts.data ?? []).filter((a) => a.harness === form.harness)}
+              value={form.account_id}
+              onChange={(v) => set('account_id', v)}
+            />
+          )}
           {!system && (
             <>
             <TextInput
               label="API Key（可选）"
               type="password"
               autoComplete="off"
-              placeholder={bot?.has_api_key ? '已设置（留空保持不变）' : '使用 CLI 自身的登录'}
+              placeholder={bot?.has_api_key ? '已设置（留空保持不变）' : '留空则使用上面的运行账号'}
               value={form.api_key}
               onChange={(e) => set('api_key', e.target.value)}
-              hint="加密存储，仅在运行时注入环境变量。"
+              hint="加密存储，仅在运行时注入环境变量；填写后优先于运行账号。"
             />
             {bot?.has_api_key && (
               <Button
@@ -747,5 +761,26 @@ export function BotEditorPage() {
         </div>
       </form>
     </section>
+  );
+}
+
+/** Picks the shared account a bot runs on; '' follows the harness default. */
+function AccountSelect({accounts, value, onChange}: {accounts: HarnessAccount[]; value: string; onChange(v: string): void}) {
+  const fallback = accounts.find((a) => a.is_default);
+  return (
+    <Select
+      label="运行账号"
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      options={[
+        {value: '', label: fallback ? `跟随默认（当前：${fallback.name}）` : '跟随默认（当前：服务器登录的账号）'},
+        ...accounts.map((a) => ({value: String(a.id), label: `${a.name} · ${a.kind === 'api_key' ? 'API Key' : '订阅'}`})),
+      ]}
+      hint={
+        <>
+          额度用完时换一个即可。账号在 <Link to="/accounts" className="cursor-pointer text-indigo-700 underline">Harness 账号</Link> 页由团队共同维护。
+        </>
+      }
+    />
   );
 }

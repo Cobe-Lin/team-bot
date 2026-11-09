@@ -2,6 +2,7 @@
 
 import tempfile
 
+from team_bot.accounts.service import default_env
 from team_bot.harness.base import (
     TextDelta,
     ToolRequest,
@@ -38,12 +39,13 @@ async def complete(state, prompt: str, system_prompt: str = "") -> str:
     with state.session_factory() as session:
         name = get_setting(session, state.cipher, state.settings, "tool_harness")
         model = get_setting(session, state.cipher, state.settings, "tool_model")
+        env = default_env(session, state.cipher, state.settings.home, name or "")
     driver = state.harnesses.get(name or "")
     if driver is None:
         raise OneShotError(f"tool harness {name!r} is not available")
     parts: list[str] = []
     with tempfile.TemporaryDirectory(prefix="team-bot-oneshot-") as cwd:
-        req = TurnRequest(prompt=prompt, cwd=cwd, system_prompt=system_prompt, model=model)
+        req = TurnRequest(prompt=prompt, cwd=cwd, system_prompt=system_prompt, model=model, env=env)
         async for event in driver.run(req, _deny, TurnControl()):
             if isinstance(event, TextDelta):
                 parts.append(event.text)

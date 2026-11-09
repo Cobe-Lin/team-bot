@@ -18,6 +18,8 @@ class Bot(Base):
         model: Model id from the driver catalog; ``None`` for the CLI default.
         effort: Reasoning effort; ``None`` for the CLI default.
         encrypted_api_key: Optional API key override injected into the CLI env.
+        account_id: Shared harness account to run under; ``None`` follows the
+            harness's default account.
         email: Bot's own sender address, if any.
         encrypted_smtp: Optional own SMTP config (encrypted JSON).
         visibility: ``private`` or ``public``.
@@ -43,6 +45,9 @@ class Bot(Base):
     model: Mapped[str | None] = mapped_column(String(64), default=None)
     effort: Mapped[str | None] = mapped_column(String(32), default=None)
     encrypted_api_key: Mapped[bytes | None] = mapped_column(LargeBinary, default=None)
+    account_id: Mapped[int | None] = mapped_column(
+        ForeignKey("harness_accounts.id", ondelete="SET NULL"), default=None
+    )
     email: Mapped[str | None] = mapped_column(String(254), default=None)
     encrypted_smtp: Mapped[bytes | None] = mapped_column(LargeBinary, default=None)
     visibility: Mapped[str] = mapped_column(String(16), default="private")
