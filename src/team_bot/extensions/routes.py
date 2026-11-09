@@ -1,6 +1,7 @@
 """Skill and plugin market API."""
 
 import shutil
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal
@@ -94,18 +95,18 @@ class MetaIn(BaseModel):
 
 
 class GithubIn(MetaIn):
-    """Import from GitHub.
+    """Import from GitHub or npm.
 
     ``url`` takes anything :func:`sources.parse_source` accepts: a GitHub
-    URL, ``owner/repo@skill``, a skills.sh link or an ``npx skills add``
-    command (parsed, never run).
+    URL, ``owner/repo@skill``, a skills.sh link, an ``npx skills add``
+    command, or an npm package (parsed, never run or installed).
     """
 
     url: str = Field(min_length=1, max_length=500)
 
 
 class SourceIn(BaseModel):
-    """A GitHub source to preview, in any form :class:`GithubIn` accepts."""
+    """A GitHub or npm source to preview, in any form :class:`GithubIn` accepts."""
 
     source: str = Field(min_length=1, max_length=500)
 
@@ -133,15 +134,19 @@ class SkillChoice(BaseModel):
 
 
 class PreviewOut(BaseModel):
-    """What importing a GitHub source would add, without saving anything.
+    """What importing a GitHub or npm source would add, without saving anything.
 
-    When the repository holds several skills and none was named, only
-    ``choices`` is filled. Otherwise ``url`` is pinned to the previewed
-    commit, so importing it gets exactly these files.
+    When the repository or package holds several skills and none was named,
+    only ``choices`` is filled. Otherwise ``source`` is pinned to the
+    previewed commit or package version, so importing it gets exactly these
+    files, and ``url`` is where to look at it in a browser.
     """
 
     url: str | None = None
+    source: str | None = None
+    registry: Literal["github", "npm"] | None = None
     commit: str | None = None
+    version: str | None = None
     kind: str | None = None
     name: str | None = None
     description: str | None = None
@@ -367,34 +372,52 @@ def _is_script(path: str) -> bool:
     return p.parts[0] in ("scripts", "bin") or p.suffix.lower() in _SCRIPT_SUFFIXES
 
 
-async def _fetch_source(request: Request, raw: str) -> tuple[bytes, str, str, str | None]:
-    """Downloads a GitHub source and picks the folder to import.
+@dataclass
+class _Fetched:
+    """A downloaded source and the folder chosen in it."""
 
-    Returns:
-        ``(tarball, folder, url, commit)`` where ``url`` names the folder at
-        the commit when the tarball records one, else at the requested ref.
+    src: sources.SkillSource
+    data: store.Tarball
+    folder: str
+    at: str | None
+    """Commit (GitHub) or resolved version (npm), when known."""
+
+
+async def _download_source(request: Request, src: sources.SkillSource):
+    """Returns ``(tarball, scan, commit-or-version)`` for a parsed source."""
+    if src.npm:
+        data, version = await request.app.state.npm_fetcher(src.npm, src.ref)
+        return data, sources.scan_tarball(data), version
+    data = await request.app.state.github_fetcher(src.owner, src.repo, src.ref)
+    scan = sources.scan_tarball(data)
+    return data, scan, scan.commit
+
+
+async def _fetch_source(request: Request, raw: str) -> _Fetched:
+    """Downloads a GitHub or npm source and picks the folder to import.
 
     Raises:
         store.ExtensionError: Bad source, failed download, unknown skill, or
-            :class:`sources.ManySkills`.
+            :class:`sources.ManySkills` (its ``commit`` holds the npm version
+            for packages).
     """
     src = sources.parse_source(raw)
-    data = await request.app.state.github_fetcher(src.owner, src.repo, src.ref)
-    scan = sources.scan_tarball(data)
+    data, scan, at = await _download_source(request, src)
+    if src.npm:
+        scan.commit = at
     folder = sources.pick_folder(src, scan)
-    url = sources.source_url(src.owner, src.repo, scan.commit or src.ref, folder)
-    return data, folder, url, scan.commit
+    return _Fetched(src, data, folder, at)
 
 
 @router.post("/import/preview", response_model=PreviewOut)
 async def preview_github(body: SourceIn, request: Request, user: CurrentUser) -> PreviewOut:
-    """Shows what importing a GitHub source would add; saves nothing.
+    """Shows what importing a GitHub or npm source would add; saves nothing.
 
-    Accepts the same sources as the GitHub import, including pasted
-    ``npx skills add`` commands. Hooks are stripped exactly as on import.
+    Accepts the same sources as the import, including pasted ``npx skills
+    add`` and npm commands. Hooks are stripped exactly as on import.
     """
     try:
-        data, folder, url, commit = await _fetch_source(request, body.source)
+        got = await _fetch_source(request, body.source)
     except sources.ManySkills as exc:
         src = sources.parse_source(body.source)
         return PreviewOut(
@@ -403,7 +426,7 @@ async def preview_github(body: SourceIn, request: Request, user: CurrentUser) ->
                     path=s.path,
                     name=s.name,
                     description=s.description,
-                    source=sources.source_url(src.owner, src.repo, exc.commit or src.ref, s.path),
+                    source=src.pinned(exc.commit, s.path),
                 )
                 for s in exc.skills
             ]
@@ -413,7 +436,7 @@ async def preview_github(body: SourceIn, request: Request, user: CurrentUser) ->
     tmp = store.staging_dir(_home(request))
     try:
         try:
-            root = store.extract_tar_subdir(data, folder, tmp)
+            root = store.extract_tar_subdir(got.data, got.folder, tmp)
             notes = store.sanitize(root)
             manifest = store.read_manifest(root)
         except store.ExtensionError as exc:
@@ -426,9 +449,13 @@ async def preview_github(body: SourceIn, request: Request, user: CurrentUser) ->
         ]
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+    npm = got.src.npm is not None
     return PreviewOut(
-        url=url,
-        commit=commit,
+        url=got.src.web_url(got.at, got.folder),
+        source=got.src.pinned(got.at, got.folder),
+        registry="npm" if npm else "github",
+        commit=None if npm else got.at,
+        version=got.at if npm else None,
         kind=manifest.kind,
         name=manifest.name,
         description=manifest.description,
@@ -442,21 +469,23 @@ async def preview_github(body: SourceIn, request: Request, user: CurrentUser) ->
 async def import_github(
     body: GithubIn, request: Request, session: SessionDep, user: CurrentUser
 ) -> ExtensionOut:
-    """Imports a skill or plugin from GitHub (see :class:`GithubIn` for the forms)."""
+    """Imports a skill or plugin from GitHub or npm (see :class:`GithubIn`)."""
     home = _home(request)
     try:
-        data, folder, _url, _commit = await _fetch_source(request, body.url)
-        src = sources.parse_source(body.url)
+        got = await _fetch_source(request, body.url)
     except store.ExtensionError as exc:
         raise _error(exc) from exc
-    url = sources.source_url(src.owner, src.repo, src.ref, folder)
+    if got.src.npm:
+        origin, url = "npm", got.src.web_url(got.at, got.folder)
+    else:
+        origin, url = "github", got.src.web_url(None, got.folder)
     tmp = store.staging_dir(home)
     try:
         try:
-            root = store.extract_tar_subdir(data, folder, tmp)
+            root = store.extract_tar_subdir(got.data, got.folder, tmp)
         except store.ExtensionError as exc:
             raise _error(exc) from exc
-        ext, notes = create_from_dir(session, home, root, user, body, "github", url)
+        ext, notes = create_from_dir(session, home, root, user, body, origin, url)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return ext_out(session, ext, user, notes)

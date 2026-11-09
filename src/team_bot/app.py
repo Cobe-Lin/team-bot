@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from functools import partial
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.gzip import GZipMiddleware
@@ -131,7 +132,9 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
     app.state.logins = Logins()
     app.state.server_logins = {}
     app.state.cloner = Cloner(app.state)
-    app.state.github_fetcher = ext_store.fetch_github_tarball
+    downloads = settings.home / "tmp" / "downloads"
+    app.state.github_fetcher = partial(ext_store.fetch_github_tarball, cache_dir=downloads)
+    app.state.npm_fetcher = partial(ext_store.fetch_npm_package, cache_dir=downloads)
     app.state.skill_searcher = ext_search.search_skills_sh
     app.state.hub.listeners.append(app.state.pusher.on_message)
     app.state.runner.approver_factory = app.state.broker.approver

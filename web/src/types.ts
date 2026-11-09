@@ -15,8 +15,14 @@ export interface LocalItem {
 
 /** What a GitHub import would bring in, read before anything is saved. */
 export interface ImportPreview {
+  /** Where to look at the source in a browser. */
   url: string | null;
+  /** Pinned source string to import exactly what was previewed. */
+  source?: string | null;
+  registry?: 'github' | 'npm' | null;
   commit: string | null;
+  /** Resolved npm package version. */
+  version?: string | null;
   kind: 'skill' | 'plugin' | null;
   name: string | null;
   description: string | null;
@@ -48,7 +54,7 @@ export interface Extension {
   description: string;
   category: string;
   visibility: 'private' | 'public';
-  source: 'upload' | 'github' | 'paste' | 'created' | 'preset';
+  source: 'upload' | 'github' | 'npm' | 'paste' | 'created' | 'preset';
   source_url: string | null;
   is_preset: boolean;
   /** Owner, or an admin on a built-in plugin. */

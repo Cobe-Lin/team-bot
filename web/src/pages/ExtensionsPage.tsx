@@ -237,8 +237,9 @@ type ImportMode = 'upload' | 'search' | 'github' | 'paste' | 'local';
 const localKey = (i: LocalItem) => `${i.source}/${i.kind}/${i.name}`;
 
 /**
- * Imports a skill or plugin from a zip, GitHub (a URL, `owner/repo@skill`
- * or a pasted `npx skills add` command, always previewed first), pasted
+ * Imports a skill or plugin from a zip, GitHub or npm (a URL, `owner/repo@skill`,
+ * a pasted `npx skills add` / `npm i` command or an npm package name; always
+ * previewed first, never installed or run), pasted
  * SKILL.md, or (admins only) the agent frameworks on the server host. The
  * search tab finds open-source skills on skills.sh and previews one.
  */
@@ -316,7 +317,7 @@ function ImportModal({onClose}: {onClose(): void}) {
         form.append('visibility', visibility);
         ext = await authed<Extension>('/api/extensions/import/upload', {body: form});
       } else if (mode === 'github') {
-        ext = await authed<Extension>('/api/extensions/import/github', {body: {url: preview!.url, category, visibility}});
+        ext = await authed<Extension>('/api/extensions/import/github', {body: {url: preview!.source ?? preview!.url, category, visibility}});
       } else {
         ext = await authed<Extension>('/api/extensions/import/paste', {body: {content, category, visibility}});
       }
@@ -354,7 +355,7 @@ function ImportModal({onClose}: {onClose(): void}) {
             [
               ['upload', '上传文件'],
               ['search', '查找开源'],
-              ['github', 'GitHub / npx'],
+              ['github', 'GitHub / npm'],
               ['paste', '粘贴 SKILL.md'],
               ...(user?.is_admin ? ([['local', '本机框架']] as const) : []),
             ] as const
@@ -397,8 +398,8 @@ function ImportModal({onClose}: {onClose(): void}) {
             <TextInput
               label="来源"
               required
-              placeholder="https://github.com/owner/repo 或 npx skills add owner/repo --skill name"
-              hint="支持 GitHub 地址、owner/repo@skill、skills.sh 链接和 npx skills add 命令。命令只会被解析，不会执行；导入前先预览内容。"
+              placeholder="https://github.com/owner/repo、npx skills add owner/repo --skill name 或 npm:包名"
+              hint="支持 GitHub 地址、owner/repo@skill、skills.sh 链接、npx skills add 命令，以及 npm 包（npm:包名@版本、@scope/包名、npmjs.com 链接、npx 包名、npm i 包名）。命令只会被解析，不会执行或安装；导入前先预览内容。"
               value={url}
               onChange={(e) => {
                 setUrl(e.target.value);
@@ -452,7 +453,9 @@ function PreviewPanel({preview, onChoose}: {preview: ImportPreview; onChoose(sou
   if (!preview.url) {
     return (
       <div className="mb-4">
-        <p className="mb-2 text-sm text-slate-700">这个仓库里有 {preview.choices.length} 个 skill，选择一个预览：</p>
+        <p className="mb-2 text-sm text-slate-700">
+          这个{preview.choices[0]?.source.startsWith('npm:') ? '包' : '仓库'}里有 {preview.choices.length} 个 skill，选择一个预览：
+        </p>
         <ul className="max-h-72 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200">
           {preview.choices.map((c) => (
             <li key={c.path}>
@@ -492,9 +495,11 @@ function PreviewPanel({preview, onChoose}: {preview: ImportPreview; onChoose(sou
         <Icon name="external" size={12} className="shrink-0" />
       </a>
       <p className="text-xs text-slate-600">
-        {preview.commit
-          ? `已固定到提交 ${preview.commit.slice(0, 7)}，导入的就是这里看到的文件。`
-          : '仓库没有返回提交号，导入时会重新下载当前版本。'}
+        {preview.registry === 'npm'
+          ? `npm 包，已固定到版本 ${preview.version}，导入的就是这里看到的文件。只读取包内文件，不执行安装脚本。`
+          : preview.commit
+            ? `已固定到提交 ${preview.commit.slice(0, 7)}，导入的就是这里看到的文件。`
+            : '仓库没有返回提交号，导入时会重新下载当前版本。'}
       </p>
       {scripts.length > 0 && (
         <Notice tone="warning">

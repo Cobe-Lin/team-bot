@@ -6,21 +6,31 @@ A skill is a folder with ``SKILL.md`` (YAML frontmatter with ``name`` and
 they would run arbitrary commands outside team-bot's approval gate.
 """
 
+import base64
+import hashlib
 import io
 import json
 import re
 import shutil
 import tarfile
 import tempfile
+import time
 import uuid
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from urllib.parse import quote, urlsplit
 
 import httpx
 import yaml
 
 MAX_ARCHIVE = 20 * 1024 * 1024
+"""Largest uploaded zip."""
+MAX_DOWNLOAD = 512 * 1024 * 1024
+"""Largest repository or package tarball downloaded (kept on disk, not in memory)."""
+DOWNLOAD_TTL = 15 * 60
+"""Seconds a downloaded tarball is reused, so a preview and its import share one download."""
+NPM_REGISTRY = "https://registry.npmjs.org"
 MAX_TOTAL = 50 * 1024 * 1024
 MAX_FILES = 500
 MAX_TEXT_EDIT = 1024 * 1024
@@ -179,19 +189,36 @@ def extract_zip(data: bytes, dest: Path) -> Path:
     return _unwrap(dest)
 
 
-def extract_tar_subdir(data: bytes, subpath: str, dest: Path) -> Path:
-    """Extracts ``subpath`` of a GitHub tarball (one top-level dir) into ``dest``.
+Tarball = bytes | Path
+"""A gzipped tarball, in memory or as a downloaded file."""
+
+
+def open_tarball(data: Tarball) -> tarfile.TarFile:
+    """Opens a gzipped tarball held in memory or on disk.
+
+    Raises:
+        ExtensionError: ``invalid_archive`` when it is not one.
+    """
+    try:
+        if isinstance(data, Path):
+            return tarfile.open(name=data, mode="r:gz")
+        return tarfile.open(fileobj=io.BytesIO(data), mode="r:gz")
+    except (tarfile.TarError, OSError) as exc:
+        raise ExtensionError("invalid_archive") from exc
+
+
+def extract_tar_subdir(data: Tarball, subpath: str, dest: Path) -> Path:
+    """Extracts ``subpath`` of a tarball with one top-level dir into ``dest``.
+
+    Only the chosen folder counts toward the file and size limits, so a
+    small skill inside a big repository is fine.
 
     Raises:
         ExtensionError: On unsafe members, size limits or a missing sub-path.
     """
     prefix = PurePosixPath(subpath.strip("/")) if subpath.strip("/") else None
     total = count = 0
-    try:
-        archive = tarfile.open(fileobj=io.BytesIO(data), mode="r:gz")
-    except tarfile.TarError as exc:
-        raise ExtensionError("invalid_archive") from exc
-    with archive:
+    with open_tarball(data) as archive:
         for member in archive:
             rel = _safe_rel(member.name)
             if rel is None or len(rel.parts) < 2:
@@ -241,28 +268,152 @@ def parse_github_url(url: str) -> tuple[str, str, str, str]:
     return m["owner"], m["repo"], m["ref"] or "HEAD", path
 
 
-async def fetch_github_tarball(owner: str, repo: str, ref: str) -> bytes:
-    """Downloads a repository tarball from codeload, capped at ``MAX_ARCHIVE``.
+def _cached(cache_dir: Path, key: str) -> Path:
+    """The cache file for ``key``; drops files older than ``DOWNLOAD_TTL``."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    for old in cache_dir.iterdir():
+        try:
+            if now - old.stat().st_mtime > DOWNLOAD_TTL:
+                old.unlink()
+        except OSError:
+            pass
+    return cache_dir / (hashlib.sha256(key.encode()).hexdigest()[:32] + ".tgz")
+
+
+async def _download(
+    client: httpx.AsyncClient, url: str, target: Path, error: str, check=None
+) -> Path:
+    """Streams ``url`` into a ``.part`` file next to ``target``.
+
+    The caller renames it to ``target`` once it is verified.
+
+    Args:
+        client: HTTP client to use.
+        url: What to download.
+        target: Final file name; the ``.part`` file sits beside it.
+        error: Detail code raised when the request fails.
+        check: Optional ``hashlib`` object fed every chunk.
+
+    Raises:
+        ExtensionError: ``error`` on a failed request, ``archive_too_large``.
+    """
+    part = target.with_name(f"{target.name}.{uuid.uuid4().hex[:8]}.part")
+    size = 0
+    try:
+        async with client.stream("GET", url) as resp:
+            if resp.status_code != 200:
+                raise ExtensionError(error)
+            with part.open("wb") as out:
+                async for chunk in resp.aiter_bytes():
+                    size += len(chunk)
+                    if size > MAX_DOWNLOAD:
+                        raise ExtensionError("archive_too_large")
+                    if check is not None:
+                        check.update(chunk)
+                    out.write(chunk)
+    except httpx.HTTPError as exc:
+        part.unlink(missing_ok=True)
+        raise ExtensionError(error) from exc
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
+    return part
+
+
+async def fetch_github_tarball(owner: str, repo: str, ref: str, *, cache_dir: Path) -> Path:
+    """Downloads a repository tarball from codeload to disk.
+
+    The file is reused for ``DOWNLOAD_TTL`` seconds, so previewing and then
+    importing a big repository downloads it once.
 
     Raises:
         ExtensionError: ``github_fetch_failed`` or ``archive_too_large``.
     """
+    target = _cached(cache_dir, f"github:{owner}/{repo}@{ref}")
+    if target.is_file():
+        return target
     url = f"https://codeload.github.com/{owner}/{repo}/tar.gz/{ref}"
-    buf = bytearray()
-    try:
-        async with (
-            httpx.AsyncClient(timeout=30, follow_redirects=True) as client,
-            client.stream("GET", url) as resp,
-        ):
-            if resp.status_code != 200:
-                raise ExtensionError("github_fetch_failed")
-            async for chunk in resp.aiter_bytes():
-                buf.extend(chunk)
-                if len(buf) > MAX_ARCHIVE:
-                    raise ExtensionError("archive_too_large")
-    except httpx.HTTPError as exc:
-        raise ExtensionError("github_fetch_failed") from exc
-    return bytes(buf)
+    timeout = httpx.Timeout(30, read=60)
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+        part = await _download(client, url, target, "github_fetch_failed")
+    part.replace(target)
+    return target
+
+
+def npm_package_url(name: str, version: str | None = None) -> str:
+    """The npmjs.com page of a package, at ``version`` when given."""
+    base = f"https://www.npmjs.com/package/{name}"
+    return f"{base}/v/{version}" if version else base
+
+
+async def fetch_npm_package(name: str, spec: str, *, cache_dir: Path) -> tuple[Path, str]:
+    """Downloads a package tarball from the public npm registry to disk.
+
+    Nothing is installed or run: the registry's ``.tgz`` is only read later.
+    ``spec`` is an exact version or a dist-tag such as ``latest``. The
+    download is checked against the registry's integrity hash.
+
+    Returns:
+        ``(tarball path, resolved version)``.
+
+    Raises:
+        ExtensionError: ``npm_package_not_found``, ``npm_fetch_failed`` or
+            ``archive_too_large``.
+    """
+    timeout = httpx.Timeout(30, read=60)
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+        try:
+            resp = await client.get(
+                f"{NPM_REGISTRY}/{quote(name, safe='@')}",
+                headers={"Accept": "application/vnd.npm.install-v1+json"},
+            )
+        except httpx.HTTPError as exc:
+            raise ExtensionError("npm_fetch_failed") from exc
+        if resp.status_code == 404:
+            raise ExtensionError("npm_package_not_found")
+        if resp.status_code != 200:
+            raise ExtensionError("npm_fetch_failed")
+        try:
+            meta = resp.json()
+            versions = meta.get("versions") or {}
+            version = spec if spec in versions else (meta.get("dist-tags") or {}).get(spec)
+            dist = versions[version]["dist"] if version in versions else None
+        except (ValueError, AttributeError, KeyError, TypeError) as exc:
+            raise ExtensionError("npm_fetch_failed") from exc
+        if not dist:
+            raise ExtensionError("npm_package_not_found")
+        url = str(dist.get("tarball") or "")
+        if urlsplit(url).scheme != "https" or urlsplit(url).hostname != "registry.npmjs.org":
+            raise ExtensionError("npm_fetch_failed")
+        target = _cached(cache_dir, f"npm:{name}@{version}")
+        if target.is_file():
+            return target, version
+        algo, expected = _npm_digest(dist)
+        check = hashlib.new(algo) if algo else None
+        part = await _download(client, url, target, "npm_fetch_failed", check)
+    if check is not None and check.digest() != expected:
+        part.unlink(missing_ok=True)
+        raise ExtensionError("npm_fetch_failed")
+    part.replace(target)
+    return target, version
+
+
+def _npm_digest(dist: dict) -> tuple[str | None, bytes]:
+    """The hash algorithm and digest the registry publishes for a tarball."""
+    for item in str(dist.get("integrity") or "").split():
+        algo, _, b64 = item.partition("-")
+        if algo in ("sha512", "sha384", "sha256"):
+            try:
+                return algo, base64.b64decode(b64)
+            except ValueError:
+                continue
+    if shasum := dist.get("shasum"):
+        try:
+            return "sha1", bytes.fromhex(str(shasum))
+        except ValueError:
+            pass
+    return None, b""
 
 
 def staging_dir(home: Path) -> Path:

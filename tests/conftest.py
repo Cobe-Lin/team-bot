@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from team_bot import migrate
 from team_bot.app import create_app
 from team_bot.config import Settings
+from team_bot.extensions.store import ExtensionError
 from team_bot.harness import fake as fake_module
 from team_bot.mailer import Mail
 from team_bot.tools.registry import ToolError, call_tool
@@ -43,7 +44,18 @@ def mailer():
 @pytest.fixture
 def client(settings, mailer):
     with TestClient(create_app(settings, mailer=mailer)) as c:
+        c.app.state.github_fetcher = _offline("github_fetch_failed")
+        c.app.state.npm_fetcher = _offline("npm_fetch_failed")
         yield c
+
+
+def _offline(code: str):
+    """A fetcher that fails like a network error, so tests never download."""
+
+    async def fetch(*args, **kwargs):
+        raise ExtensionError(code)
+
+    return fetch
 
 
 def signup(client, mailer, email: str, name: str | None = None) -> dict[str, str]:

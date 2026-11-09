@@ -1,8 +1,11 @@
 """Open-source skills: pasted install commands, import preview and skills.sh search."""
 
+import base64
+import hashlib
 import io
 import tarfile
 
+import httpx
 import pytest
 
 from team_bot.extensions import search, sources, store
@@ -79,8 +82,11 @@ def test_parse_source_forms(text, expected):
 @pytest.mark.parametrize(
     "text",
     [
-        "npx evil-package",
         "npx skills add",
+        "npx skills find pdf",
+        "npm:../x",
+        "npm:pdf-skill#../../etc",
+        "npm i",
         "npx skills remove acme/tools",
         "npx skills add acme/tools --skill '../x'",
         "rm -rf /",
@@ -145,9 +151,7 @@ def test_preview_flags_scripts_and_lists_choices(client, alice, github):
         "/api/extensions/import/preview", json={"source": "acme/tools@nope"}, headers=alice
     )
     assert resp.json()["detail"] == "github_skill_not_found"
-    resp = client.post(
-        "/api/extensions/import/preview", json={"source": "npx cowsay hi"}, headers=alice
-    )
+    resp = client.post("/api/extensions/import/preview", json={"source": "rm -rf /"}, headers=alice)
     assert resp.json()["detail"] == "invalid_skill_source"
 
 
@@ -235,3 +239,178 @@ def test_search_falls_back_and_reports_failures(client, alice, monkeypatch):
     resp = client.post("/api/extensions/search", json={"query": "写周报的技能"}, headers=alice)
     assert resp.status_code == 502
     assert resp.json()["detail"] == "skills.sh 搜索失败：timeout"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("npm:pdf-skill", ("pdf-skill", "latest", "")),
+        ("npm:@acme/skills@1.2.0#skills/pdf", ("@acme/skills", "1.2.0", "skills/pdf")),
+        ("@Acme/Skills", ("@acme/skills", "latest", "")),
+        ("pdf-skill@next", ("pdf-skill", "next", "")),
+        ("https://www.npmjs.com/package/@acme/skills/v/1.0.0", ("@acme/skills", "1.0.0", "")),
+        ("https://www.npmjs.com/package/pdf-skill", ("pdf-skill", "latest", "")),
+        ("npx -y @acme/skills install", ("@acme/skills", "latest", "")),
+        ("npm i -g pdf-skill@2.0.1", ("pdf-skill", "2.0.1", "")),
+        ("pnpm add @acme/skills@beta", ("@acme/skills", "beta", "")),
+        ("yarn dlx pdf-skill", ("pdf-skill", "latest", "")),
+    ],
+)
+def test_parse_npm_forms(text, expected):
+    src = sources.parse_source(text)
+    assert (src.npm, src.ref, src.path) == expected
+    assert (src.owner, src.repo) == ("", "")
+
+
+def npm_tarball(files: dict[str, str]) -> bytes:
+    """An npm-style tarball: everything under ``package/``, no commit."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for path, text in files.items():
+            data = text.encode()
+            info = tarfile.TarInfo(f"package/{path}")
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def test_npm_preview_choose_and_import(client, alice):
+    seen = []
+
+    async def fetch(name, spec):
+        seen.append((name, spec))
+        return npm_tarball({"package.json": "{}", **REPO}), "1.2.0"
+
+    client.app.state.npm_fetcher = fetch
+    many = client.post(
+        "/api/extensions/import/preview", json={"source": "npm i @acme/skills"}, headers=alice
+    ).json()
+    sources_ = [c["source"] for c in many["choices"]]
+    assert sources_ == [
+        "npm:@acme/skills@1.2.0#skills/deploy",
+        "npm:@acme/skills@1.2.0#skills/react-best-practices",
+    ]
+    preview = client.post(
+        "/api/extensions/import/preview", json={"source": sources_[0]}, headers=alice
+    ).json()
+    assert (preview["registry"], preview["version"], preview["commit"]) == ("npm", "1.2.0", None)
+    assert preview["url"] == "https://www.npmjs.com/package/@acme/skills/v/1.2.0"
+    assert preview["source"] == sources_[0]
+    assert {f["path"] for f in preview["files"]} == {"SKILL.md", "scripts/deploy.sh"}
+
+    resp = client.post(
+        "/api/extensions/import/github", json={"url": preview["source"]}, headers=alice
+    )
+    assert resp.status_code == 201, resp.text
+    ext = resp.json()
+    assert (ext["name"], ext["source"], ext["source_url"]) == (
+        "deploy",
+        "npm",
+        "https://www.npmjs.com/package/@acme/skills/v/1.2.0",
+    )
+    assert seen == [
+        ("@acme/skills", "latest"),
+        ("@acme/skills", "1.2.0"),
+        ("@acme/skills", "1.2.0"),
+    ]
+
+    async def empty(name, spec):
+        return npm_tarball({"package.json": "{}", "index.js": "1"}), "0.1.0"
+
+    client.app.state.npm_fetcher = empty
+    resp = client.post(
+        "/api/extensions/import/preview", json={"source": "npm:left-pad"}, headers=alice
+    )
+    assert resp.json()["detail"] == "no_skill_or_plugin"
+
+
+def test_big_repo_only_counts_the_chosen_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "MAX_TOTAL", 1000)
+    data = tarball({"assets/huge.bin": "x" * 5000, **REPO})
+    path = tmp_path / "repo.tgz"
+    path.write_bytes(data)
+    assert [s.name for s in sources.scan_tarball(path).skills] == [
+        "deploy",
+        "vercel-react-best-practices",
+    ]
+    root = store.extract_tar_subdir(path, "skills/deploy", tmp_path / "out")
+    assert (root / "scripts" / "deploy.sh").read_text() == "echo deploy"
+    with pytest.raises(store.ExtensionError, match="archive_too_large"):
+        store.extract_tar_subdir(path, "", tmp_path / "all")
+
+
+def _mock_httpx(monkeypatch, handler):
+    real = httpx.AsyncClient
+
+    def client(*args, **kwargs):
+        return real(*args, transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(store.httpx, "AsyncClient", client)
+
+
+async def test_github_download_goes_to_disk_and_is_reused(tmp_path, monkeypatch):
+    calls = []
+    body = tarball(REPO)
+
+    def handler(request):
+        calls.append(str(request.url))
+        return httpx.Response(200, content=body)
+
+    _mock_httpx(monkeypatch, handler)
+    first = await store.fetch_github_tarball("acme", "tools", "HEAD", cache_dir=tmp_path)
+    again = await store.fetch_github_tarball("acme", "tools", "HEAD", cache_dir=tmp_path)
+    assert first == again and first.read_bytes() == body
+    assert calls == ["https://codeload.github.com/acme/tools/tar.gz/HEAD"]
+    assert not list(tmp_path.glob("*.part"))
+
+    monkeypatch.setattr(store, "MAX_DOWNLOAD", 10)
+    with pytest.raises(store.ExtensionError, match="archive_too_large"):
+        await store.fetch_github_tarball("acme", "other", "HEAD", cache_dir=tmp_path)
+    assert not list(tmp_path.glob("*.part"))
+
+
+async def test_npm_download_resolves_tags_and_checks_integrity(tmp_path, monkeypatch):
+    body = npm_tarball(REPO)
+    digest = base64.b64encode(hashlib.sha512(body).digest()).decode()
+    meta = {
+        "dist-tags": {"latest": "1.2.0"},
+        "versions": {
+            "1.2.0": {
+                "dist": {
+                    "tarball": "https://registry.npmjs.org/@acme/skills/-/skills-1.2.0.tgz",
+                    "integrity": f"sha512-{digest}",
+                }
+            },
+            "0.9.0": {
+                "dist": {
+                    "tarball": "https://registry.npmjs.org/@acme/skills/-/skills-0.9.0.tgz",
+                    "integrity": "sha512-" + base64.b64encode(b"wrong").decode(),
+                }
+            },
+            "0.1.0": {"dist": {"tarball": "https://evil.example/x.tgz"}},
+        },
+    }
+    calls = []
+
+    def handler(request):
+        calls.append(str(request.url))
+        if request.url.path == "/@acme%2Fskills" or request.url.path == "/@acme/skills":
+            return httpx.Response(200, json=meta)
+        if request.url.path.endswith(".tgz"):
+            return httpx.Response(200, content=body)
+        return httpx.Response(404)
+
+    _mock_httpx(monkeypatch, handler)
+    path, version = await store.fetch_npm_package("@acme/skills", "latest", cache_dir=tmp_path)
+    assert (version, path.read_bytes()) == ("1.2.0", body)
+    for spec, code in [
+        ("0.9.0", "npm_fetch_failed"),
+        ("0.1.0", "npm_fetch_failed"),
+        ("9.9.9", "npm_package_not_found"),
+    ]:
+        with pytest.raises(store.ExtensionError, match=code):
+            await store.fetch_npm_package("@acme/skills", spec, cache_dir=tmp_path)
+    with pytest.raises(store.ExtensionError, match="npm_package_not_found"):
+        await store.fetch_npm_package("missing", "latest", cache_dir=tmp_path)
+    assert not any("evil" in c for c in calls)
+    assert not list(tmp_path.glob("*.part"))
