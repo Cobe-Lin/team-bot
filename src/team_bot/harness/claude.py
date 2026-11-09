@@ -134,6 +134,10 @@ class ClaudeDriver:
             include_partial_messages=True,
             permission_mode="default",
             add_dirs=req.writable_roots,
+            # Without this the CLI loads ~/.claude/settings.json, whose env
+            # (e.g. a relay) overrides the account in ``env`` and whose
+            # allow-rules would skip the approval gate.
+            setting_sources=[],
             # Skills inside these are discovered by the CLI; the Skill tool
             # itself still goes through ``can_use_tool``.
             plugins=[{"type": "local", "path": p} for p in req.plugins],

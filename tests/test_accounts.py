@@ -250,3 +250,16 @@ def test_codex_device_login(client, alice, tmp_path, monkeypatch):
 def test_device_login_only_for_codex_subscriptions(client, alice):
     acc = _create(client, alice)
     assert client.post(f"/api/accounts/{acc['id']}/login", headers=alice).status_code == 422
+
+
+def test_claude_runs_skip_user_settings(tmp_path):
+    """settings.json env would otherwise override the chosen account."""
+    from team_bot.harness.base import TurnRequest
+    from team_bot.harness.claude import ClaudeDriver
+
+    async def approve(_req):
+        return True
+
+    driver = ClaudeDriver.__new__(ClaudeDriver)
+    opts = driver._options(TurnRequest("hi", str(tmp_path), env={"X": "1"}), approve)
+    assert opts.setting_sources == [] and opts.env == {"X": "1"}

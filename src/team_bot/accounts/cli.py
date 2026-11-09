@@ -76,7 +76,7 @@ async def check(harness: str, env: dict[str, str], secrets: list[str]) -> tuple[
     if exe is None:
         return False, f"服务器上没有安装 {harness}"
     if harness == "claude":
-        argv = [exe, "-p", CHECK_PROMPT, "--max-turns", "1"]
+        argv = [exe, "-p", CHECK_PROMPT, "--max-turns", "1", "--setting-sources", ""]
     else:
         argv = [exe, "exec", "--skip-git-repo-check", CHECK_PROMPT]
     code, out = await _run(argv, env)
