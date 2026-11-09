@@ -1,0 +1,47 @@
+web/src/components/icons.tsx
+  s_91539652c6fb69::t_db1da574e69aca 47-48
+src/team_bot/extensions/routes.py
+  s_91539652c6fb69::t_8f77f85c0563ab 5,16,26-28,97-102,107-178,359-440,445,448-449,452,456,459,465-477
+  s_91539652c6fb69::t_e9964f2f0126bc 478-479
+web/src/api.ts
+  s_91539652c6fb69::t_db1da574e69aca 62-64
+tests/test_skill_sources.py
+  s_91539652c6fb69::t_5653c8bc54580a 1-237
+src/team_bot/app.py
+  s_91539652c6fb69::t_1e43181ec51046 135
+  s_91539652c6fb69::t_db19c40f289b23 34
+src/team_bot/extensions/sources.py
+  s_91539652c6fb69::t_21f2164c2bbf90 34,88,92-97
+  s_91539652c6fb69::t_1e43181ec51046 203,206,210,237
+  s_91539652c6fb69::t_e8b42894e91b82 116-120,122-123
+  s_91539652c6fb69::t_328ea2c544e333 1-33,35-87,89-91,98-115,121,124-202,204-205,207-209,211-236,238
+web/src/types.ts
+  s_91539652c6fb69::t_22f1199656c50e 16-39
+web/src/pages/ExtensionsPage.tsx
+  s_91539652c6fb69::t_2ef2bddfb2dbf0 466
+  s_91539652c6fb69::t_4bfe88edac8865 14,234,240-243,259-276,280-284,319,356-357,387-392,395-411,423-428,431-443,450-465,467-616
+src/team_bot/extensions/search.py
+  s_91539652c6fb69::t_4c5577df8feba3 1-26,30-157
+  s_91539652c6fb69::t_2560be4bcea6a8 27-29
+tests/test_extensions.py
+  s_91539652c6fb69::t_9ab155a08f617c 130
+web/src/pages/m3.test.tsx
+  s_91539652c6fb69::t_259571f8b39801 211-212
+  s_91539652c6fb69::t_c7016ae34fcc57 187-210,213-280
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "63e520704d7da948d0aede4d694d66f2c6fef3a8",
+  "prompts": {},
+  "sessions": {
+    "s_91539652c6fb69": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "99f5fd49-9ce6-44ab-aa2a-b86b213b575b",
+        "model": "unknown"
+      },
+      "human_author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
