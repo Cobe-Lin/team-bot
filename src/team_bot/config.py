@@ -45,6 +45,8 @@ class Settings(BaseSettings):
             or the admin settings page.
         image_model: Image model name.
         login_rate_limit: Failed logins allowed per email+IP per 15 minutes.
+        max_turns: Bot turns allowed to run at once across the server; more
+            wait their turn. ``0`` means no limit.
         fake_harness: Registers the scripted ``fake`` driver (tests, UI work).
     """
 
@@ -72,6 +74,7 @@ class Settings(BaseSettings):
     image_api_key: str | None = None
     image_model: str | None = None
     login_rate_limit: int = 10
+    max_turns: int = 8
     fake_harness: bool = False
 
     @model_validator(mode="after")

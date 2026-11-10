@@ -162,6 +162,7 @@ class ChatDetail(ChatOut):
 
     members: list[MemberOut]
     busy_bot_ids: list[int]
+    queued_bot_ids: list[int] = []
 
 
 def user_from_token(session: Session, tokens: TokenService, token: str | None) -> User | None:
@@ -258,6 +259,7 @@ def chat_detail(request: Request, session: Session, chat: Chat, membership: Chat
         members=members,
         busy=bool(busy),
         busy_bot_ids=busy,
+        queued_bot_ids=request.app.state.runner.queued_bots(chat.id),
     )
 
 
@@ -671,7 +673,7 @@ def send_message(
     membership.last_seen_message_id = msg.id
     session.commit()
     for bot_id in targets:
-        request.app.state.runner.submit(chat.id, bot_id)
+        request.app.state.runner.submit(chat.id, bot_id, user.id)
     return message_dict(session, msg)
 
 
@@ -748,9 +750,14 @@ def viewable(content_type: str) -> bool:
 def interrupt(
     chat_id: int, body: InterruptIn, request: Request, session: SessionDep, user: CurrentUser
 ) -> None:
-    """Stops running bot turns in the chat."""
+    """Stops bot turns in the chat for the caller.
+
+    The running turn stops and the caller's own queued requests are dropped;
+    requests other members queued meanwhile still get answered.
+    """
     get_member_chat(session, chat_id, user)
-    request.app.state.runner.interrupt(chat_id, body.bot_id)
+    upto = session.scalar(select(func.max(Message.id)).where(Message.chat_id == chat_id)) or 0
+    request.app.state.runner.interrupt(chat_id, body.bot_id, by_user=user.id, upto=upto)
 
 
 @router.post("/{chat_id}/reset", status_code=status.HTTP_204_NO_CONTENT)

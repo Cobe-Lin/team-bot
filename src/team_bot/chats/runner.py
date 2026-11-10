@@ -2,9 +2,17 @@
 
 Messages that arrive while a bot is busy are batched into its next turn, so a
 bot always sees everything said since it last spoke.
+
+Turns also wait (state ``queued``) for:
+
+* a free slot, when ``max_turns`` turns already run on the server;
+* the same bot working in the same project folder from another chat, so two
+  conversations never edit one checkout at once. Private scratch folders and
+  git worktrees are per chat and never wait.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import secrets
@@ -131,9 +139,24 @@ async def _allow_all(_: ToolRequest) -> bool:
 
 @dataclass
 class _Lane:
+    """One bot's turn queue in one chat.
+
+    Attributes:
+        pending: Another turn is wanted after the current one.
+        task: The worker draining the lane.
+        run: The turn in progress.
+        queued: Set while the next turn waits for a slot or the folder.
+        requesters: Who asked for the pending turn (``None``: a schedule).
+        dropped: ``{user id: newest message id}`` a user withdrew by stopping
+            the bot; those messages are skipped instead of answered.
+    """
+
     pending: bool = False
     task: asyncio.Task | None = None
     run: Run | None = None
+    queued: asyncio.Event | None = None
+    requesters: set[int | None] = field(default_factory=set)
+    dropped: dict[int, int] = field(default_factory=dict)
 
 
 class ChatRunner:
@@ -150,6 +173,8 @@ class ChatRunner:
         self._lanes: dict[tuple[int, int], _Lane] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
         self._runs: dict[str, Run] = {}
+        self._slots: asyncio.Semaphore | None = None
+        self._folders: dict[tuple, asyncio.Lock] = {}
         self.approver_factory: Callable[[Run], Approver] = lambda run: _allow_all
         self.mcp_factory: Callable[[Run], list[McpServerSpec]] = lambda run: []
 
@@ -161,8 +186,14 @@ class ChatRunner:
         """Sets the loop turns run on."""
         self._loop = loop
 
-    def submit(self, chat_id: int, bot_id: int) -> None:
-        """Schedules a turn for the bot; safe to call from any thread."""
+    def submit(self, chat_id: int, bot_id: int, user_id: int | None = None) -> None:
+        """Schedules a turn for the bot; safe to call from any thread.
+
+        Args:
+            chat_id: The chat.
+            bot_id: The bot to wake.
+            user_id: Who asked; ``None`` for schedules and other system wakes.
+        """
         if self._loop is None:
             return
         try:
@@ -170,19 +201,41 @@ class ChatRunner:
         except RuntimeError:
             running = None
         if running is self._loop:
-            self._submit(chat_id, bot_id)
+            self._submit(chat_id, bot_id, user_id)
         else:
-            self._loop.call_soon_threadsafe(self._submit, chat_id, bot_id)
+            self._loop.call_soon_threadsafe(self._submit, chat_id, bot_id, user_id)
 
-    def interrupt(self, chat_id: int, bot_id: int | None = None) -> None:
-        """Stops the running turn(s) in a chat and drops queued work."""
+    def interrupt(
+        self,
+        chat_id: int,
+        bot_id: int | None = None,
+        by_user: int | None = None,
+        upto: int = 0,
+    ) -> None:
+        """Stops the running turn(s) in a chat.
+
+        Args:
+            chat_id: The chat.
+            bot_id: Only this bot; ``None`` for every bot in the chat.
+            by_user: The member pressing stop. Only their own queued requests
+                are dropped (messages up to ``upto``); other members' queued
+                requests still get their turn. ``None`` drops all queued work
+                (chat deleted, bot removed).
+            upto: Newest message id in the chat when stop was pressed.
+        """
         if self._loop is None:
             return
-        self._loop.call_soon_threadsafe(self._interrupt, chat_id, bot_id)
+        self._loop.call_soon_threadsafe(self._interrupt, chat_id, bot_id, by_user, upto)
 
     def busy_bots(self, chat_id: int) -> list[int]:
-        """Bots currently taking a turn in the chat."""
-        return [b for (c, b), lane in self._lanes.items() if c == chat_id and lane.run]
+        """Bots currently taking a turn, or queued for one, in the chat."""
+        return [
+            b for (c, b), lane in self._lanes.items() if c == chat_id and (lane.run or lane.queued)
+        ]
+
+    def queued_bots(self, chat_id: int) -> list[int]:
+        """Bots waiting for a free slot or their project folder in the chat."""
+        return [b for (c, b), lane in self._lanes.items() if c == chat_id and lane.queued]
 
     async def drain(self) -> None:
         """Waits for every lane to go idle (tests and shutdown)."""
@@ -197,18 +250,93 @@ class ChatRunner:
                 lane.run.control.interrupt()
         await self.drain()
 
-    def _submit(self, chat_id: int, bot_id: int) -> None:
+    def _submit(self, chat_id: int, bot_id: int, user_id: int | None = None) -> None:
         lane = self._lanes.setdefault((chat_id, bot_id), _Lane())
         lane.pending = True
+        lane.requesters.add(user_id)
         if lane.task is None or lane.task.done():
             lane.task = asyncio.create_task(self._work(chat_id, bot_id, lane))
 
-    def _interrupt(self, chat_id: int, bot_id: int | None) -> None:
+    def _interrupt(self, chat_id: int, bot_id: int | None, by_user: int | None, upto: int) -> None:
         for (c, b), lane in self._lanes.items():
-            if c == chat_id and (bot_id is None or b == bot_id):
-                lane.pending = False
-                if lane.run:
-                    lane.run.control.interrupt()
+            if c != chat_id or (bot_id is not None and b != bot_id):
+                continue
+            if by_user is None:
+                lane.requesters.clear()
+            else:
+                lane.requesters.discard(by_user)
+                lane.dropped[by_user] = max(upto, lane.dropped.get(by_user, 0))
+            lane.pending = bool(lane.requesters)
+            if lane.queued and not lane.pending:
+                lane.queued.set()  # nobody else is waiting for it: give up the wait
+            if lane.run:
+                lane.run.control.interrupt()
+
+    def _slot_pool(self) -> asyncio.Semaphore | None:
+        """The server-wide turn limit, or ``None`` when unlimited."""
+        limit = getattr(self._state.settings, "max_turns", 0) or 0
+        if limit <= 0:
+            return None
+        if self._slots is None:
+            self._slots = asyncio.Semaphore(limit)
+        return self._slots
+
+    @staticmethod
+    def _folder_key(chat: Chat, member: ChatMember) -> tuple | None:
+        """What a turn must hold so a bot never works one project folder twice.
+
+        ``None`` when the turn works in a folder of its own: a chat without a
+        project (private scratch folder) or a bot in its own git worktrees.
+        """
+        if chat.project_id is None or member.worktree:
+            return None
+        return (member.bot_id, chat.project_id)
+
+    async def _acquire(
+        self, chat_id: int, bot_id: int, lane: _Lane, key: tuple | None
+    ) -> tuple[asyncio.Lock | None, asyncio.Semaphore | None] | None:
+        """Waits for the project folder and a free slot.
+
+        Returns:
+            The held ``(folder lock, slot pool)`` to release afterwards, or
+            ``None`` when the wait was abandoned by a stop.
+        """
+        lock = self._folders.setdefault(key, asyncio.Lock()) if key else None
+        slots = self._slot_pool()
+        if not (lock and lock.locked()) and not (slots and slots.locked()):
+            if lock:
+                await lock.acquire()
+            if slots:
+                await slots.acquire()
+            return lock, slots
+        lane.queued = stop = asyncio.Event()
+        with self._state.session_factory() as session:
+            self._status(session, chat_id, bot_id, "queued")
+        held: list = []
+        try:
+            for gate in (lock, slots):
+                if gate is None:
+                    continue
+                got = asyncio.ensure_future(gate.acquire())
+                halt = asyncio.ensure_future(stop.wait())
+                await asyncio.wait({got, halt}, return_when=asyncio.FIRST_COMPLETED)
+                halt.cancel()
+                if not got.done():
+                    got.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await got
+                if got.done() and not got.cancelled():
+                    held.append(gate)
+                if stop.is_set():
+                    for gate in held:
+                        gate.release()
+                    return None
+            return lock, slots
+        finally:
+            lane.queued = None
+            if stop.is_set():
+                with self._state.session_factory() as session:
+                    self._status(session, chat_id, bot_id, "idle")
 
     async def _work(self, chat_id: int, bot_id: int, lane: _Lane) -> None:
         while lane.pending:
@@ -227,7 +355,28 @@ class ChatRunner:
         )
 
     async def _turn(self, chat_id: int, bot_id: int, lane: _Lane) -> None:
+        with self._state.session_factory() as session:
+            chat = session.get(Chat, chat_id)
+            member = session.scalar(
+                select(ChatMember).where(ChatMember.chat_id == chat_id, ChatMember.bot_id == bot_id)
+            )
+            if chat is None or member is None:
+                return
+            key = self._folder_key(chat, member)
+        held = await self._acquire(chat_id, bot_id, lane, key)
+        if held is None:
+            return
+        try:
+            await self._take_turn(chat_id, bot_id, lane)
+        finally:
+            for gate in held:
+                if gate is not None:
+                    gate.release()
+
+    async def _take_turn(self, chat_id: int, bot_id: int, lane: _Lane) -> None:
         state = self._state
+        lane.requesters.clear()
+        dropped, lane.dropped = lane.dropped, {}
         with state.session_factory() as session:
             chat = session.get(Chat, chat_id)
             member = session.scalar(
@@ -246,7 +395,11 @@ class ChatRunner:
             if not new:
                 return
             member.last_seen_message_id = new[-1].id
-            inbound = self._ready(session, member, new)
+            inbound = [
+                m
+                for m in self._ready(session, member, new)
+                if m.user_id is None or m.id > dropped.get(m.user_id, 0)
+            ]
             if not inbound:
                 session.commit()
                 return

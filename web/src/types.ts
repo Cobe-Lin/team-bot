@@ -295,6 +295,8 @@ export interface ChatMember {
 export interface ChatDetail extends Chat {
   members: ChatMember[];
   busy_bot_ids: number[];
+  /** Busy bots still waiting for a free slot or their project folder. */
+  queued_bot_ids?: number[];
 }
 
 /** A tool call shown under a bot reply. */

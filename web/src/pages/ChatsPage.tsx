@@ -651,18 +651,23 @@ export function Composer({
   );
 }
 
+const NONE: number[] = [];
+
 /**
  * Keeps a chat's messages and busy bots in sync with the server.
- * @return Messages, busy bot ids, and helpers to page and append.
+ * @param initialQueued Busy bots that are still waiting for their turn.
+ * @return Messages, busy and queued bot ids, and helpers to page and append.
  */
-export function useChatStream(chatId: number, initialBusy: number[]) {
+export function useChatStream(chatId: number, initialBusy: number[], initialQueued: number[] = NONE) {
   const {authed} = useAuth();
   const [messages, setMessages] = useState<ChatMessage[] | null>(null);
   const [busy, setBusy] = useState<number[]>(initialBusy);
+  const [queued, setQueued] = useState<number[]>(initialQueued);
   const [hasMore, setHasMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => setBusy(initialBusy), [initialBusy]);
+  useEffect(() => setQueued(initialQueued), [initialQueued]);
   const [epoch, setEpoch] = useState(0);
 
   useEffect(() => {
@@ -718,7 +723,9 @@ export function useChatStream(chatId: number, initialBusy: number[]) {
       );
     } else if (e.type === 'bot.status') {
       const id = Number(e.bot_id);
-      setBusy((b) => (e.state === 'running' ? [...new Set([...b, id])] : b.filter((x) => x !== id)));
+      const active = e.state === 'running' || e.state === 'queued';
+      setBusy((b) => (active ? [...new Set([...b, id])] : b.filter((x) => x !== id)));
+      setQueued((q) => (e.state === 'queued' ? [...new Set([...q, id])] : q.filter((x) => x !== id)));
     }
   });
   useEffect(() => () => clearTimeout(readTimer.current), []);
@@ -758,7 +765,7 @@ export function useChatStream(chatId: number, initialBusy: number[]) {
     return rows.some((m) => m.id === id);
   };
 
-  return {messages, busy, hasMore, error, upsert, loadOlder, loadThrough, connected};
+  return {messages, busy, queued, hasMore, error, upsert, loadOlder, loadThrough, connected};
 }
 
 /** Scrollable message list that sticks to the bottom while the user is there. */
@@ -898,15 +905,25 @@ export function MessageList({
 export function ChatHeader({
   chat,
   busy,
+  queued = NONE,
   actions,
   connected = true,
 }: {
   chat: ChatDetail;
   busy: number[];
+  queued?: number[];
   actions?: ReactNode;
   connected?: boolean;
 }) {
-  const working = chat.members.filter((m) => m.bot_id !== null && busy.includes(m.bot_id));
+  const active = chat.members.filter((m) => m.bot_id !== null && busy.includes(m.bot_id));
+  const waiting = active.filter((m) => queued.includes(m.bot_id!));
+  const working = active.filter((m) => !queued.includes(m.bot_id!));
+  const status = [
+    working.length > 0 ? `${working.map((m) => m.name).join('、')} 正在工作…` : '',
+    waiting.length > 0 ? `${waiting.map((m) => m.name).join('、')} 排队中` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
   const seen = useRef(false);
   if (connected) seen.current = true;
   return (
@@ -918,10 +935,10 @@ export function ChatHeader({
       <ChatAvatar chat={chat} size={32} />
       <div className="min-w-0 flex-1">
         <p className="truncate text-base font-medium leading-tight">{chat.title}</p>
-        <p className={`flex items-center gap-1.5 truncate text-xs ${working.length > 0 ? 'text-slate-700' : 'text-slate-500'}`}>
-          {working.length > 0 && <Spinner className="size-3" />}
-          {working.length > 0
-            ? `${working.map((m) => m.name).join('、')} 正在工作…`
+        <p className={`flex items-center gap-1.5 truncate text-xs ${active.length > 0 ? 'text-slate-700' : 'text-slate-500'}`}>
+          {active.length > 0 && <Spinner className="size-3" />}
+          {active.length > 0
+            ? status
             : chat.kind === 'group'
               ? `${chat.members.length} 位成员${chat.project_name ? ` · ${chat.project_name}` : ''}`
               : chat.project_name
@@ -945,7 +962,7 @@ export function ChatHeader({
 function DmView({chat}: {chat: ChatDetail}) {
   const {authed, user} = useAuth();
   const navigate = useNavigate();
-  const stream = useChatStream(chat.id, chat.busy_bot_ids);
+  const stream = useChatStream(chat.id, chat.busy_bot_ids, chat.queued_bot_ids);
   const avatars = useMemo(() => new Map(chat.members.filter((m) => m.bot_id).map((m) => [m.bot_id!, m.avatar_url])), [chat]);
   const [confirm, setConfirm] = useState(false);
   const [quote, setQuote] = useState<ChatMessage | null>(null);
@@ -961,6 +978,7 @@ function DmView({chat}: {chat: ChatDetail}) {
       <ChatHeader
         chat={chat}
         busy={stream.busy}
+        queued={stream.queued}
         connected={stream.connected}
         actions={
           <>

@@ -478,7 +478,7 @@ export function mentionQuery(text: string, caret: number): {query: string; start
 /** Group conversation: messages, members panel and mention-aware composer. */
 export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg: ChatMessage): ReactNode}) {
   const {authed, user} = useAuth();
-  const stream = useChatStream(chat.id, chat.busy_bot_ids);
+  const stream = useChatStream(chat.id, chat.busy_bot_ids, chat.queued_bot_ids);
   const avatars = useMemo(() => new Map(chat.members.filter((m) => m.bot_id).map((m) => [m.bot_id!, m.avatar_url])), [chat]);
   const [panel, setPanel] = useState(false);
   const [text, setText] = useState(() => loadDraft(user?.id, chat.id).text);
@@ -535,6 +535,7 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
         <ChatHeader
           chat={chat}
           busy={stream.busy}
+          queued={stream.queued}
           connected={stream.connected}
           actions={
             <>

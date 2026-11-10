@@ -79,6 +79,9 @@ test('chat list, send and streamed reply', async () => {
   expect(await screen.findByText('写个按钮')).toBeInTheDocument();
 
   await waitFor(() => expect(FakeSocket.last).not.toBeNull());
+  act(() => FakeSocket.last!.emit({type: 'bot.status', chat_id: 3, bot_id: 7, state: 'queued'}));
+  expect(await screen.findByText(/前端小王 排队中/)).toBeInTheDocument();
+  expect(screen.getByRole('button', {name: '停止'})).toBeInTheDocument();
   act(() => {
     FakeSocket.last!.emit({type: 'bot.status', chat_id: 3, bot_id: 7, state: 'running'});
     FakeSocket.last!.emit({type: 'message.created', chat_id: 3, message: msg(4, {bot_id: 7, sender_name: '前端小王', status: 'streaming'})});
