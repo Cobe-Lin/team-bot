@@ -430,11 +430,20 @@ def install(src: Path, home: Path, ext_id: int) -> None:
         shutil.rmtree(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(src, dest, symlinks=False)
+    _sync_links(home)
 
 
 def remove(home: Path, ext_id: int) -> None:
     """Deletes extension ``ext_id``'s files."""
     shutil.rmtree(extension_dir(home, ext_id), ignore_errors=True)
+    _sync_links(home)
+
+
+def _sync_links(home: Path) -> None:
+    """Refreshes the global skill links after the store changed."""
+    from team_bot.extensions import links
+
+    links.sync(home)
 
 
 def resolve_file(root: Path, rel: str) -> Path:
