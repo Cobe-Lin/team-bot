@@ -503,41 +503,51 @@ class AcpDriver:
             await rpc.start()
             init = await rpc.request("initialize", _INIT_PARAMS)
             can_load = bool((init or {}).get("agentCapabilities", {}).get("loadSession"))
-            session_id = None
-            session: dict = {}
-            if req.resume and can_load:
-                with contextlib.suppress(Exception):
-                    session = (
-                        await rpc.request(
-                            "session/load",
-                            {"sessionId": req.resume, "cwd": req.cwd, "mcpServers": mcp},
+            resume = req.resume if can_load else None
+            while True:
+                session_id = None
+                session: dict = {}
+                if resume:
+                    with contextlib.suppress(Exception):
+                        session = (
+                            await rpc.request(
+                                "session/load",
+                                {"sessionId": resume, "cwd": req.cwd, "mcpServers": mcp},
+                            )
+                            or {}
                         )
-                        or {}
+                        session_id = resume
+                    text.clear()
+                    while not queue.empty():  # drop replayed history
+                        queue.get_nowait()
+                loaded = session_id is not None
+                prompt = req.prompt
+                # ACP has no system prompt: a new session gets the persona inline,
+                # and so does a reloaded one whose persona was edited since.
+                persona = req.persona_changed
+                if session_id is None:
+                    session = await rpc.request("session/new", {"cwd": req.cwd, "mcpServers": mcp})
+                    session_id = session["sessionId"]
+                    prompt = req.fresh_prompt()
+                    persona = True
+                if persona and req.system_prompt:
+                    prompt = f"<instructions>\n{req.system_prompt}\n</instructions>\n\n{prompt}"
+                if self.session_catalog:
+                    await self._select(rpc, session_id, session, req)
+                yield SessionId(session_id)
+                prompt_task = asyncio.create_task(
+                    rpc.request(
+                        "session/prompt",
+                        {"sessionId": session_id, "prompt": [{"type": "text", "text": prompt}]},
                     )
-                    session_id = req.resume
-                text.clear()
-                while not queue.empty():  # drop replayed history
-                    queue.get_nowait()
-            prompt = req.prompt
-            # ACP has no system prompt: a new session gets the persona inline,
-            # and so does a reloaded one whose persona was edited since.
-            persona = req.persona_changed
-            if session_id is None:
-                session = await rpc.request("session/new", {"cwd": req.cwd, "mcpServers": mcp})
-                session_id = session["sessionId"]
-                prompt = req.fresh_prompt()
-                persona = True
-            if persona and req.system_prompt:
-                prompt = f"<instructions>\n{req.system_prompt}\n</instructions>\n\n{prompt}"
-            if self.session_catalog:
-                await self._select(rpc, session_id, session, req)
-            yield SessionId(session_id)
-            prompt_task = asyncio.create_task(
-                rpc.request(
-                    "session/prompt",
-                    {"sessionId": session_id, "prompt": [{"type": "text", "text": prompt}]},
                 )
-            )
+                if not (loaded and await _stale_session(prompt_task, queue, control)):
+                    break
+                # A session saved under another account or provider can be
+                # stuck on a model this one cannot create (ZCode: "Select a
+                # model before continuing"); start over in a fresh session.
+                log.warning("%s: resumed session %s failed, starting fresh", self.name, session_id)
+                resume = None
             cancel_task = asyncio.create_task(control.interrupted.wait())
             cancelled = False
             while True:
@@ -575,6 +585,23 @@ class AcpDriver:
             if prompt_task and not prompt_task.done():
                 prompt_task.cancel()
             await rpc.close()
+
+
+_SETUP_ERRORS = ("CONFIGURATION_ERROR", "Select a model")
+
+
+async def _stale_session(task: asyncio.Task, queue: asyncio.Queue, control: TurnControl) -> bool:
+    """Whether a resumed session's prompt failed on model setup before doing anything.
+
+    Waits until the prompt finishes, streams its first event or is interrupted;
+    events stay queued for the caller.
+    """
+    while not task.done() and queue.empty() and not control.interrupted.is_set():
+        await asyncio.wait({task}, timeout=0.05)
+    if not task.done() or task.cancelled() or not queue.empty():
+        return False
+    exc = task.exception()
+    return exc is not None and any(m in str(exc) for m in _SETUP_ERRORS)
 
 
 def _int(value: object) -> int | None:
