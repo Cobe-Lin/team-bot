@@ -1,0 +1,1063 @@
+/**
+ * @fileoverview Chats: conversation list plus the active conversation, with
+ * streaming bot replies, tool activity, attachments and interrupts.
+ */
+import {createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import type {KeyboardEvent, ReactNode} from 'react';
+import {Link, useNavigate, useParams} from 'react-router';
+
+import {useAuth} from '../auth';
+import {loadDraft, saveDraft} from '../drafts';
+import {BypassButton, MessageCard} from '../components/Approvals';
+import {ContextControl} from '../components/ContextControl';
+import {DownloadButton} from '../components/DownloadButton';
+import {ImagePreview} from '../components/ImagePreview';
+import {Icon} from '../components/icons';
+import {hasOpenUI, Markdown} from '../components/Markdown';
+import {RunTrace, Spinner} from '../components/RunTrace';
+import {MAX_SHARE, ShareDialog} from '../components/ShareDialog';
+import {Button, EmptyState, Loading, Modal, Notice, SearchField} from '../components/ui';
+import {useApi} from '../hooks';
+import {useRealtime, type RealtimeEvent} from '../realtime';
+import {UnreadBadge, useChats, useResync} from '../unread';
+import type {Bot, Chat, ChatDetail, ChatMessage, QuoteRef} from '../types';
+import {BotAvatar} from './BotsPage';
+
+/** Formats a timestamp as a short local time or date. */
+function shortTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const today = new Date().toDateString() === d.toDateString();
+  return today
+    ? d.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})
+    : d.toLocaleDateString([], {month: 'numeric', day: 'numeric'});
+}
+
+/** Placeholder avatar for chats without one (groups, humans). */
+export function InitialAvatar({name, size = 40}: {name: string; size?: number}) {
+  return (
+    <span
+      aria-hidden
+      className="flex shrink-0 items-center justify-center rounded-full bg-indigo-100 font-medium text-indigo-700"
+      style={{width: size, height: size, fontSize: size * 0.4}}
+    >
+      {name.slice(0, 1).toUpperCase()}
+    </span>
+  );
+}
+
+function ChatAvatar({chat, size = 40}: {chat: Pick<Chat, 'avatar_url' | 'title'>; size?: number}) {
+  return chat.avatar_url ? (
+    <BotAvatar bot={{avatar_url: chat.avatar_url, name: chat.title}} size={size} />
+  ) : (
+    <InitialAvatar name={chat.title || '#'} size={size} />
+  );
+}
+
+/** Picker that opens a DM with a usable bot. */
+function NewDmModal({open, onClose}: {open: boolean; onClose(): void}) {
+  const {authed} = useAuth();
+  const navigate = useNavigate();
+  const bots = useApi<Bot[]>(open ? '/api/bots?scope=usable' : null);
+  const [error, setError] = useState<string | null>(null);
+
+  const start = async (bot: Bot) => {
+    try {
+      const chat = await authed<ChatDetail>('/api/chats', {body: {bot_id: bot.id}});
+      onClose();
+      navigate(`/chats/${chat.id}`);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  return (
+    <Modal open={open} title="和 Bot 私聊" onClose={onClose}>
+      <Notice tone="error">{error ?? bots.error}</Notice>
+      {!bots.data ? (
+        <Loading />
+      ) : bots.data.length === 0 ? (
+        <EmptyState title="还没有可用的 Bot">
+          去 <Link to="/bots/new" className="text-indigo-600 underline" onClick={onClose}>创建一个</Link>，或在市场里 Fork。
+        </EmptyState>
+      ) : (
+        <ul className="-mx-2 max-h-[60vh] overflow-y-auto">
+          {bots.data.map((b) => (
+            <li key={b.id}>
+              <button
+                type="button"
+                onClick={() => start(b)}
+                className="flex w-full cursor-pointer items-center gap-3 rounded-lg px-2 py-2 text-left hover:bg-slate-50"
+              >
+                <BotAvatar bot={b} size={36} />
+                <span className="min-w-0">
+                  <span className="block truncate text-sm font-medium">{b.name}</span>
+                  <span className="block truncate text-xs text-slate-500">{b.description || b.harness}</span>
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Modal>
+  );
+}
+
+/** Conversation list with unread counts; refreshes on realtime activity. */
+function ChatList({activeId, extraActions}: {activeId: number | null; extraActions?: ReactNode}) {
+  const shared = useChats();
+  const own = useApi<Chat[]>(shared ? null : '/api/chats');
+  const chats = shared?.chats ?? own;
+  const [picking, setPicking] = useState(false);
+  const [query, setQuery] = useState('');
+  const {reload} = chats;
+  useRealtime((e) => {
+    if (shared) return;
+    if (e.type === 'message.created' || e.type === 'chat.updated' || e.type === 'chat.removed') reload();
+  });
+  useEffect(() => {
+    if (activeId !== null) reload();
+  }, [activeId, reload]);
+
+  const q = query.trim().toLowerCase();
+  const shown = q
+    ? chats.data?.filter((c) => [c.title, c.last_message, c.project_name].some((t) => t?.toLowerCase().includes(q)))
+    : chats.data;
+
+  return (
+    <div className="flex h-full flex-col">
+      <div className="flex items-center justify-between gap-2 px-4 pt-3 pb-2">
+        <h1 className="text-lg font-semibold">聊天</h1>
+        <div className="flex items-center gap-1">
+          {extraActions}
+          <Button size="sm" variant="primary" onClick={() => setPicking(true)}>
+            <Icon name="plus" size={16} />
+            私聊
+          </Button>
+        </div>
+      </div>
+      {Boolean(chats.data?.length) && (
+        <SearchField
+          label="搜索会话"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          className="mx-3 mb-2 bg-white"
+        />
+      )}
+      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+        <Notice tone="error">{chats.error}</Notice>
+        {!chats.data ? (
+          <Loading />
+        ) : chats.data.length === 0 ? (
+          <div className="p-4">
+            <EmptyState title="还没有会话">点右上角「私聊」开始和 Bot 对话。</EmptyState>
+          </div>
+        ) : shown?.length === 0 ? (
+          <p className="px-3 py-6 text-center text-sm text-slate-500">没有匹配「{query.trim()}」的会话</p>
+        ) : (
+          <ul className="space-y-0.5">
+            {shown?.map((c) => (
+              <li key={c.id}>
+                <Link
+                  to={`/chats/${c.id}`}
+                  aria-current={c.id === activeId ? 'page' : undefined}
+                  className={`flex cursor-pointer items-center gap-3 rounded-2xl px-2.5 py-2.5 transition-colors ${
+                    c.id === activeId ? 'bg-slate-200/70' : 'hover:bg-slate-100'
+                  }`}
+                >
+                  <ChatAvatar chat={c} size={44} />
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-baseline justify-between gap-2">
+                      <span className="truncate text-[15px] text-slate-900">
+                        {c.title}
+                        {c.kind === 'group' && c.project_name && (
+                          <span className="ml-1.5 text-xs font-normal text-slate-500">{c.project_name}</span>
+                        )}
+                      </span>
+                      <span className="shrink-0 text-xs text-slate-500">{shortTime(c.updated_at)}</span>
+                    </span>
+                    <span className="mt-0.5 flex items-center justify-between gap-2">
+                      {c.busy ? (
+                        <span className="inline-flex min-w-0 items-center gap-1.5 text-sm text-slate-700">
+                          <Spinner className="size-3" />
+                          <span className="truncate">正在回复…</span>
+                        </span>
+                      ) : (
+                        <span
+                          className={`truncate text-sm ${c.unread > 0 && c.id !== activeId ? 'font-medium text-slate-800' : 'text-slate-500'}`}
+                        >
+                          {c.last_message || ' '}
+                        </span>
+                      )}
+                      {c.id !== activeId && <UnreadBadge count={c.unread} />}
+                    </span>
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <NewDmModal open={picking} onClose={() => setPicking(false)} />
+    </div>
+  );
+}
+
+type AttachmentInfo = NonNullable<ChatMessage['meta']['attachments']>[number];
+
+/** Images, videos and file chips of a message; `href` gives each file's URL (with a query string). */
+export function AttachmentList({files, href: hrefFor}: {files: AttachmentInfo[]; href(id: number): string}) {
+  if (files.length === 0) return null;
+  return (
+    <ul className="mt-1.5 flex flex-wrap gap-1.5">
+      {files.map((f) => {
+        const href = hrefFor(f.id);
+        const save = `${href}&download=1`;
+        return (
+          <li key={f.id} className={f.content_type.startsWith('video/') ? 'w-full' : undefined}>
+            {f.content_type.startsWith('image/') ? (
+              <ImagePreview src={href} alt={f.filename} className="max-h-48" downloadHref={save} />
+            ) : f.content_type.startsWith('video/') ? (
+              <div className="w-full max-w-md">
+                <video
+                  src={href}
+                  controls
+                  preload="metadata"
+                  playsInline
+                  aria-label={f.filename}
+                  className="max-h-80 w-full rounded-lg border border-slate-200 bg-black"
+                />
+                <div className="mt-1 flex items-center gap-1 text-xs text-slate-600">
+                  <span className="min-w-0 flex-1 truncate" title={f.filename}>
+                    {f.filename}
+                  </span>
+                  <DownloadButton href={save} filename={f.filename} />
+                </div>
+              </div>
+            ) : (
+              <span className="inline-flex max-w-full items-center rounded-md border border-slate-200 bg-white text-xs text-slate-700">
+                <a
+                  href={href}
+                  target="_blank"
+                  rel="noreferrer"
+                  title={`打开 ${f.filename}`}
+                  className="inline-flex min-w-0 cursor-pointer items-center gap-1 rounded-l-md py-1 pr-1 pl-2 hover:bg-slate-50"
+                >
+                  <Icon name="clip" size={14} />
+                  <span className="truncate">{f.filename}</span>
+                </a>
+                <DownloadButton href={save} filename={f.filename} />
+              </span>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function Attachments({msg, token}: {msg: ChatMessage; token: string | null}) {
+  return (
+    <AttachmentList
+      files={msg.meta.attachments ?? []}
+      href={(id) => `/api/chats/${msg.chat_id}/attachments/${id}?token=${encodeURIComponent(token ?? '')}`}
+    />
+  );
+}
+
+/** One-line summary of a message for quote previews. */
+export function excerpt(msg: Pick<ChatMessage, 'content' | 'meta'>, max = 200): string {
+  let text = msg.content.split(/\s+/).filter(Boolean).join(' ');
+  if (!text && msg.meta.attachments?.length) text = `[附件] ${msg.meta.attachments.map((a) => a.filename).join('、')}`;
+  return text.length > max ? `${text.slice(0, max)}…` : text;
+}
+
+/** Scrolls the message list to a message, loading older pages if needed; false when it is gone. */
+const JumpToMessage = createContext<(id: number) => Promise<boolean>>(async () => false);
+
+/** The quoted message shown inside the quoting bubble; jumps to the original. */
+function QuoteBlock({quote, inverted = false}: {quote: QuoteRef; inverted?: boolean}) {
+  const jumpTo = useContext(JumpToMessage);
+  const [missing, setMissing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const jump = async () => {
+    setBusy(true);
+    try {
+      setMissing(!(await jumpTo(quote.id)));
+    } catch {
+      setMissing(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <button
+      type="button"
+      onClick={jump}
+      disabled={busy}
+      aria-busy={busy}
+      aria-label={`查看 ${quote.sender_name} 的原消息`}
+      className={`mb-1.5 block w-full max-w-full cursor-pointer border-l-2 pl-2 text-left text-xs ${
+        inverted
+          ? 'border-white/40 text-white/80 hover:border-white/70 hover:text-white'
+          : 'border-slate-300 text-slate-600 hover:border-slate-500 hover:text-slate-800'
+      }`}
+    >
+      <span className="line-clamp-2 break-words">
+        <span className="font-medium">{quote.sender_name}：</span>
+        {quote.excerpt}
+      </span>
+      {missing && (
+        <span role="status" className={`mt-0.5 block ${inverted ? 'text-white/80' : 'text-slate-500'}`}>
+          原消息已不在此会话中
+        </span>
+      )}
+    </button>
+  );
+}
+
+/** Whether a message can be put in a share link (finished text with something in it). */
+export function shareable(msg: ChatMessage): boolean {
+  return msg.kind === 'text' && msg.status !== 'streaming' && Boolean(msg.content.trim() || msg.meta.attachments?.length);
+}
+
+/** Renders one message; `renderCard` handles approval/draft cards. */
+export function MessageItem({
+  msg,
+  mine,
+  avatar,
+  renderCard,
+  onQuote,
+  onSelect,
+  selecting = false,
+  selected = false,
+  showSender = true,
+}: {
+  msg: ChatMessage;
+  mine: boolean;
+  avatar?: string | null;
+  renderCard?(msg: ChatMessage): ReactNode;
+  onQuote?(msg: ChatMessage): void;
+  /** Starts selecting with this message, or toggles it while selecting. */
+  onSelect?(msg: ChatMessage): void;
+  /** Selection mode: rows toggle on click and hover actions are hidden. */
+  selecting?: boolean;
+  selected?: boolean;
+  /** Shows the bot's avatar and name; off in a one-on-one chat, where the header says who it is. */
+  showSender?: boolean;
+}) {
+  const {token} = useAuth();
+  if (msg.kind === 'system') {
+    return <p className="py-3 text-center text-sm text-slate-500">{msg.content}</p>;
+  }
+  if (msg.kind !== 'text') {
+    return <div className="py-1">{renderCard ? renderCard(msg) : <MessageCard msg={msg} />}</div>;
+  }
+  const streaming = msg.status === 'streaming';
+  // Charts need room, so replies with an OpenUI block use the full width.
+  const wide = !mine && hasOpenUI(msg.content);
+  const quotable = !selecting && onQuote && !streaming && (msg.content.trim() || msg.meta.attachments?.length);
+  const pickable = Boolean(onSelect) && shareable(msg);
+  // Chart replies use the full width, so their actions sit beside the sender's name instead.
+  const actionClass = `${wide ? '' : 'mb-1 self-end '}shrink-0 cursor-pointer rounded-full p-1.5 text-slate-500 hover:bg-slate-200 hover:text-slate-800 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100`;
+  const actions = (
+    <>
+      {quotable && (
+        <button
+          type="button"
+          onClick={() => onQuote(msg)}
+          aria-label={`引用 ${msg.sender_name} 的消息`}
+          title="引用"
+          className={actionClass}
+        >
+          <Icon name="quote" size={16} />
+        </button>
+      )}
+      {!selecting && pickable && (
+        <button
+          type="button"
+          onClick={() => onSelect?.(msg)}
+          aria-label={`选择 ${msg.sender_name} 的消息以分享`}
+          title="多选分享"
+          className={actionClass}
+        >
+          <Icon name="listCheck" size={16} />
+        </button>
+      )}
+    </>
+  );
+  const row = (
+    <div
+      id={`msg-${msg.id}`}
+      className={`group flex min-w-0 flex-1 gap-2.5 rounded-lg py-1 transition-colors ${mine ? 'flex-row-reverse' : ''} ${selecting ? 'pointer-events-none' : ''}`}
+    >
+      {!mine &&
+        showSender &&
+        (avatar ? (
+          <BotAvatar bot={{avatar_url: avatar, name: msg.sender_name}} size={32} />
+        ) : (
+          <InitialAvatar name={msg.sender_name} size={32} />
+        ))}
+      <div
+        className={`flex min-w-0 flex-col ${mine ? 'items-end' : 'items-start'} ${wide ? 'w-full' : 'max-w-[85%] sm:max-w-[75%]'}`}
+      >
+        {!mine &&
+          (wide ? (
+            <div className={`flex w-full items-center gap-2 ${showSender ? 'justify-between' : 'justify-end'}`}>
+              {showSender && <span className="mb-0.5 text-xs text-slate-500">{msg.sender_name}</span>}
+              <div className="-my-1 flex">{actions}</div>
+            </div>
+          ) : (
+            showSender && <span className="mb-1 ml-1 text-xs text-slate-500">{msg.sender_name}</span>
+          ))}
+        <div
+          className={`min-w-0 max-w-full rounded-3xl ${
+            wide
+              ? 'w-full text-slate-900'
+              : mine
+                ? 'bg-slate-900 px-4 py-2.5 text-white'
+                : 'bg-slate-100 px-4 py-2.5 text-slate-900'
+          }`}
+        >
+          {msg.meta.quote && <QuoteBlock quote={msg.meta.quote} inverted={mine} />}
+          {!mine && <RunTrace msg={msg} />}
+          {mine ? (
+            <p className="whitespace-pre-wrap break-words text-[15px] leading-relaxed">{msg.content}</p>
+          ) : msg.content ? (
+            <>
+              <Markdown streaming={streaming}>{msg.content}</Markdown>
+              {streaming && <span aria-hidden className="ml-0.5 inline-block h-4 w-1.5 animate-pulse rounded-sm bg-slate-400 align-text-bottom" />}
+            </>
+          ) : null}
+          <Attachments msg={msg} token={token} />
+        </div>
+        {msg.status === 'error' && (
+          <span role="alert" className="mt-1 text-xs text-red-700">
+            出错了：{msg.meta.error ?? '未知错误'}
+          </span>
+        )}
+        {msg.status === 'interrupted' && (
+          <span className="mt-1 text-xs text-slate-500">已中断{msg.meta.error && msg.meta.error !== 'interrupted' ? `：${msg.meta.error}` : ''}</span>
+        )}
+      </div>
+      {!wide && actions}
+    </div>
+  );
+  if (!selecting) return row;
+  return (
+    <label
+      className={`-mx-2 flex items-start gap-2 rounded-lg px-2 ${pickable ? 'cursor-pointer hover:bg-slate-100' : 'opacity-60'} ${selected ? 'bg-indigo-50 hover:bg-indigo-50' : ''}`}
+    >
+      <input
+        type="checkbox"
+        checked={selected}
+        disabled={!pickable}
+        onChange={() => onSelect?.(msg)}
+        aria-label={`选择 ${msg.sender_name} 的消息`}
+        className="mt-3 size-4 shrink-0 cursor-pointer accent-indigo-600 disabled:cursor-not-allowed"
+      />
+      {row}
+    </label>
+  );
+}
+
+type Pending = {id: number; filename: string};
+
+/** Message input with attachments, Enter-to-send and a stop button. */
+export function Composer({
+  chatId,
+  busy,
+  onSent,
+  onStop,
+  placeholder = '输入消息，Enter 发送，Shift+Enter 换行',
+  mentions = [],
+  inputRef,
+  value: controlled,
+  onChange,
+  quote = null,
+  onQuoteClear,
+}: {
+  chatId: number;
+  busy: boolean;
+  onSent(msg: ChatMessage): void;
+  onStop(): void;
+  placeholder?: string;
+  mentions?: number[];
+  inputRef?: React.RefObject<HTMLTextAreaElement | null>;
+  value?: string;
+  onChange?(v: string): void;
+  /** Message being quoted by the next send. */
+  quote?: ChatMessage | null;
+  onQuoteClear?(): void;
+}) {
+  const {authed, user} = useAuth();
+  const [initial] = useState(() => loadDraft(user?.id, chatId));
+  const [own, setOwn] = useState(initial.text);
+  const text = controlled ?? own;
+  const setText = onChange ?? setOwn;
+  const [files, setFiles] = useState<Pending[]>(initial.files);
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const localRef = useRef<HTMLTextAreaElement>(null);
+  const area = inputRef ?? localRef;
+
+  // Keep the unsent message so leaving the chat does not lose it.
+  useEffect(() => {
+    saveDraft(user?.id, chatId, {text, files});
+  }, [user?.id, chatId, text, files]);
+
+  // Picking a message to quote moves the cursor to the input.
+  useEffect(() => {
+    if (quote) area.current?.focus();
+  }, [quote, area]);
+
+  useLayoutEffect(() => {
+    const el = area.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  }, [text, area]);
+
+  const upload = async (list: FileList | null) => {
+    if (!list?.length) return;
+    setUploading(true);
+    setError(null);
+    try {
+      for (const file of Array.from(list)) {
+        const form = new FormData();
+        form.append('file', file);
+        const att = await authed<Pending>(`/api/chats/${chatId}/attachments`, {body: form});
+        setFiles((fs) => [...fs, att]);
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setUploading(false);
+      if (fileInput.current) fileInput.current.value = '';
+    }
+  };
+
+  const send = async () => {
+    if ((!text.trim() && files.length === 0) || uploading) return;
+    setError(null);
+    try {
+      const msg = await authed<ChatMessage>(`/api/chats/${chatId}/messages`, {
+        body: {content: text, attachment_ids: files.map((f) => f.id), mentions, ...(quote ? {quote_id: quote.id} : {})},
+      });
+      setText('');
+      setFiles([]);
+      onQuoteClear?.();
+      onSent(msg);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Escape' && quote) {
+      onQuoteClear?.();
+    } else if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      void send();
+    }
+  };
+
+  return (
+    <div className="px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+      <div className="mx-auto max-w-3xl rounded-[28px] border border-slate-200 bg-white p-2 transition focus-within:border-slate-300 focus-within:shadow-sm">
+      {error && (
+        <p role="alert" className="mb-1 text-xs text-red-700">
+          {error}
+        </p>
+      )}
+      {quote && (
+        <div className="mb-1.5 flex items-start gap-2 rounded-xl bg-slate-100 py-1.5 pr-1 pl-3 text-xs text-slate-600">
+          <Icon name="quote" size={13} className="mt-0.5 shrink-0 text-slate-500" />
+          <p className="line-clamp-2 min-w-0 flex-1 break-words">
+            <span className="font-medium text-slate-700">引用 {quote.sender_name}：</span>
+            {excerpt(quote)}
+          </p>
+          <button
+            type="button"
+            aria-label="取消引用"
+            onClick={onQuoteClear}
+            className="cursor-pointer rounded p-0.5 text-slate-500 hover:bg-slate-200 hover:text-slate-800"
+          >
+            <Icon name="close" size={12} />
+          </button>
+        </div>
+      )}
+      {files.length > 0 && (
+        <ul className="mb-1.5 flex flex-wrap gap-1.5">
+          {files.map((f) => (
+            <li key={f.id} className="inline-flex items-center gap-1 rounded-md bg-slate-100 py-0.5 pr-1 pl-2 text-xs text-slate-700">
+              {f.filename}
+              <button
+                type="button"
+                aria-label={`移除 ${f.filename}`}
+                onClick={() => setFiles((fs) => fs.filter((x) => x.id !== f.id))}
+                className="cursor-pointer rounded p-0.5 hover:bg-slate-200"
+              >
+                <Icon name="close" size={12} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="flex items-end gap-2">
+        <input ref={fileInput} type="file" multiple hidden onChange={(e) => upload(e.target.files)} />
+        <button
+          type="button"
+          aria-label="添加附件"
+          disabled={uploading}
+          onClick={() => fileInput.current?.click()}
+          className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-slate-100 text-slate-600 transition-colors hover:bg-slate-200 hover:text-slate-900 disabled:cursor-wait"
+        >
+          <Icon name="plus" />
+        </button>
+        <textarea
+          ref={area}
+          rows={1}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={onKey}
+          placeholder={placeholder}
+          aria-label="消息"
+          className="max-h-[200px] min-h-[40px] flex-1 resize-none bg-transparent px-1 py-2 text-base outline-none placeholder:text-slate-500 sm:text-[15px]"
+        />
+        {busy && (
+          <button
+            type="button"
+            aria-label="停止"
+            onClick={onStop}
+            className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full border border-slate-300 text-slate-700 transition-colors hover:bg-slate-100"
+          >
+            <Icon name="stop" />
+          </button>
+        )}
+        <button
+          type="button"
+          aria-label="发送"
+          onClick={send}
+          disabled={(!text.trim() && files.length === 0) || uploading}
+          className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-slate-900 text-white transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500"
+        >
+          <Icon name="send" />
+        </button>
+      </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Keeps a chat's messages and busy bots in sync with the server.
+ * @return Messages, busy bot ids, and helpers to page and append.
+ */
+export function useChatStream(chatId: number, initialBusy: number[]) {
+  const {authed} = useAuth();
+  const [messages, setMessages] = useState<ChatMessage[] | null>(null);
+  const [busy, setBusy] = useState<number[]>(initialBusy);
+  const [hasMore, setHasMore] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => setBusy(initialBusy), [initialBusy]);
+  const [epoch, setEpoch] = useState(0);
+
+  useEffect(() => {
+    let live = true;
+    if (epoch === 0) setMessages(null);
+    authed<ChatMessage[]>(`/api/chats/${chatId}/messages?limit=50`).then(
+      (rows) => {
+        if (!live) return;
+        // On a resync keep older pages already loaded above the latest 50.
+        setMessages((ms) => (epoch && ms ? [...ms.filter((m) => m.id < (rows[0]?.id ?? 0)), ...rows] : rows));
+        if (!epoch) setHasMore(rows.length === 50);
+      },
+      (e: Error) => live && setError(e.message),
+    );
+    authed(`/api/chats/${chatId}/read`, {method: 'POST'}).catch(() => undefined);
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatId, epoch]);
+  useEffect(() => setEpoch(0), [chatId]);
+
+  const upsert = useCallback((msg: ChatMessage) => {
+    setMessages((ms) => {
+      if (!ms) return ms;
+      const i = ms.findIndex((m) => m.id === msg.id);
+      if (i === -1) return [...ms, msg].sort((a, b) => a.id - b.id);
+      const next = ms.slice();
+      next[i] = msg;
+      return next;
+    });
+  }, []);
+
+  const readTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const connected = useRealtime((e: RealtimeEvent) => {
+    if (e.chat_id !== chatId && (e.message as ChatMessage | undefined)?.chat_id !== chatId) return;
+    if (e.type === 'message.created' || e.type === 'message.updated') {
+      upsert(e.message as ChatMessage);
+      clearTimeout(readTimer.current);
+      readTimer.current = setTimeout(() => {
+        authed(`/api/chats/${chatId}/read`, {method: 'POST'}).catch(() => undefined);
+      }, 800);
+    } else if (e.type === 'message.delta') {
+      setMessages((ms) =>
+        ms?.map((m) => (m.id === e.message_id ? {...m, content: m.content + String(e.text)} : m)) ?? ms,
+      );
+    } else if (e.type === 'message.thinking') {
+      setMessages(
+        (ms) =>
+          ms?.map((m) =>
+            m.id === e.message_id ? {...m, meta: {...m.meta, thinking: (m.meta.thinking ?? '') + String(e.text)}} : m,
+          ) ?? ms,
+      );
+    } else if (e.type === 'bot.status') {
+      const id = Number(e.bot_id);
+      setBusy((b) => (e.state === 'running' ? [...new Set([...b, id])] : b.filter((x) => x !== id)));
+    }
+  });
+  useEffect(() => () => clearTimeout(readTimer.current), []);
+  const resync = useCallback(() => setEpoch((n) => n + 1), []);
+  useResync(connected, resync);
+
+  const loadOlder = async () => {
+    if (!messages?.length) return;
+    const rows = await authed<ChatMessage[]>(`/api/chats/${chatId}/messages?limit=50&before=${messages[0].id}`);
+    setHasMore(rows.length === 50);
+    setMessages((ms) => [...rows, ...(ms ?? [])]);
+  };
+
+  /**
+   * Loads older pages until message `id` is in the list.
+   * @return Whether the message exists in this chat.
+   */
+  const loadThrough = async (id: number): Promise<boolean> => {
+    if (!messages?.length) return false;
+    if (messages.some((m) => m.id === id)) return true;
+    if (messages[0].id < id) return false;
+    const pages: ChatMessage[][] = [];
+    let before = messages[0].id;
+    let more = hasMore;
+    while (more && before > id) {
+      const page = await authed<ChatMessage[]>(`/api/chats/${chatId}/messages?limit=200&before=${before}`);
+      if (!page.length) break;
+      pages.unshift(page);
+      more = page.length === 200;
+      before = page[0].id;
+    }
+    const rows = pages.flat();
+    if (rows.length) {
+      setHasMore(more);
+      setMessages((ms) => [...rows, ...(ms ?? [])]);
+    }
+    return rows.some((m) => m.id === id);
+  };
+
+  return {messages, busy, hasMore, error, upsert, loadOlder, loadThrough, connected};
+}
+
+/** Scrollable message list that sticks to the bottom while the user is there. */
+export function MessageList({
+  chatId,
+  messages,
+  hasMore,
+  onLoadOlder,
+  avatars,
+  renderCard,
+  onQuote,
+  onLoadThrough,
+  showSender = true,
+}: {
+  /** Chat the messages belong to; enables picking messages for a share link. */
+  chatId?: number;
+  messages: ChatMessage[];
+  hasMore: boolean;
+  onLoadOlder(): void;
+  avatars: Map<number, string | null>;
+  renderCard?(msg: ChatMessage): ReactNode;
+  onQuote?(msg: ChatMessage): void;
+  /** Loads older messages until the given one is present; see `useChatStream`. */
+  onLoadThrough?(id: number): Promise<boolean>;
+  /** Shows bot avatars and names next to replies; see `MessageItem`. */
+  showSender?: boolean;
+}) {
+  const {user} = useAuth();
+  const box = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  const last = messages[messages.length - 1];
+  const [selected, setSelected] = useState<number[] | null>(null);
+  const [sharing, setSharing] = useState(false);
+  const selecting = selected !== null;
+
+  useEffect(() => setSelected(null), [chatId]);
+  useEffect(() => {
+    if (!selecting) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape' && !sharing) setSelected(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selecting, sharing]);
+
+  const toggle = (msg: ChatMessage) =>
+    setSelected((cur) => {
+      if (cur === null) return [msg.id];
+      if (cur.includes(msg.id)) return cur.filter((id) => id !== msg.id);
+      return cur.length >= MAX_SHARE ? cur : [...cur, msg.id];
+    });
+
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, [messages.length, last?.content, last?.status]);
+
+  const jumpTo = async (id: number): Promise<boolean> => {
+    // Leaving the bottom keeps newly loaded pages from snapping the list back down.
+    stick.current = false;
+    if (!document.getElementById(`msg-${id}`) && !(await onLoadThrough?.(id))) return false;
+    // The loaded page renders on a later frame.
+    for (let i = 0; i < 20; i++) {
+      const el = document.getElementById(`msg-${id}`);
+      if (el) {
+        el.scrollIntoView?.({behavior: 'smooth', block: 'center'});
+        el.classList.add('quote-flash');
+        window.setTimeout(() => el.classList.remove('quote-flash'), 1200);
+        return true;
+      }
+      await new Promise((r) => requestAnimationFrame(r));
+    }
+    return false;
+  };
+
+  return (
+    <JumpToMessage.Provider value={jumpTo}>
+    <div
+      ref={box}
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+      }}
+      className="min-h-0 flex-1 overflow-y-auto bg-white px-3 py-4 sm:px-6"
+    >
+      {hasMore && (
+        <div className="mb-2 text-center">
+          <Button size="sm" variant="ghost" onClick={onLoadOlder}>
+            加载更早的消息
+          </Button>
+        </div>
+      )}
+      {messages.length === 0 && <p className="py-10 text-center text-sm text-slate-500">打个招呼吧</p>}
+      {messages.map((m) => (
+        <MessageItem
+          key={m.id}
+          msg={m}
+          mine={m.user_id !== null && m.user_id === user?.id}
+          avatar={m.bot_id ? avatars.get(m.bot_id) : null}
+          renderCard={renderCard}
+          onQuote={onQuote}
+          onSelect={chatId === undefined ? undefined : toggle}
+          selecting={selecting}
+          selected={selected?.includes(m.id) ?? false}
+          showSender={showSender}
+        />
+      ))}
+    </div>
+    {selecting && chatId !== undefined && (
+      <div role="toolbar" aria-label="分享所选消息" className="flex items-center gap-2 border-t border-slate-200 bg-white px-3 py-2 sm:px-5">
+        <p className="min-w-0 flex-1 truncate text-sm text-slate-700" aria-live="polite">
+          已选 {selected.length} 条{selected.length >= MAX_SHARE ? `（最多 ${MAX_SHARE} 条）` : ''}
+        </p>
+        <Button size="sm" variant="ghost" onClick={() => setSelected(null)}>
+          取消
+        </Button>
+        <Button size="sm" variant="primary" disabled={selected.length === 0} onClick={() => setSharing(true)}>
+          <Icon name="link" size={14} />
+          分享链接
+        </Button>
+      </div>
+    )}
+    {chatId !== undefined && (
+      <ShareDialog
+        open={sharing}
+        chatId={chatId}
+        messageIds={[...(selected ?? [])].sort((a, b) => a - b)}
+        onClose={() => setSharing(false)}
+        onCreated={() => setSelected(null)}
+      />
+    )}
+    </JumpToMessage.Provider>
+  );
+}
+
+/** Header shared by DM and group views. */
+export function ChatHeader({
+  chat,
+  busy,
+  actions,
+  connected = true,
+}: {
+  chat: ChatDetail;
+  busy: number[];
+  actions?: ReactNode;
+  connected?: boolean;
+}) {
+  const working = chat.members.filter((m) => m.bot_id !== null && busy.includes(m.bot_id));
+  const seen = useRef(false);
+  if (connected) seen.current = true;
+  return (
+    <>
+    <div className="flex items-center gap-2.5 border-b border-slate-200 bg-white px-2 py-2.5 sm:px-5">
+      <Link to="/chats" aria-label="返回会话列表" className="cursor-pointer rounded-md p-2 text-slate-600 hover:bg-slate-100 md:hidden">
+        <Icon name="back" />
+      </Link>
+      <ChatAvatar chat={chat} size={32} />
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-base font-medium leading-tight">{chat.title}</p>
+        <p className={`flex items-center gap-1.5 truncate text-xs ${working.length > 0 ? 'text-slate-700' : 'text-slate-500'}`}>
+          {working.length > 0 && <Spinner className="size-3" />}
+          {working.length > 0
+            ? `${working.map((m) => m.name).join('、')} 正在工作…`
+            : chat.kind === 'group'
+              ? `${chat.members.length} 位成员${chat.project_name ? ` · ${chat.project_name}` : ''}`
+              : chat.project_name
+                ? `项目 ${chat.project_name}`
+                : '私聊'}
+        </p>
+      </div>
+      {actions}
+    </div>
+    {!connected && seen.current && (
+      <p role="status" className="flex items-center justify-center gap-1.5 bg-amber-50 px-3 py-1 text-xs text-amber-800">
+        <Spinner className="size-3 border-amber-200 border-t-amber-700" />
+        连接已断开，正在重连…运行状态可能不是最新
+      </p>
+    )}
+    </>
+  );
+}
+
+/** A direct conversation with one bot. */
+function DmView({chat}: {chat: ChatDetail}) {
+  const {authed, user} = useAuth();
+  const navigate = useNavigate();
+  const stream = useChatStream(chat.id, chat.busy_bot_ids);
+  const avatars = useMemo(() => new Map(chat.members.filter((m) => m.bot_id).map((m) => [m.bot_id!, m.avatar_url])), [chat]);
+  const [confirm, setConfirm] = useState(false);
+  const [quote, setQuote] = useState<ChatMessage | null>(null);
+
+  const remove = async () => {
+    await authed(`/api/chats/${chat.id}`, {method: 'DELETE'});
+    saveDraft(user?.id, chat.id, {text: '', files: []});
+    navigate('/chats', {replace: true});
+  };
+
+  return (
+    <div className="flex h-full flex-col">
+      <ChatHeader
+        chat={chat}
+        busy={stream.busy}
+        connected={stream.connected}
+        actions={
+          <>
+            <ContextControl chatId={chat.id} messages={stream.messages} busy={stream.busy.length > 0} />
+            <BypassButton chatId={chat.id} />
+            <Button size="sm" variant="ghost" onClick={() => setConfirm(true)} aria-label="删除会话">
+              <Icon name="close" size={16} />
+            </Button>
+          </>
+        }
+      />
+      <Notice tone="error">{stream.error}</Notice>
+      {stream.messages ? (
+        <MessageList
+          chatId={chat.id}
+          messages={stream.messages}
+          hasMore={stream.hasMore}
+          onLoadOlder={stream.loadOlder}
+          onLoadThrough={stream.loadThrough}
+          avatars={avatars}
+          onQuote={setQuote}
+          showSender={false}
+        />
+      ) : (
+        <div className="flex-1">
+          <Loading />
+        </div>
+      )}
+      <Composer
+        chatId={chat.id}
+        busy={stream.busy.length > 0}
+        onSent={stream.upsert}
+        onStop={() => authed(`/api/chats/${chat.id}/interrupt`, {body: {}}).catch(() => undefined)}
+        quote={quote}
+        onQuoteClear={() => setQuote(null)}
+      />
+      <Modal open={confirm} title="删除会话" onClose={() => setConfirm(false)}>
+        <p className="text-sm text-slate-600">删除后聊天记录无法恢复。</p>
+        <div className="mt-4 flex justify-end gap-2">
+          <Button onClick={() => setConfirm(false)}>取消</Button>
+          <Button variant="danger" onClick={remove}>
+            删除
+          </Button>
+        </div>
+      </Modal>
+    </div>
+  );
+}
+
+/** Loads and renders the conversation for the `:id` route param. */
+function ChatPane({chatId, renderGroup}: {chatId: number; renderGroup?(chat: ChatDetail, reload: () => void): ReactNode}) {
+  const chat = useApi<ChatDetail>(`/api/chats/${chatId}`);
+  const {reload} = chat;
+  const connected = useRealtime((e) => {
+    if (e.type === 'chat.updated' && e.chat_id === chatId) reload();
+  });
+  useResync(connected, reload);
+  if (chat.error) {
+    return (
+      <div className="p-6">
+        <Notice tone="error">{chat.error}</Notice>
+      </div>
+    );
+  }
+  if (!chat.data || chat.data.id !== chatId) return <Loading />;
+  if (chat.data.kind === 'group' && renderGroup) return <>{renderGroup(chat.data, reload)}</>;
+  return <DmView key={chat.data.id} chat={chat.data} />;
+}
+
+/**
+ * Two-pane chats page; on phones the list and the conversation are separate screens.
+ * @param renderGroup Renders group chats (supplied by the groups module).
+ * @param listActions Extra buttons beside "私聊" in the list header.
+ */
+export function ChatsPage({
+  renderGroup,
+  listActions,
+}: {
+  renderGroup?(chat: ChatDetail, reload: () => void): ReactNode;
+  listActions?: ReactNode;
+}) {
+  const {id} = useParams();
+  const chatId = id ? Number(id) : null;
+  return (
+    <div className="flex h-full">
+      <section
+        className={`w-full shrink-0 border-r border-slate-200 bg-slate-50 md:w-72 lg:w-80 ${chatId !== null ? 'hidden md:block' : ''}`}
+      >
+        <ChatList activeId={chatId} extraActions={listActions} />
+      </section>
+      <section className={`min-w-0 flex-1 bg-white ${chatId === null ? 'hidden md:block' : ''}`}>
+        {chatId === null ? (
+          <div className="flex h-full items-center justify-center p-6 text-sm text-slate-500">选择一个会话开始聊天</div>
+        ) : (
+          <ChatPane chatId={chatId} renderGroup={renderGroup} />
+        )}
+      </section>
+    </div>
+  );
+}

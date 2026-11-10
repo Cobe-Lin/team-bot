@@ -1,0 +1,666 @@
+"""Runs bot turns in chats: one lane per (chat, bot), streamed through the hub.
+
+Messages that arrive while a bot is busy are batched into its next turn, so a
+bot always sees everything said since it last spoke.
+"""
+
+import asyncio
+import json
+import logging
+import secrets
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from team_bot.chats.context import TurnContext, build_context
+from team_bot.chats.service import broadcast_update, member_user_ids, post_message, sender_name
+from team_bot.chats.worktree import WorktreeError
+from team_bot.extensions.compat import NATIVE_PLUGIN_HARNESSES
+from team_bot.harness.base import (
+    Approver,
+    McpServerSpec,
+    SessionId,
+    TextDelta,
+    Thinking,
+    ToolFinished,
+    ToolRequest,
+    ToolStarted,
+    TurnControl,
+    TurnDone,
+    TurnError,
+    TurnRequest,
+    Usage,
+)
+from team_bot.harness.runlog import RunLog
+from team_bot.models import Attachment, Bot, Chat, ChatMember, Message
+
+log = logging.getLogger(__name__)
+
+SAVE_EVERY = 1.5
+"""Seconds between snapshots of a streaming reply, so a reload sees recent text."""
+
+_PREVIEW = 2000
+"""Characters of tool input/output kept on the message for the UI."""
+
+_THINKING_MAX = 20000
+"""Characters of reasoning kept on the message."""
+
+HISTORY_CHARS = 30000
+"""Most recent characters of a conversation handed to a fresh native session."""
+
+_HISTORY_SCAN = 400
+"""Newest messages looked at when building that handoff."""
+
+QUOTE_CHARS = 20000
+"""Characters of a quoted message handed to the bot."""
+
+INBOUND_MAX = 30
+"""Most unseen messages handed to the bot in full; older ones are only pointed at."""
+
+INBOUND_CHARS = 30000
+"""Characters of unseen messages handed to the bot in full."""
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _preview(value: object) -> str:
+    """Shortens a tool input or output for display."""
+    if not isinstance(value, str):
+        try:
+            value = json.dumps(value, ensure_ascii=False, indent=2, default=str)
+        except (TypeError, ValueError):
+            value = str(value)
+    return value if len(value) <= _PREVIEW else value[:_PREVIEW] + "\n…"
+
+
+def _private(tool_name: str) -> bool:
+    """Tools whose input/output must not be shown to every chat member."""
+    return "get_secret" in tool_name
+
+
+def recover_interrupted(session: Session) -> int:
+    """Marks replies left streaming by a previous process as interrupted.
+
+    Returns:
+        How many messages were fixed.
+    """
+    stale = list(session.scalars(select(Message).where(Message.status == "streaming")))
+    for msg in stale:
+        msg.status = "interrupted"
+        msg.meta = {**(msg.meta or {}), "error": "服务重启，本次运行已中断", "finished_at": _now()}
+    session.commit()
+    return len(stale)
+
+
+@dataclass
+class Run:
+    """A turn in progress, handed to approver and MCP factories.
+
+    Attributes:
+        run_id: Unique id, also the run log name.
+        chat_id: Chat the turn belongs to.
+        bot_id: Bot taking the turn.
+        message_id: The bot's streaming reply message.
+        token: Secret the team-bot MCP proxy presents for this turn.
+        trigger_user_id: Human whose message started the turn, if any.
+        context: Resolved static inputs.
+        attachments: Files the bot sent with ``send_file``, shown on the reply.
+    """
+
+    run_id: str
+    chat_id: int
+    bot_id: int
+    message_id: int
+    trigger_user_id: int | None
+    context: TurnContext
+    control: TurnControl = field(default_factory=TurnControl)
+    token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
+    attachments: list[dict] = field(default_factory=list)
+
+
+async def _allow_all(_: ToolRequest) -> bool:
+    return True
+
+
+@dataclass
+class _Lane:
+    pending: bool = False
+    task: asyncio.Task | None = None
+    run: Run | None = None
+
+
+class ChatRunner:
+    """Schedules and executes bot turns.
+
+    Args:
+        app_state: The FastAPI ``app.state`` (settings, cipher, hub, harnesses,
+            session factory); read lazily so tests can swap pieces.
+    """
+
+    def __init__(self, app_state) -> None:
+        """Creates an idle runner."""
+        self._state = app_state
+        self._lanes: dict[tuple[int, int], _Lane] = {}
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._runs: dict[str, Run] = {}
+        self.approver_factory: Callable[[Run], Approver] = lambda run: _allow_all
+        self.mcp_factory: Callable[[Run], list[McpServerSpec]] = lambda run: []
+
+    def run_for_token(self, token: str) -> Run | None:
+        """Returns the in-progress turn owning an MCP run token."""
+        return self._runs.get(token) if token else None
+
+    def bind(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Sets the loop turns run on."""
+        self._loop = loop
+
+    def submit(self, chat_id: int, bot_id: int) -> None:
+        """Schedules a turn for the bot; safe to call from any thread."""
+        if self._loop is None:
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is self._loop:
+            self._submit(chat_id, bot_id)
+        else:
+            self._loop.call_soon_threadsafe(self._submit, chat_id, bot_id)
+
+    def interrupt(self, chat_id: int, bot_id: int | None = None) -> None:
+        """Stops the running turn(s) in a chat and drops queued work."""
+        if self._loop is None:
+            return
+        self._loop.call_soon_threadsafe(self._interrupt, chat_id, bot_id)
+
+    def busy_bots(self, chat_id: int) -> list[int]:
+        """Bots currently taking a turn in the chat."""
+        return [b for (c, b), lane in self._lanes.items() if c == chat_id and lane.run]
+
+    async def drain(self) -> None:
+        """Waits for every lane to go idle (tests and shutdown)."""
+        while tasks := [ln.task for ln in self._lanes.values() if ln.task and not ln.task.done()]:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def shutdown(self) -> None:
+        """Interrupts all turns and waits for them to finish."""
+        for lane in self._lanes.values():
+            lane.pending = False
+            if lane.run:
+                lane.run.control.interrupt()
+        await self.drain()
+
+    def _submit(self, chat_id: int, bot_id: int) -> None:
+        lane = self._lanes.setdefault((chat_id, bot_id), _Lane())
+        lane.pending = True
+        if lane.task is None or lane.task.done():
+            lane.task = asyncio.create_task(self._work(chat_id, bot_id, lane))
+
+    def _interrupt(self, chat_id: int, bot_id: int | None) -> None:
+        for (c, b), lane in self._lanes.items():
+            if c == chat_id and (bot_id is None or b == bot_id):
+                lane.pending = False
+                if lane.run:
+                    lane.run.control.interrupt()
+
+    async def _work(self, chat_id: int, bot_id: int, lane: _Lane) -> None:
+        while lane.pending:
+            lane.pending = False
+            try:
+                await self._turn(chat_id, bot_id, lane)
+            except Exception:
+                log.exception("turn failed: chat=%s bot=%s", chat_id, bot_id)
+            finally:
+                lane.run = None
+
+    def _status(self, session: Session, chat_id: int, bot_id: int, state: str) -> None:
+        self._state.hub.publish(
+            member_user_ids(session, chat_id),
+            {"type": "bot.status", "chat_id": chat_id, "bot_id": bot_id, "state": state},
+        )
+
+    async def _turn(self, chat_id: int, bot_id: int, lane: _Lane) -> None:
+        state = self._state
+        with state.session_factory() as session:
+            chat = session.get(Chat, chat_id)
+            member = session.scalar(
+                select(ChatMember).where(ChatMember.chat_id == chat_id, ChatMember.bot_id == bot_id)
+            )
+            bot = session.get(Bot, bot_id)
+            if chat is None or member is None or bot is None:
+                return
+            new = list(
+                session.scalars(
+                    select(Message)
+                    .where(Message.chat_id == chat_id, Message.id > member.last_seen_message_id)
+                    .order_by(Message.id)
+                )
+            )
+            if not new:
+                return
+            member.last_seen_message_id = new[-1].id
+            inbound = self._ready(session, member, new)
+            if not inbound:
+                session.commit()
+                return
+            prompt = self._prompt(session, chat, inbound)
+            self._restore_session(session, chat, member, inbound)
+            try:
+                ctx = build_context(session, state.cipher, state.settings.home, chat, member)
+            except WorktreeError as exc:
+                failed = post_message(
+                    session, state.hub, chat, bot_id=bot_id, content="", status="streaming"
+                )
+                error = f"没能准备独立工作区（git worktree）：{exc}"
+                self._finish(session, failed, "error", {"tools": []}, error=error)
+                return
+            history, carried = self._history(session, member, inbound[0].id - 1)
+            reply = post_message(
+                session, state.hub, chat, bot_id=bot_id, content="", status="streaming"
+            )
+            trigger = next((m.user_id for m in reversed(inbound) if m.user_id), None)
+            run = Run(uuid.uuid4().hex, chat_id, bot_id, reply.id, trigger, ctx)
+            lane.run = run
+            self._runs[run.token] = run
+            self._status(session, chat_id, bot_id, "running")
+            try:
+                await self._execute(session, bot, member, reply, run, prompt, history, carried)
+            finally:
+                self._runs.pop(run.token, None)
+                self._status(session, chat_id, bot_id, "idle")
+
+    @staticmethod
+    def _ready(session: Session, member: ChatMember, new: list[Message]) -> list[Message]:
+        """Picks the messages to hand the bot this turn.
+
+        Bots woken together reply at the same time, so another bot's reply may
+        still be streaming when this turn reads the chat. Such replies are kept
+        in ``member.pending_ids`` and handed over on a later turn once done,
+        instead of being skipped for good.
+
+        Args:
+            session: Database session.
+            member: The bot's membership; ``pending_ids`` is updated.
+            new: Messages after ``last_seen_message_id``, oldest first.
+
+        Returns:
+            Other members' text messages, oldest first.
+        """
+        earlier: list[Message] = []
+        if member.pending_ids:
+            earlier = list(
+                session.scalars(
+                    select(Message).where(
+                        Message.id.in_(member.pending_ids), Message.id > member.context_start
+                    )
+                )
+            )
+        waiting: list[int] = []
+        ready: list[Message] = []
+        for msg in sorted({m.id: m for m in [*earlier, *new]}.values(), key=lambda m: m.id):
+            if msg.bot_id == member.bot_id or msg.kind != "text":
+                continue
+            if msg.bot_id is not None:
+                if msg.status == "streaming":
+                    waiting.append(msg.id)
+                    continue
+                if not msg.content.strip() and not (msg.meta or {}).get("attachments"):
+                    continue
+            ready.append(msg)
+        member.pending_ids = waiting
+        return ready
+
+    def _restore_session(
+        self, session: Session, chat: Chat, member: ChatMember, inbound: list[Message]
+    ) -> None:
+        """Switches a DM bot back to the session of a quoted earlier topic.
+
+        Every reply records the native session and topic it belongs to, so
+        quoting a message from before a "new topic" resumes that conversation
+        with all it knew, instead of only handing over the quoted text.
+
+        Args:
+            session: Database session.
+            chat: The chat; only DMs switch.
+            member: The bot's membership, updated in place.
+            inbound: This turn's messages; the newest quote wins.
+        """
+        if chat.kind != "dm":
+            return
+        quote = next((q for m in reversed(inbound) if (q := (m.meta or {}).get("quote"))), None)
+        quoted = session.get(Message, quote["id"]) if quote else None
+        if quoted is None or quoted.chat_id != chat.id:
+            return
+        reply = quoted
+        if quoted.bot_id != member.bot_id:
+            # A user message: its topic's session is on the bot's next reply.
+            reply = session.scalar(
+                select(Message)
+                .where(
+                    Message.chat_id == chat.id,
+                    Message.bot_id == member.bot_id,
+                    Message.id > quoted.id,
+                )
+                .order_by(Message.id)
+                .limit(1)
+            )
+        saved = ((reply.meta or {}).get("session") if reply else None) or {}
+        if not saved.get("id") or saved.get("topic", 0) >= quoted.id:
+            return
+        if saved["id"] == member.driver_session:
+            return
+        member.driver_session = saved["id"]
+        member.driver_key = saved.get("key")
+        member.driver_prompt = saved.get("persona")
+        member.context_start = saved["topic"]
+        member.pending_ids = []
+        bot = session.get(Bot, member.bot_id)
+        post_message(
+            session,
+            self._state.hub,
+            chat,
+            kind="system",
+            content=f"已切回引用消息所在的会话，{bot.name} 会接着那段对话继续",
+            meta={"session_restored": quoted.id},
+        )
+
+    @staticmethod
+    def _attachment_lines(session: Session, msg: Message) -> str:
+        ids = [a["id"] for a in (msg.meta or {}).get("attachments", []) if "id" in a]
+        if not ids:
+            return ""
+        rows = session.scalars(select(Attachment).where(Attachment.id.in_(ids)))
+        return "".join(f"\n[附件 {att.filename}: {att.path}]" for att in rows)
+
+    @classmethod
+    def _quote(cls, session: Session, msg: Message) -> str:
+        """Renders the message ``msg`` quotes, in full, ahead of its text."""
+        quote = (msg.meta or {}).get("quote")
+        quoted = session.get(Message, quote["id"]) if quote else None
+        if quoted is None or quoted.chat_id != msg.chat_id:
+            return ""
+        body = quoted.content.strip()
+        if len(body) > QUOTE_CHARS:
+            body = body[:QUOTE_CHARS] + "…（引用内容过长，已截断）"
+        body += cls._attachment_lines(session, quoted)
+        return f"[引用 {sender_name(session, quoted)} 的消息]\n{body}\n[引用结束]\n"
+
+    @classmethod
+    def _prompt(cls, session: Session, chat: Chat, inbound: list[Message]) -> str:
+        """Renders the unseen messages, newest kept in full.
+
+        A long backlog (say a bot mentioned after a busy afternoon) is cut to
+        the newest ``INBOUND_MAX`` messages within ``INBOUND_CHARS``; the rest
+        are pointed at so the bot can read them with its chat-history tools.
+        """
+        lines: list[str] = []
+        size = 0
+        for msg in reversed(inbound):
+            text = cls._quote(session, msg) + msg.content + cls._attachment_lines(session, msg)
+            if chat.kind == "dm" and len(inbound) == 1:
+                return text
+            line = f"{sender_name(session, msg)}: {text}"
+            if lines and (len(lines) >= INBOUND_MAX or size + len(line) > INBOUND_CHARS):
+                break
+            lines.append(line)
+            size += len(line)
+        skipped = inbound[: len(inbound) - len(lines)]
+        if skipped:
+            first = inbound[len(skipped)].id
+            lines.append(
+                f"[前面还有 {len(skipped)} 条新消息未列出（#{skipped[0].id}–#{skipped[-1].id}），"
+                f"需要时用 read_chat_history（before_id={first}）或 read_message 查看]"
+            )
+        return "\n\n".join(reversed(lines))
+
+    @staticmethod
+    def _history(session: Session, member: ChatMember, upto: int) -> tuple[str, int]:
+        """Builds the handoff of the current topic for a fresh native session.
+
+        Lets a conversation survive a switch of engine or working directory,
+        where the old native session cannot be resumed.
+
+        Args:
+            session: Database session.
+            member: The bot's membership.
+            upto: Newest message id before this turn's new messages.
+
+        Returns:
+            ``(text, count)``; empty when there is nothing earlier in the topic.
+        """
+        rows = session.scalars(
+            select(Message)
+            .where(
+                Message.chat_id == member.chat_id,
+                Message.id > member.context_start,
+                Message.id <= upto,
+                Message.kind == "text",
+                Message.status != "streaming",
+                Message.content != "",
+            )
+            .order_by(Message.id.desc())
+            .limit(_HISTORY_SCAN)
+        )
+        lines: list[str] = []
+        size = 0
+        for msg in rows:
+            who = "你" if msg.bot_id == member.bot_id else sender_name(session, msg)
+            content = msg.content.strip()
+            line = f"{who}: {content}"
+            if size + len(line) > HISTORY_CHARS:
+                if not lines:
+                    lines.append(f"{who}: …{content[-(HISTORY_CHARS - len(who) - 3) :]}")
+                break
+            lines.append(line)
+            size += len(line)
+        if not lines:
+            return "", 0
+        body = "\n\n".join(reversed(lines))
+        text = (
+            "[team-bot 转交的上下文] 你在接续一段已有的对话：你的模型、引擎或会话已更换，"
+            "原会话无法直接延续。下面是此前的对话记录（按时间先后，较早的部分可能已省略），"
+            "用来了解来龙去脉；不要重新执行其中已经处理过的请求。\n"
+            f"<history>\n{body}\n</history>\n\n下面是新的消息："
+        )
+        return text, len(lines)
+
+    async def _execute(
+        self,
+        session: Session,
+        bot: Bot,
+        member: ChatMember,
+        reply: Message,
+        run: Run,
+        prompt: str,
+        history: str = "",
+        carried: int = 0,
+    ) -> None:
+        state = self._state
+        hub = state.hub
+        users = member_user_ids(session, run.chat_id)
+        runlog = RunLog(state.settings.home, run.run_id)
+        meta: dict = {"run_id": run.run_id, "tools": [], "started_at": _now()}
+        # Which native session and topic this reply belongs to, so quoting it
+        # later can switch back to that conversation (see _restore_session).
+        saved = {"key": run.context.driver_key, "persona": run.context.persona_digest}
+        saved["topic"] = member.context_start
+        if run.context.resume:
+            meta["session"] = {**saved, "id": run.context.resume}
+        # Shared with send_file, which appends while the turn runs.
+        meta["attachments"] = run.attachments
+        harness, model, effort = bot.harness, bot.model, bot.effort
+        driver = state.harnesses.get(harness)
+        if driver is None:
+            self._finish(session, reply, "error", meta, error=f"未知的 harness：{harness}")
+            return
+        ctx = run.context
+        # Claude Code and CodeBuddy load skills/plugins natively; other CLIs get
+        # a listing of skills and commands plus the plugins' local MCP servers.
+        native = harness in NATIVE_PLUGIN_HARNESSES
+        prompt_text = ctx.system_prompt
+        if not native and ctx.skills_prompt:
+            prompt_text = f"{prompt_text}\n\n{ctx.skills_prompt}"
+        req = TurnRequest(
+            prompt=prompt,
+            cwd=ctx.cwd,
+            system_prompt=prompt_text,
+            model=model,
+            effort=effort,
+            resume=ctx.resume,
+            env=ctx.env,
+            mcp=self.mcp_factory(run) + ([] if native else ctx.plugin_mcp),
+            writable_roots=ctx.writable_roots,
+            plugins=ctx.plugins if native else [],
+            history=history,
+            persona_changed=bool(
+                ctx.resume and member.driver_prompt and member.driver_prompt != ctx.persona_digest
+            ),
+        )
+        if req.persona_changed:
+            meta["persona_updated"] = True
+        if ctx.resume is None and member.driver_session and carried:
+            # The old session belongs to another engine or directory.
+            meta["handoff"] = carried
+        runlog.write("request", prompt=prompt, cwd=req.cwd, harness=harness, model=model)
+        approver = self.approver_factory(run)
+        text = ""
+        thinking = ""
+        last_save = time.monotonic()
+
+        def snapshot() -> None:
+            nonlocal last_save
+            if thinking:
+                meta["thinking"] = thinking[:_THINKING_MAX]
+            self._save(session, reply, text, meta)
+            last_save = time.monotonic()
+
+        try:
+            async for event in driver.run(req, approver, run.control):
+                runlog.event(event)
+                if isinstance(event, TextDelta):
+                    text += event.text
+                    hub.publish(
+                        users,
+                        {
+                            "type": "message.delta",
+                            "chat_id": run.chat_id,
+                            "message_id": reply.id,
+                            "text": event.text,
+                        },
+                    )
+                elif isinstance(event, Thinking):
+                    thinking += event.text
+                    hub.publish(
+                        users,
+                        {
+                            "type": "message.thinking",
+                            "chat_id": run.chat_id,
+                            "message_id": reply.id,
+                            "text": event.text,
+                        },
+                    )
+                elif isinstance(event, SessionId):
+                    member.driver_session = event.value
+                    member.driver_key = ctx.driver_key
+                    member.driver_prompt = ctx.persona_digest
+                    meta["session"] = {**saved, "id": event.value}
+                    session.commit()
+                elif isinstance(event, Usage):
+                    usage = dict(meta.get("usage") or {})
+                    for name in (
+                        "context_tokens",
+                        "context_window",
+                        "input_tokens",
+                        "output_tokens",
+                        "cost_usd",
+                    ):
+                        if (value := getattr(event, name)) is not None:
+                            usage[name] = value
+                    meta["usage"] = usage
+                elif isinstance(event, ToolStarted):
+                    tool = {
+                        "id": event.id,
+                        "name": event.name,
+                        "summary": event.summary,
+                        "ok": None,
+                        "started_at": _now(),
+                    }
+                    if event.input and not _private(event.name):
+                        tool["input"] = _preview(event.input)
+                    meta["tools"].append(tool)
+                    snapshot()
+                    continue
+                elif isinstance(event, ToolFinished):
+                    for tool in meta["tools"]:
+                        if tool["id"] == event.id:
+                            tool["ok"] = event.ok
+                            tool["finished_at"] = _now()
+                            if event.output and not _private(tool["name"]):
+                                tool["output"] = _preview(event.output)
+                    snapshot()
+                    continue
+                elif isinstance(event, TurnDone):
+                    reply.content = text or event.text
+                    self._finish(session, reply, "done", meta, thinking=thinking)
+                    return
+                elif isinstance(event, TurnError):
+                    reply.content = text
+                    status = "interrupted" if event.interrupted else "error"
+                    self._finish(
+                        session, reply, status, meta, error=event.message, thinking=thinking
+                    )
+                    return
+                if time.monotonic() - last_save >= SAVE_EVERY:
+                    snapshot()
+            reply.content = text
+            self._finish(session, reply, "done", meta, thinking=thinking)
+        except Exception as exc:
+            log.exception("driver crashed")
+            runlog.write("crash", error=repr(exc))
+            reply.content = text
+            self._finish(
+                session,
+                reply,
+                "error",
+                meta,
+                error=str(exc) or type(exc).__name__,
+                thinking=thinking,
+            )
+
+    def _save(self, session: Session, reply: Message, text: str, meta: dict) -> None:
+        reply.content = text
+        saved = {**meta, "tools": [dict(t) for t in meta["tools"]]}
+        files = saved.pop("attachments", None)
+        if files:
+            saved["attachments"] = [dict(f) for f in files]
+        reply.meta = saved
+        session.commit()
+        broadcast_update(session, self._state.hub, reply)
+
+    def _finish(
+        self,
+        session: Session,
+        reply: Message,
+        status: str,
+        meta: dict,
+        error: str | None = None,
+        thinking: str = "",
+    ) -> None:
+        reply.status = status
+        meta = {**meta, "finished_at": _now()}
+        if thinking:
+            meta["thinking"] = thinking[:_THINKING_MAX]
+        if error and status == "error":
+            meta["error"] = error
+        # The finished reply is the chat's latest activity, so it sorts first.
+        chat = session.get(Chat, reply.chat_id)
+        if chat is not None:
+            chat.updated_at = datetime.now(UTC)
+        self._save(session, reply, reply.content, meta)

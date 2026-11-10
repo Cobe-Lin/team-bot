@@ -1,0 +1,247 @@
+"""Builds the harness turn for a bot member: cwd, persona, env and resume."""
+
+import hashlib
+from dataclasses import dataclass, field
+from importlib.util import find_spec
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from team_bot.accounts.service import account_env, account_for
+from team_bot.bots.service import get_api_key
+from team_bot.chats import worktree
+from team_bot.chats.worktree import Worktree
+from team_bot.crypto import Cipher
+from team_bot.db import utcnow
+from team_bot.envvars.service import bound_env_vars, decrypt_value
+from team_bot.extensions.service import mounted, plugin_dirs, plugin_mcp, skills_prompt
+from team_bot.harness.base import McpServerSpec
+from team_bot.models import Bot, Chat, ChatMember, Project, Repo
+
+API_KEY_ENV = {
+    "claude": "ANTHROPIC_API_KEY",
+    "codex": "OPENAI_API_KEY",
+    "gemini": "GEMINI_API_KEY",
+    "deepseek": "DEEPSEEK_API_KEY",
+}
+"""Environment variable each harness reads its API key from."""
+
+# Resumed harness sessions keep the tool schemas they loaded, so a session
+# started before the team-bot tools changed would keep calling the old ones.
+# Folding this digest into the session key starts a fresh session instead.
+TOOLSET_DIGEST = hashlib.sha256(
+    Path(find_spec("team_bot.mcp_proxy").origin).read_bytes()
+).hexdigest()[:12]
+
+
+@dataclass
+class TurnContext:
+    """Static inputs of a turn, resolved from the database.
+
+    Attributes:
+        cwd: Working directory for the agent.
+        writable_roots: Extra writable directories (multi-repo groups).
+        system_prompt: Persona and chat information.
+        env: Non-sensitive environment variables plus the bot's API key or
+            harness account credentials.
+        secret_names: Sensitive variables reachable through ``get_secret``.
+        resume: Native session to continue, if still valid.
+        driver_key: ``harness@toolset:cwd`` identifying the session's validity.
+        plugins: Plugin directories for Claude Code (mounted plugins plus a
+            synthetic plugin bundling mounted skills).
+        skills_prompt: Skill listing appended to the prompt for harnesses that
+            cannot load plugins.
+        plugin_mcp: Local MCP servers of mounted plugins, passed to harnesses
+            that cannot load plugins.
+        persona_digest: Hash of what defines the bot (name, role, skills),
+            leaving out per-turn details such as the current time.
+    """
+
+    cwd: str
+    writable_roots: list[str] = field(default_factory=list)
+    system_prompt: str = ""
+    env: dict[str, str] = field(default_factory=dict)
+    secret_names: list[str] = field(default_factory=list)
+    resume: str | None = None
+    driver_key: str = ""
+    plugins: list[str] = field(default_factory=list)
+    skills_prompt: str = ""
+    plugin_mcp: list[McpServerSpec] = field(default_factory=list)
+    persona_digest: str = ""
+
+
+def persona_digest(bot: Bot, skills: str) -> str:
+    """Hashes the parts of the persona a user edits when optimizing a bot."""
+    raw = "\0".join([bot.name, bot.description or "", skills])
+    return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+
+def resolve_cwd(home: Path, chat: Chat, project: Project | None, repos: list[Repo]) -> tuple:
+    """Returns ``(cwd, writable_roots)`` following the design's directory rules.
+
+    * DM without project: a private scratch workspace per chat.
+    * Project root when no repo (or several repos) are bound; several repos are
+      added as writable roots.
+    * The repo itself when exactly one is bound.
+    """
+    if project is None:
+        path = home / "workspaces" / f"chat-{chat.id}"
+        path.mkdir(parents=True, exist_ok=True)
+        return str(path), []
+    if len(repos) == 1:
+        return repos[0].path, []
+    Path(project.path).mkdir(parents=True, exist_ok=True)
+    return project.path, [r.path for r in repos]
+
+
+def worktree_cwd(home: Path, chat_id: int, bot_id: int, trees: list[Worktree]) -> tuple:
+    """Returns ``(cwd, writable_roots)`` for a bot working in its own worktrees.
+
+    One worktree is the working directory itself; several sit side by side in
+    the bot's worktree folder, which becomes the working directory. Each
+    repo's git directory is writable too, since commits made in a worktree
+    are stored there.
+    """
+    git_dirs = list(dict.fromkeys(t.git_dir for t in trees))
+    if len(trees) == 1:
+        return str(trees[0].path), git_dirs
+    return str(worktree.member_dir(home, chat_id, bot_id)), [
+        *(str(t.path) for t in trees),
+        *git_dirs,
+    ]
+
+
+def build_context(
+    session: Session, cipher: Cipher, home: Path, chat: Chat, member: ChatMember
+) -> TurnContext:
+    """Resolves everything static about a bot's next turn in ``chat``."""
+    bot = session.get(Bot, member.bot_id)
+    project = session.get(Project, chat.project_id) if chat.project_id else None
+    repos: list[Repo] = []
+    if project and member.repo_ids:
+        repos = list(
+            session.scalars(
+                select(Repo).where(Repo.id.in_(member.repo_ids), Repo.project_id == project.id)
+            )
+        )
+    trees: list[Worktree] = []
+    if member.worktree and repos:
+        trees = worktree.ensure(home, chat.id, bot.id, repos)
+        cwd, roots = worktree_cwd(home, chat.id, bot.id, trees)
+    else:
+        cwd, roots = resolve_cwd(home, chat, project, repos)
+
+    env: dict[str, str] = {}
+    secrets: list[str] = []
+    for var in bound_env_vars(session, bot, member, chat.project_id):
+        if var.sensitive:
+            secrets.append(var.name)
+        else:
+            env[var.name] = decrypt_value(cipher, var)
+    driver_key = f"{bot.harness}@{TOOLSET_DIGEST}:{cwd}"
+    key = get_api_key(cipher, bot)
+    if key and bot.harness in API_KEY_ENV:
+        env[API_KEY_ENV[bot.harness]] = key
+    elif account := account_for(session, bot):
+        env.update(account_env(cipher, home, account))
+        if "CODEX_HOME" in env or "ZCODE_HOME" in env:
+            # Codex and ZCode store sessions in the account's home, so another
+            # account cannot resume them; the new session gets the chat history.
+            driver_key += f"#account-{account.id}"
+    resume = member.driver_session if member.driver_key == driver_key else None
+    exts = mounted(session, bot)
+    skills = skills_prompt(home, exts)
+    return TurnContext(
+        cwd=cwd,
+        writable_roots=roots,
+        system_prompt=system_prompt(session, bot, chat, project, repos, secrets, trees),
+        env=env,
+        secret_names=sorted(secrets),
+        resume=resume,
+        driver_key=driver_key,
+        plugins=plugin_dirs(home, exts),
+        skills_prompt=skills,
+        plugin_mcp=plugin_mcp(home, exts, env),
+        persona_digest=persona_digest(bot, skills),
+    )
+
+
+SHANGHAI = ZoneInfo("Asia/Shanghai")
+
+OPENUI_GUIDE = (Path(__file__).with_name("openui_prompt.md")).read_text(encoding="utf-8")
+"""OpenUI Lang reference, generated by ``web/scripts/gen-openui-prompt.mjs``."""
+
+VISUALIZATION = (
+    "## 数据可视化\n回复里有统计数字、对比、趋势、占比或排名时（例如数据分析、周报、指标汇总），"
+    "除了文字结论，再附一个 ```openui-lang 代码块，聊天界面会把它渲染成图表、表格和指标卡片。"
+    "先算好数字再画：代码块里只能写字面值，不能引用文件或变量。"
+    "一般一个回复一个代码块，放在文字说明之后；纯文字能说清的简单问答不要画。"
+    "很多人用手机看，图表从上到下排（root 用默认的纵向 Stack），不要并排放两个图表。"
+    "代码块的写法如下（组件名和参数顺序必须严格照抄，不认识的组件不会显示）。\n\n" + OPENUI_GUIDE
+)
+
+
+def system_prompt(
+    session: Session,
+    bot: Bot,
+    chat: Chat,
+    project: Project | None,
+    repos: list[Repo],
+    secrets: list[str],
+    trees: list[Worktree] | None = None,
+) -> str:
+    """Composes the persona prompt appended to the CLI's own system prompt."""
+    parts = [f"你是「{bot.name}」，一个在 team-bot 平台上与人协作的 Bot。"]
+    if bot.description.strip():
+        parts.append(f"## 你的角色与职责\n{bot.description.strip()}")
+    if chat.kind == "group":
+        info = f"你在群聊「{chat.title}」中。消息以「发送者: 内容」格式给出；只回复与你相关的内容。"
+    else:
+        info = "你在与用户私聊。"
+    info += (
+        "\n消息里「[引用 X 的消息] … [引用结束]」之间是发送者引用的原消息，回复时结合它理解请求。"
+    )
+    if project:
+        info += f"\n所属项目：{project.name}（{project.path}）"
+    if trees:
+        info += (
+            f"\n你有自己的独立工作区（git worktree），在分支 {trees[0].branch} 上工作："
+            + "、".join(f"{t.repo.name}（{t.path}）" for t in trees)
+            + "。只在这些工作区里改代码并提交到这个分支，不要改主仓库目录"
+            + "（"
+            + "、".join(t.repo.path for t in trees)
+            + "），也不要切换分支；"
+            "群里其他 Bot 可能同时在改同一个仓库，合并回主分支前先确认。"
+        )
+    elif repos:
+        info += "\n可操作的仓库：" + "、".join(f"{r.name}（{r.path}）" for r in repos)
+    parts.append(f"## 会话信息\n{info}")
+    parts.append(
+        "## 查看聊天记录\n你看到的只是发给你的新消息。缺少上下文时（比如有人说「按上面说的」"
+        "「帮他看看」、提到你没见过的文件或结论，或者你是中途被叫进来的），"
+        "先用 team-bot MCP 的工具像翻聊天记录一样自己找，不要猜，也不要急着反问："
+        "search_chat 按关键词查找，read_chat_history 往前翻页，"
+        "read_message 查看某条消息的全文、附件以及其他 Bot 的处理过程（调用了哪些工具、结果如何）。"
+        "找到需要的信息就开工；翻过之后仍然不清楚，再向对方确认。"
+    )
+    parts.append(
+        "## 定时任务\n有人让你在将来某个时间或周期性地做事时，调用 team-bot MCP 的"
+        " create_schedule 工具（cron 五段式，默认 Asia/Shanghai 时区；instruction 要写成"
+        "到时你能独立执行的完整指令），每次运行的结果会发到当前会话。"
+        "查看或取消用 list_schedules / cancel_schedule。"
+        f"\n当前时间：{utcnow().astimezone(SHANGHAI):%Y-%m-%d %H:%M %A}（Asia/Shanghai）"
+    )
+    parts.append(
+        "## 发送文件\n要把你生成的图片、视频、图表或文档给用户看，调用 team-bot MCP 的"
+        " send_file 工具（路径相对工作目录），文件会作为附件显示在你这条回复里；"
+        "不要只贴本地路径，用户打不开。"
+    )
+    parts.append(VISUALIZATION)
+    if secrets:
+        parts.append(
+            "## 敏感变量\n以下变量不在环境中，需要时调用 team-bot MCP 的 get_secret 工具"
+            "（需人工审批）：" + "、".join(secrets)
+        )
+    return "\n\n".join(parts)

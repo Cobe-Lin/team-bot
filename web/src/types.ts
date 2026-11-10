@@ -1,0 +1,482 @@
+/**
+ * @fileoverview API resource types shared across pages.
+ */
+
+/** A skill or Claude Code plugin in the extension market. */
+/** A skill or plugin installed for a local agent framework on the server host. */
+export interface LocalItem {
+  source: string;
+  source_label: string;
+  kind: 'skill' | 'plugin';
+  name: string;
+  description: string;
+  imported_id: number | null;
+}
+
+/** What a GitHub import would bring in, read before anything is saved. */
+export interface ImportPreview {
+  /** Where to look at the source in a browser. */
+  url: string | null;
+  /** Pinned source string to import exactly what was previewed. */
+  source?: string | null;
+  registry?: 'github' | 'npm' | null;
+  commit: string | null;
+  /** Resolved npm package version. */
+  version?: string | null;
+  kind: 'skill' | 'plugin' | null;
+  name: string | null;
+  description: string | null;
+  files: {path: string; size: number; script: boolean}[];
+  manifest: string | null;
+  notes: string[];
+  choices: {path: string; name: string; description: string; source: string}[];
+}
+
+/** A skill listed on the skills.sh open directory. */
+export interface SkillHit {
+  source: string;
+  skill: string;
+  name: string;
+  installs: number;
+  ref: string;
+  page_url: string;
+  repo_url: string;
+}
+
+export interface Extension {
+  id: number;
+  owner_id: number | null;
+  owner_name: string | null;
+  kind: 'skill' | 'plugin';
+  /** Slug from SKILL.md or plugin.json; what the agent sees. */
+  name: string;
+  title: string;
+  description: string;
+  category: string;
+  visibility: 'private' | 'public';
+  source: 'upload' | 'github' | 'npm' | 'paste' | 'created' | 'preset' | 'bot';
+  source_url: string | null;
+  is_preset: boolean;
+  /** Owner, or an admin on a built-in plugin. */
+  can_edit: boolean;
+  forked_from_id: number | null;
+  created_at: string;
+  updated_at: string;
+  /** Import notes such as `hooks_removed` or `has_mcp`. */
+  notes: string[];
+  /** Counts of what the extension bundles: skills, commands, agents, mcp_stdio, ... */
+  components: Record<string, number>;
+  /** Harnesses that can mount it; `null` means every harness. */
+  harnesses: string[] | null;
+}
+
+/** A file inside an extension or a job draft. */
+export interface FileEntry {
+  path: string;
+  size: number;
+}
+
+/** An extension with its file list. */
+export interface ExtensionDetail extends Extension {
+  files: FileEntry[];
+}
+
+/** Text of one file; `content` is null for binary files. */
+export interface FileContent {
+  path: string;
+  content: string | null;
+}
+
+/** A background skill-creator run. */
+export interface SkillJob {
+  id: number;
+  prompt: string;
+  status: 'queued' | 'running' | 'done' | 'failed' | 'accepted';
+  error: string | null;
+  extension_id: number | null;
+  created_at: string;
+  finished_at: string | null;
+}
+
+/** A job with its log and drafted files. */
+export interface SkillJobDetail extends SkillJob {
+  log: string;
+  files: FileEntry[];
+}
+
+/** An environment variable; the value is always masked. */
+export interface EnvVar {
+  id: number;
+  name: string;
+  scope: 'user' | 'project';
+  project_id: number | null;
+  sensitive: boolean;
+  description: string;
+  /** Group name, '' for none; groups are per scope and bindable as a whole. */
+  group: string;
+  masked_value: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** A project and its root directory on the server. */
+export interface Project {
+  id: number;
+  owner_id: number;
+  owner_name: string;
+  name: string;
+  description: string;
+  path: string;
+  is_owner: boolean;
+  danger_config: Record<string, unknown>;
+  repos: Repo[];
+  created_at: string;
+}
+
+/** A local repository attached to a project. */
+export interface Repo {
+  id: number;
+  name: string;
+  path: string;
+  is_git: boolean;
+  /** Remote address when the repo was cloned. */
+  url?: string | null;
+  /** `cloning` while a background clone runs; `failed` keeps the reason in `error`. */
+  status?: 'ready' | 'cloning' | 'failed';
+  error?: string | null;
+}
+
+/** A danger rule from the built-in catalog. */
+export interface DangerRule {
+  id: string;
+  label: string;
+  description: string;
+}
+
+/** Per-bot danger overrides. */
+export interface DangerConfig {
+  disabled?: string[];
+  extra?: {label: string; kind: 'shell' | 'path' | 'mcp'; pattern: string}[];
+}
+
+/** A bot; owner-only fields are `null` for other viewers. */
+export interface Bot {
+  id: number;
+  owner_id: number | null;
+  owner_name: string | null;
+  name: string;
+  description: string;
+  harness: string;
+  model: string | null;
+  effort: string | null;
+  visibility: 'private' | 'public';
+  allow_reference: boolean;
+  forked_from_id: number | null;
+  system_kind: string | null;
+  is_owner: boolean;
+  /** Owner, or an admin on a system bot. */
+  can_edit: boolean;
+  can_use: boolean;
+  avatar_url: string;
+  extensions: {id: number; kind: 'skill' | 'plugin'; name: string; title: string}[];
+  danger_config: DangerConfig;
+  env_var_ids: number[] | null;
+  /** Whole user-scope env var groups bound to the bot (owner only). */
+  env_groups?: string[] | null;
+  has_api_key: boolean | null;
+  /** Shared harness account the bot runs on; null follows the harness default. */
+  account_id: number | null;
+  email: string | null;
+  smtp: {host: string; port: number; user: string | null; starttls: boolean; ssl: boolean; has_password: boolean} | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** A harness driver with its availability and model catalog. */
+export interface Harness {
+  name: string;
+  label: string;
+  available: boolean;
+  version: string | null;
+  detail: string | null;
+  models: {id: string; label: string}[];
+  efforts: {id: string; label: string}[];
+  default_model: string | null;
+  default_effort: string | null;
+  /** The CLI is on PATH; with `available` false it is present but does not run. */
+  found?: boolean;
+  /** Command the install button runs; `null` when it can't be installed from the UI. */
+  install_command?: string | null;
+  /** What to do after installing (log in, set an API key). */
+  login_hint?: string | null;
+  /** Latest install job since the server started. */
+  install?: HarnessInstall | null;
+}
+
+/** An install run of a harness CLI on the server. */
+export interface HarnessInstall {
+  name: string;
+  command: string;
+  status: 'running' | 'succeeded' | 'failed';
+  log: string[];
+  error: string | null;
+  started_at: number;
+  finished_at: number | null;
+}
+
+/** Result of POST /api/admin/settings/image/test. */
+export interface ImageTestResult {
+  ok: boolean;
+  error: string | null;
+  hint: string | null;
+  elapsed_ms: number;
+  format: string | null;
+  size: number | null;
+  preview: string | null;
+}
+
+/** Instance-wide admin settings. */
+export interface InstanceSettings {
+  image_api_base: string | null;
+  image_api_key_set: boolean;
+  image_model: string | null;
+}
+
+/** A harness CLI's own login on the server, as last checked. */
+export interface ServerLogin {
+  harness: string;
+  status: 'ok' | 'failed' | 'unknown';
+  detail: string;
+  checked_at: string | null;
+}
+
+/** A chat in the conversation list. */
+export interface Chat {
+  id: number;
+  kind: 'dm' | 'group';
+  title: string;
+  project_id: number | null;
+  project_name: string | null;
+  created_by: number | null;
+  updated_at: string;
+  avatar_url: string | null;
+  last_message: string;
+  unread: number;
+  /** A bot is taking a turn in this chat right now. */
+  busy?: boolean;
+}
+
+/** A project-scope env var group bound in a group chat. */
+export interface EnvGroupRef {
+  owner_id: number;
+  name: string;
+}
+
+/** A user or bot in a chat. */
+export interface ChatMember {
+  id: number;
+  user_id: number | null;
+  bot_id: number | null;
+  name: string;
+  avatar_url: string | null;
+  harness: string | null;
+  added_by: number | null;
+  repo_ids: number[];
+  env_var_ids: number[];
+  /** Whole project-scope env var groups; a group belongs to one owner. */
+  env_groups?: EnvGroupRef[];
+  /** Works in its own git worktrees of `repo_ids`. */
+  worktree?: boolean;
+  /** Branch those worktrees use, when `worktree` is on. */
+  worktree_branch?: string | null;
+}
+
+/** A chat with members and which bots are working. */
+export interface ChatDetail extends Chat {
+  members: ChatMember[];
+  busy_bot_ids: number[];
+}
+
+/** A tool call shown under a bot reply. */
+export interface ToolCall {
+  id: string;
+  name: string;
+  summary: string;
+  ok: boolean | null;
+  /** Shortened tool input, when it is safe to show. */
+  input?: string;
+  /** Shortened tool output, when it is safe to show. */
+  output?: string;
+  /** Set on history pages, which leave the output out; fetch the message for it. */
+  has_output?: boolean;
+  started_at?: string;
+  finished_at?: string;
+}
+
+/** A chat message. */
+/** A quoted message as summarized on the quoting message. */
+export interface QuoteRef {
+  id: number;
+  sender_name: string;
+  excerpt: string;
+}
+
+export interface ChatMessage {
+  id: number;
+  chat_id: number;
+  user_id: number | null;
+  bot_id: number | null;
+  sender_name: string;
+  kind: 'text' | 'system' | 'card' | 'approval' | 'draft';
+  content: string;
+  meta: {
+    attachments?: {id: number; filename: string; size: number; content_type: string}[];
+    mentions?: number[];
+    /** The earlier message this one quotes. */
+    quote?: QuoteRef;
+    tools?: ToolCall[];
+    /** The agent's visible reasoning for this reply. */
+    thinking?: string;
+    /** History page copy: outputs and long reasoning were left out. */
+    trimmed?: boolean;
+    started_at?: string;
+    finished_at?: string;
+    error?: string;
+    card?: Record<string, unknown>;
+    /** Token accounting of the turn; any field may be missing. */
+    usage?: Usage;
+    /** Earlier messages handed to a fresh session after an engine switch. */
+    handoff?: number;
+    /** The bot's edited persona was resent to its existing session. */
+    persona_updated?: boolean;
+    /** System note that starts a new topic. */
+    reset?: boolean;
+    [key: string]: unknown;
+  };
+  status: 'done' | 'streaming' | 'error' | 'interrupted';
+  created_at: string;
+}
+
+/** Token accounting a harness reported for one reply. */
+export interface Usage {
+  context_tokens?: number;
+  context_window?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  cost_usd?: number;
+}
+
+/** Meta of an approval card message. */
+export interface ApprovalMeta {
+  approval_id: number;
+  status: 'pending' | 'approved' | 'denied' | 'cancelled';
+  tool: string;
+  summary: string;
+  categories: {id: string; label: string}[];
+  decided_by: string | null;
+}
+
+/** Meta of a draft card posted by a preset bot. */
+export interface DraftMeta {
+  draft_type: 'bot' | 'extension';
+  status: 'pending' | 'confirmed' | 'discarded';
+  data: Record<string, unknown>;
+  result_id?: number;
+  schedule_ids?: number[];
+  decided_by?: string;
+}
+
+/** An active bypass grant in a chat. */
+export interface BypassGrant {
+  id: number;
+  bot_id: number;
+  bot_name: string;
+  user_id: number;
+  user_name: string;
+  category: string;
+  label: string;
+  expires_at: string | null;
+  created_at: string;
+}
+
+/** An audit log entry. */
+export interface AuditEntry {
+  id: number;
+  action: string;
+  actor_name: string | null;
+  bot_name: string | null;
+  chat_id: number | null;
+  detail: Record<string, unknown>;
+  created_at: string;
+}
+
+/** A cron-triggered instruction for a bot. */
+export interface Schedule {
+  id: number;
+  bot_id: number;
+  bot_name: string;
+  /** Who assigned the task. */
+  owner_id: number;
+  owner_name: string;
+  /** Only the assigner may pause, run, edit or delete it. */
+  can_manage: boolean;
+  /** Where each run's output is posted. */
+  chat_id: number;
+  chat_kind: 'dm' | 'group';
+  chat_title: string;
+  project_id: number | null;
+  description: string;
+  cron: string;
+  timezone: string;
+  instruction: string;
+  enabled: boolean;
+  last_run_at: string | null;
+  last_status: string | null;
+  next_run_at: string | null;
+  created_at: string;
+}
+
+/**
+ * Builds select options for a harness's models, labelled with the full name
+ * and id. Keeps the current value selectable even if the catalog dropped it.
+ */
+export function modelOptions(models: {id: string; label: string}[], current = ''): {value: string; label: string}[] {
+  const opts = models
+    .filter((m) => m.id !== 'default')
+    .map((m) => ({value: m.id, label: m.label && m.label !== m.id ? `${m.label}（${m.id}）` : m.id}));
+  if (current && !opts.some((o) => o.value === current)) opts.unshift({value: current, label: current});
+  return [{value: '', label: '默认'}, ...opts];
+}
+
+/** A shared model account (Claude Code, Codex, CodeBuddy, ZCode) colleagues maintain together. */
+export interface HarnessAccount {
+  id: number;
+  harness: 'claude' | 'codex' | 'codebuddy' | 'zcode';
+  name: string;
+  kind: 'subscription' | 'api_key';
+  base_url: string | null;
+  model: string | null;
+  /** CodeBuddy edition ('' overseas, internal, ioa) or ZCode platform (zai, bigmodel). */
+  region: string | null;
+  is_default: boolean;
+  note: string;
+  masked_secret: string | null;
+  logged_in: boolean;
+  status: 'unknown' | 'ok' | 'error';
+  status_detail: string;
+  checked_at: string | null;
+  bot_count: number;
+  created_by_name: string | null;
+  updated_by_name: string | null;
+  can_delete: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+/** A Codex device login or ZCode web login started from the accounts page. */
+export interface AccountLogin {
+  status: 'idle' | 'running' | 'done' | 'failed';
+  url: string | null;
+  code: string | null;
+  message: string;
+}
