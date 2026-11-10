@@ -2,12 +2,13 @@
  * @fileoverview Encrypted environment variables. Values are write-only.
  */
 import {useMemo, useState} from 'react';
-import type {FormEvent} from 'react';
+import type {FormEvent, ReactNode} from 'react';
+import {useSearchParams} from 'react-router';
 
 import {useAuth} from '../auth';
 import {envGroupsOf} from '../components/EnvBindingPicker';
 import {Icon} from '../components/icons';
-import {Badge, Button, Card, EmptyState, Loading, Modal, Notice, PageHeader, Select, TextArea, TextInput, Toggle} from '../components/ui';
+import {Badge, Button, Card, EmptyState, Loading, Modal, Notice, PageHeader, SearchField, Segmented, Select, TextArea, TextInput, Toggle} from '../components/ui';
 import {parseDotenv} from '../dotenv';
 import {useApi} from '../hooks';
 import type {EnvVar, Project} from '../types';
@@ -27,36 +28,55 @@ function mask(value: string, sensitive: boolean): string {
   return `${value.slice(0, 2)}${'•'.repeat(Math.min(8, value.length - 4))}${value.slice(-2)}`;
 }
 
-type Section = {key: string; scope: string; group: string; vars: EnvVar[]};
+type Section = {group: string; vars: EnvVar[]};
 
-/** Folds variables into scope × group sections, ungrouped last within a scope. */
-function sections(vars: EnvVar[], scopeName: (v: EnvVar) => string): Section[] {
+/** Folds one scope's variables into groups, ungrouped last. */
+function sections(vars: EnvVar[]): Section[] {
   const map = new Map<string, Section>();
   for (const v of vars) {
-    const key = `${v.project_id ?? 'user'}|${v.group}`;
-    if (!map.has(key)) map.set(key, {key, scope: scopeName(v), group: v.group, vars: []});
-    map.get(key)!.vars.push(v);
+    if (!map.has(v.group)) map.set(v.group, {group: v.group, vars: []});
+    map.get(v.group)!.vars.push(v);
   }
-  return [...map.values()].sort(
-    (a, b) =>
-      Number(a.scope !== '用户全局') - Number(b.scope !== '用户全局') ||
-      a.scope.localeCompare(b.scope) ||
-      Number(!a.group) - Number(!b.group) ||
-      a.group.localeCompare(b.group),
-  );
+  return [...map.values()].sort((a, b) => Number(!a.group) - Number(!b.group) || a.group.localeCompare(b.group));
 }
 
-/** Lists the user's variables folded by scope and group. */
+/** Whether a variable matches the search text (name, description or group). */
+function matches(v: EnvVar, q: string): boolean {
+  const t = q.trim().toLowerCase();
+  return !t || [v.name, v.description, v.group].some((x) => x.toLowerCase().includes(t));
+}
+
+type Tab = 'user' | 'project';
+
+/**
+ * Lists the user's variables: global ones on one tab, projects on another,
+ * where each project opens to its own variables.
+ */
 export function EnvVarsPage() {
   const {authed} = useAuth();
   const vars = useApi<EnvVar[]>('/api/env-vars');
   const projects = useApi<Project[]>('/api/projects');
+  const [search, setSearch] = useSearchParams();
   const [editing, setEditing] = useState<Partial<EnvVar> | null>(null);
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [folded, setFolded] = useState<Set<string>>(new Set());
+  const [q, setQ] = useState('');
+
+  const projectParam = search.get('project');
+  const projectId = projectParam && /^\d+$/.test(projectParam) ? Number(projectParam) : null;
+  const tab: Tab = projectId !== null || search.get('scope') === 'project' ? 'project' : 'user';
+  const go = (next: Record<string, string>) => {
+    setQ('');
+    setSearch(next);
+  };
   const projectName = (id: number | null) => projects.data?.find((p) => p.id === id)?.name ?? `项目 #${id}`;
-  const scopeName = (v: EnvVar) => (v.scope === 'user' ? '用户全局' : `项目：${projectName(v.project_id)}`);
+
+  const all = vars.data ?? [];
+  const globals = all.filter((v) => v.project_id === null);
+  const byProject = new Map<number, EnvVar[]>();
+  for (const v of all) {
+    if (v.project_id !== null) byProject.set(v.project_id, [...(byProject.get(v.project_id) ?? []), v]);
+  }
 
   async function remove(v: EnvVar) {
     if (!confirm(`删除变量 ${v.name}？绑定它的 bot 将无法再读取。`)) return;
@@ -68,77 +88,92 @@ export function EnvVarsPage() {
     }
   }
 
-  const fold = (key: string) =>
-    setFolded((s) => {
-      const next = new Set(s);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
+  const list = (items: EnvVar[], empty: ReactNode) => {
+    const shown = items.filter((v) => matches(v, q));
+    if (items.length === 0) return empty;
+    if (shown.length === 0) return <EmptyState title="没有匹配的变量">换个关键词试试。</EmptyState>;
+    return <VarSections vars={shown} onEdit={setEditing} onRemove={(v) => void remove(v)} />;
+  };
+
+  let body: ReactNode;
+  if (vars.data === undefined) {
+    body = <Loading />;
+  } else if (projectId !== null) {
+    body = list(
+      byProject.get(projectId) ?? [],
+      <EmptyState title="这个项目还没有环境变量">项目变量只注入在这个项目里工作的 bot。点「新建变量」或「批量粘贴」添加。</EmptyState>,
+    );
+  } else if (tab === 'user') {
+    body = list(
+      globals,
+      <EmptyState title="还没有全局环境变量">例如 GITHUB_TOKEN、DATABASE_URL。一组数据库配置可以用「批量粘贴」一次导入。</EmptyState>,
+    );
+  } else {
+    body = (
+      <ProjectList
+        projects={projects.data ?? []}
+        byProject={byProject}
+        q={q}
+        onOpen={(id) => go({project: String(id)})}
+      />
+    );
+  }
 
   return (
     <section>
+      {projectId !== null && (
+        <button
+          type="button"
+          onClick={() => go({scope: 'project'})}
+          className="mb-3 inline-flex cursor-pointer items-center gap-1 text-sm text-slate-600 hover:text-slate-900"
+        >
+          <Icon name="back" size={14} />
+          项目环境变量
+        </button>
+      )}
       <PageHeader
-        title="环境变量"
-        subtitle="加密存储。普通变量注入 bot 进程；敏感变量只能经确认后由 bot 通过 get_secret 读取。"
+        title={projectId !== null ? projectName(projectId) : '环境变量'}
+        subtitle={
+          projectId !== null
+            ? '项目变量只注入在这个项目里工作的 bot，同名时覆盖全局变量。'
+            : '加密存储。普通变量注入 bot 进程；敏感变量只能经确认后由 bot 通过 get_secret 读取。'
+        }
         actions={
           <>
             <Button onClick={() => setImporting(true)}>
               <Icon name="upload" size={16} />
               批量粘贴
             </Button>
-            <Button variant="primary" onClick={() => setEditing({})}>新建变量</Button>
+            <Button variant="primary" onClick={() => setEditing({project_id: projectId})}>新建变量</Button>
           </>
         }
       />
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        {projectId === null && (
+          <Segmented
+            label="作用域"
+            options={[
+              {id: 'user', label: `全局 ${globals.length}`},
+              {id: 'project', label: `项目 ${all.length - globals.length}`},
+            ]}
+            value={tab}
+            onChange={(t) => go(t === 'project' ? {scope: 'project'} : {})}
+          />
+        )}
+        <SearchField
+          label={tab === 'project' && projectId === null ? '搜索项目或变量' : '搜索变量名、说明或分组'}
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          className="flex-1 basis-48 sm:max-w-xs"
+        />
+      </div>
       <Notice tone="error">{error ?? vars.error}</Notice>
-      {vars.data === undefined ? (
-        <Loading />
-      ) : vars.data.length === 0 ? (
-        <EmptyState title="还没有环境变量">例如 GITHUB_TOKEN、DATABASE_URL。一组数据库配置可以用「批量粘贴」一次导入。</EmptyState>
-      ) : (
-        <div className="space-y-4">
-          {sections(vars.data, scopeName).map((sec) => {
-            const open = !folded.has(sec.key);
-            return (
-              <Card key={sec.key}>
-                <button
-                  type="button"
-                  onClick={() => fold(sec.key)}
-                  aria-expanded={open}
-                  className="flex w-full cursor-pointer flex-wrap items-center gap-2 rounded-t-xl px-4 py-2.5 text-left hover:bg-slate-50"
-                >
-                  <Icon name="chevron" size={16} className={`shrink-0 text-slate-500 transition-transform ${open ? 'rotate-90' : ''}`} />
-                  <span className="font-medium text-slate-900">{sec.group || '未分组'}</span>
-                  <Badge tone={sec.scope === '用户全局' ? 'slate' : 'indigo'}>{sec.scope}</Badge>
-                  <span className="text-xs text-slate-600">{sec.vars.length} 个</span>
-                </button>
-                {open && (
-                  <ul className="divide-y divide-slate-100 border-t border-slate-100">
-                    {sec.vars.map((v) => (
-                      <li key={v.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3">
-                        <code className="break-all font-mono text-sm font-semibold text-slate-900">{v.name}</code>
-                        <span className="font-mono text-sm text-slate-500">{v.masked_value}</span>
-                        {v.sensitive && <Badge tone="red">敏感</Badge>}
-                        <span className="min-w-0 flex-1 truncate text-sm text-slate-600">{v.description}</span>
-                        <span className="flex gap-1">
-                          <Button size="sm" variant="ghost" onClick={() => setEditing(v)}>编辑</Button>
-                          <Button size="sm" variant="ghost" onClick={() => remove(v)}>删除</Button>
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </Card>
-            );
-          })}
-        </div>
-      )}
+      {body}
       {editing && (
         <EnvVarEditor
           initial={editing}
           projects={projects.data ?? []}
-          vars={vars.data ?? []}
+          vars={all}
           onClose={() => setEditing(null)}
           onSaved={() => {
             setEditing(null);
@@ -149,7 +184,8 @@ export function EnvVarsPage() {
       {importing && (
         <BulkImport
           projects={projects.data ?? []}
-          vars={vars.data ?? []}
+          vars={all}
+          defaultProject={projectId}
           onClose={() => setImporting(false)}
           onImported={() => vars.reload()}
         />
@@ -158,7 +194,108 @@ export function EnvVarsPage() {
   );
 }
 
-/** Scope picker options shared by the editor and the importer. */
+/** One scope's variables folded by group. */
+function VarSections({vars, onEdit, onRemove}: {vars: EnvVar[]; onEdit(v: EnvVar): void; onRemove(v: EnvVar): void}) {
+  const [folded, setFolded] = useState<Set<string>>(new Set());
+  const fold = (key: string) =>
+    setFolded((s) => {
+      const next = new Set(s);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  return (
+    <div className="space-y-4">
+      {sections(vars).map((sec) => {
+        const open = !folded.has(sec.group);
+        return (
+          <Card key={sec.group}>
+            <button
+              type="button"
+              onClick={() => fold(sec.group)}
+              aria-expanded={open}
+              className="flex w-full cursor-pointer flex-wrap items-center gap-2 rounded-t-xl px-4 py-2.5 text-left hover:bg-slate-50"
+            >
+              <Icon name="chevron" size={16} className={`shrink-0 text-slate-500 transition-transform ${open ? 'rotate-90' : ''}`} />
+              <span className="font-medium text-slate-900">{sec.group || '未分组'}</span>
+              <span className="text-xs text-slate-600">{sec.vars.length} 个</span>
+            </button>
+            {open && (
+              <ul className="divide-y divide-slate-100 border-t border-slate-100">
+                {sec.vars.map((v) => (
+                  <li key={v.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3">
+                    <code className="break-all font-mono text-sm font-semibold text-slate-900">{v.name}</code>
+                    <span className="font-mono text-sm text-slate-500">{v.masked_value}</span>
+                    {v.sensitive && <Badge tone="red">敏感</Badge>}
+                    <span className="min-w-0 flex-1 truncate text-sm text-slate-600">{v.description}</span>
+                    <span className="flex gap-1">
+                      <Button size="sm" variant="ghost" onClick={() => onEdit(v)}>编辑</Button>
+                      <Button size="sm" variant="ghost" onClick={() => onRemove(v)}>删除</Button>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Card>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Projects as cards with their variable counts; projects with variables first. */
+function ProjectList({
+  projects,
+  byProject,
+  q,
+  onOpen,
+}: {
+  projects: Project[];
+  byProject: Map<number, EnvVar[]>;
+  q: string;
+  onOpen(id: number): void;
+}) {
+  const known = new Map(projects.map((p) => [p.id, p.name]));
+  // Variables of a project the user can no longer list still show up.
+  for (const id of byProject.keys()) if (!known.has(id)) known.set(id, `项目 #${id}`);
+  const t = q.trim().toLowerCase();
+  const rows = [...known.entries()]
+    .map(([id, name]) => ({id, name, vars: byProject.get(id) ?? []}))
+    .filter((r) => !t || r.name.toLowerCase().includes(t) || r.vars.some((v) => matches(v, t)))
+    .sort((a, b) => Number(!a.vars.length) - Number(!b.vars.length) || a.name.localeCompare(b.name));
+  if (known.size === 0) return <EmptyState title="还没有项目">先在「项目」页创建项目，再给它配置专用的环境变量。</EmptyState>;
+  if (rows.length === 0) return <EmptyState title="没有匹配的项目">换个关键词试试。</EmptyState>;
+  return (
+    <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+      {rows.map((r) => {
+        const groups = new Set(r.vars.map((v) => v.group).filter(Boolean)).size;
+        const secret = r.vars.filter((v) => v.sensitive).length;
+        return (
+          <li key={r.id}>
+            <button
+              type="button"
+              onClick={() => onOpen(r.id)}
+              aria-label={`${r.name}，${r.vars.length} 个变量`}
+              className="flex w-full cursor-pointer items-center gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-left shadow-sm transition hover:border-indigo-300 hover:bg-slate-50"
+            >
+              <Icon name="folder" size={18} className="shrink-0 text-slate-500" />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-medium text-slate-900">{r.name}</span>
+                <span className="mt-0.5 block text-xs text-slate-600">
+                  {r.vars.length ? `${r.vars.length} 个变量` : '暂无变量'}
+                  {groups > 0 && ` · ${groups} 个分组`}
+                  {secret > 0 && ` · ${secret} 个敏感`}
+                </span>
+              </span>
+              <Icon name="chevron" size={16} className="shrink-0 text-slate-400" />
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 function scopeOptions(projects: Project[]) {
   return [{value: '', label: '用户全局'}, ...projects.map((p) => ({value: String(p.id), label: `项目：${p.name}`}))];
 }
@@ -294,17 +431,19 @@ DB_PASSWORD="p@ss word"`;
 function BulkImport({
   projects,
   vars,
+  defaultProject = null,
   onClose,
   onImported,
 }: {
   projects: Project[];
   vars: EnvVar[];
+  defaultProject?: number | null;
   onClose(): void;
   onImported(): void;
 }) {
   const {authed} = useAuth();
   const [text, setText] = useState('');
-  const [projectId, setProjectId] = useState('');
+  const [projectId, setProjectId] = useState(defaultProject ? String(defaultProject) : '');
   const [group, setGroup] = useState('');
   const [overwrite, setOverwrite] = useState(false);
   /** Per-name sensitive overrides; otherwise guessed from the name. */
