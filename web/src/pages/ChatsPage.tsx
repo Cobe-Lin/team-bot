@@ -16,7 +16,7 @@ import {Icon} from '../components/icons';
 import {hasOpenUI, Markdown} from '../components/Markdown';
 import {RunTrace, Spinner} from '../components/RunTrace';
 import {MAX_SHARE, ShareDialog} from '../components/ShareDialog';
-import {Button, EmptyState, Loading, Modal, Notice} from '../components/ui';
+import {Button, EmptyState, Loading, Modal, Notice, SearchField} from '../components/ui';
 import {useApi} from '../hooks';
 import {useRealtime, type RealtimeEvent} from '../realtime';
 import {UnreadBadge, useChats, useResync} from '../unread';
@@ -137,17 +137,12 @@ function ChatList({activeId, extraActions}: {activeId: number | null; extraActio
         </div>
       </div>
       {Boolean(chats.data?.length) && (
-        <label className="mx-3 mb-2 flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 text-slate-500 focus-within:border-slate-300 focus-within:bg-white">
-          <Icon name="search" size={18} />
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索会话"
-            aria-label="搜索会话"
-            className="min-w-0 flex-1 bg-transparent text-base text-slate-900 outline-none placeholder:text-slate-500 sm:text-[15px]"
-          />
-        </label>
+        <SearchField
+          label="搜索会话"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          className="mx-3 mb-2 bg-white"
+        />
       )}
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
         <Notice tone="error">{chats.error}</Notice>

@@ -8,7 +8,7 @@ import {Link, useNavigate, useSearchParams} from 'react-router';
 
 import {useAuth} from '../auth';
 import {Icon} from '../components/icons';
-import {Badge, Button, Card, EmptyState, Loading, Notice, PageHeader} from '../components/ui';
+import {Badge, Button, Card, EmptyState, Loading, Notice, PageHeader, PillSelect, SearchField, Segmented} from '../components/ui';
 import {useApi} from '../hooks';
 import type {Bot, ChatDetail, Extension, SkillJob} from '../types';
 
@@ -146,37 +146,23 @@ export function ExtensionsPage() {
         想安装开源 skill / 插件，或者按需求新写一个？在私聊里告诉「Skill 助手」，它会搜索、预览并生成确认卡片，确认后就会出现在这里。
       </Notice>
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <div role="tablist" className="inline-flex rounded-lg bg-slate-100 p-0.5">
-          {TABS.map((t) => (
-            <button
-              key={t.id}
-              role="tab"
-              aria-selected={tab === t.id}
-              onClick={() => setParams(t.id === 'skill' ? {} : {tab: t.id}, {replace: true})}
-              className={`cursor-pointer rounded-md px-3 py-1 text-sm ${tab === t.id ? 'bg-white font-medium shadow-sm' : 'text-slate-600'}`}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-        <select
-          aria-label="分类"
-          value={category}
-          onChange={(e) => setCategory(e.target.value)}
-          className="cursor-pointer rounded-xl border border-slate-200 bg-slate-100 px-2 py-2 text-sm"
-        >
+        <Segmented
+          label="类型"
+          options={TABS}
+          value={tab}
+          onChange={(id) => setParams(id === 'skill' ? {} : {tab: id}, {replace: true})}
+        />
+        <PillSelect aria-label="分类" value={category} onChange={(e) => setCategory(e.target.value)}>
           <option value="">全部分类</option>
           {categories.data?.map((c) => (
             <option key={c}>{c}</option>
           ))}
-        </select>
-        <input
-          type="search"
-          aria-label="搜索"
-          placeholder="搜索名称或描述"
+        </PillSelect>
+        <SearchField
+          label="搜索名称或描述"
           value={q}
           onChange={(e) => setQ(e.target.value)}
-          className="min-w-0 flex-1 basis-40 rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 text-base placeholder:text-slate-500 outline-none focus:border-slate-400 focus:bg-white sm:text-sm"
+          className="flex-1 basis-48 sm:max-w-sm"
         />
       </div>
       <Notice tone="error">{error ?? skillBot.error ?? extensions.error}</Notice>

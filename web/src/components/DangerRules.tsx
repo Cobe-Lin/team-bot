@@ -4,7 +4,7 @@
 import {useApi} from '../hooks';
 import type {DangerConfig, DangerRule} from '../types';
 import {Icon} from './icons';
-import {Button, Toggle} from './ui';
+import {Button, PillSelect, Toggle} from './ui';
 
 type Extra = NonNullable<DangerConfig['extra']>[number];
 
@@ -63,16 +63,15 @@ export function DangerRulesEditor({value, onChange}: {value: DangerValue; onChan
               onChange={(e) => patch(i, {label: e.target.value})}
               className="w-28 rounded-lg border border-slate-300 px-2.5 py-1.5 text-base sm:text-sm"
             />
-            <select
+            <PillSelect
               aria-label="规则类型"
               value={x.kind}
               onChange={(e) => patch(i, {kind: e.target.value as Extra['kind']})}
-              className="cursor-pointer rounded-lg border border-slate-300 px-2 py-1.5 text-base sm:text-sm"
             >
               <option value="shell">命令（正则）</option>
               <option value="path">路径（glob）</option>
               <option value="mcp">MCP 工具名</option>
-            </select>
+            </PillSelect>
             <input
               aria-label="匹配模式"
               placeholder="例如 kubectl\s+delete"

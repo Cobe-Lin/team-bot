@@ -90,13 +90,20 @@ export function Select({
   const id = useId();
   return (
     <Labeled label={label} hint={hint} id={id}>
-      <select id={id} {...props} className={CONTROL}>
-        {options.map((o) => (
-          <option key={o.value} value={o.value} disabled={o.disabled}>
-            {o.label}
-          </option>
-        ))}
-      </select>
+      <span className="relative block">
+        <select id={id} {...props} className={`${CONTROL} cursor-pointer appearance-none pr-9`}>
+          {options.map((o) => (
+            <option key={o.value} value={o.value} disabled={o.disabled}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+        <Icon
+          name="chevron"
+          size={14}
+          className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 rotate-90 text-slate-500"
+        />
+      </span>
     </Labeled>
   );
 }
@@ -283,5 +290,98 @@ export function Modal({
         {maximized ? <div className="mx-auto h-full max-w-5xl">{children}</div> : children}
       </div>
     </dialog>
+  );
+}
+
+/**
+ * Pill-shaped tab switch for filter bars (e.g. 市场 / 我的).
+ * @param props.options The tabs, in order.
+ * @param props.value The selected tab id.
+ * @param props.onChange Called with the clicked tab id.
+ * @param props.label Accessible name of the tab list.
+ */
+export function Segmented<T extends string>({
+  options,
+  value,
+  onChange,
+  label,
+}: {
+  options: readonly {id: T; label: ReactNode}[];
+  value: T;
+  onChange(next: T): void;
+  label: string;
+}) {
+  return (
+    <div role="tablist" aria-label={label} className="inline-flex shrink-0 rounded-full bg-slate-100 p-1">
+      {options.map((o) => {
+        const on = o.id === value;
+        return (
+          <button
+            key={o.id}
+            type="button"
+            role="tab"
+            aria-selected={on}
+            onClick={() => onChange(o.id)}
+            className={`cursor-pointer rounded-full px-4 py-1.5 text-sm transition ${
+              on ? 'bg-white font-medium text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            {o.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * Rounded search box with a leading magnifier icon.
+ * @param props.label Accessible name; also the default placeholder.
+ * @param props.className Extra classes for the outer wrapper (width, flex).
+ */
+export function SearchField({
+  label,
+  className = '',
+  ...props
+}: {label: string; className?: string} & Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'className'>) {
+  return (
+    <label
+      className={`flex min-w-0 items-center gap-2 rounded-full border border-slate-200 bg-slate-100 px-3.5 py-2 text-slate-500 transition focus-within:border-slate-300 focus-within:bg-white focus-within:ring-2 focus-within:ring-slate-200 ${className}`}
+    >
+      <Icon name="search" size={16} className="shrink-0" />
+      <input
+        type="search"
+        aria-label={label}
+        placeholder={label}
+        {...props}
+        className="min-w-0 flex-1 bg-transparent text-base text-slate-900 outline-none placeholder:text-slate-500 sm:text-sm"
+      />
+    </label>
+  );
+}
+
+/**
+ * Compact pill dropdown for filter bars and inline choices, with a custom chevron.
+ * @param props.className Extra classes for the wrapper.
+ */
+export function PillSelect({
+  className = '',
+  children,
+  ...props
+}: {className?: string} & Omit<SelectHTMLAttributes<HTMLSelectElement>, 'className'>) {
+  return (
+    <span className={`relative inline-flex shrink-0 ${className}`}>
+      <select
+        {...props}
+        className="w-full cursor-pointer appearance-none rounded-full border border-slate-200 bg-slate-100 py-2 pr-9 pl-3.5 text-base text-slate-900 outline-none transition hover:border-slate-300 focus:border-slate-400 focus:bg-white focus:ring-2 focus:ring-slate-200 disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm"
+      >
+        {children}
+      </select>
+      <Icon
+        name="chevron"
+        size={14}
+        className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 rotate-90 text-slate-500"
+      />
+    </span>
   );
 }

@@ -6,7 +6,7 @@ import {Link, useNavigate, useSearchParams} from 'react-router';
 
 import {useAuth} from '../auth';
 import {Icon} from '../components/icons';
-import {Badge, Button, Card, EmptyState, Loading, Notice, PageHeader} from '../components/ui';
+import {Badge, Button, Card, EmptyState, Loading, Notice, PageHeader, SearchField, Segmented} from '../components/ui';
 import {useApi} from '../hooks';
 import type {Bot} from '../types';
 
@@ -93,26 +93,20 @@ export function BotsPage() {
         }
       />
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <div role="tablist" className="inline-flex rounded-lg bg-slate-100 p-0.5">
-          {(['market', 'mine'] as const).map((s) => (
-            <button
-              key={s}
-              role="tab"
-              aria-selected={scope === s}
-              onClick={() => setScope(s)}
-              className={`cursor-pointer rounded-md px-3 py-1 text-sm ${scope === s ? 'bg-white font-medium shadow-sm' : 'text-slate-600'}`}
-            >
-              {s === 'market' ? '市场' : '我的'}
-            </button>
-          ))}
-        </div>
-        <input
-          type="search"
-          aria-label="搜索"
-          placeholder="搜索名称或描述"
+        <Segmented
+          label="范围"
+          options={[
+            {id: 'market', label: '市场'},
+            {id: 'mine', label: '我的'},
+          ]}
+          value={scope}
+          onChange={setScope}
+        />
+        <SearchField
+          label="搜索名称或描述"
           value={q}
           onChange={(e) => setQ(e.target.value)}
-          className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 text-base outline-none placeholder:text-slate-500 focus:border-slate-400 focus:bg-white sm:max-w-xs sm:text-sm"
+          className="flex-1 basis-48 sm:max-w-xs"
         />
       </div>
       <Notice tone="error">{error ?? bots.error}</Notice>

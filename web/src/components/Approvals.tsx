@@ -18,6 +18,7 @@ import type {
 import { CategoryPicker, DEFAULT_CATEGORY } from "./CategoryPicker";
 import { Icon } from "./icons";
 import {
+  PillSelect,
   Badge,
   Button,
   EmptyState,
@@ -112,18 +113,17 @@ export function ApprovalCard({ msg }: { msg: ChatMessage }) {
       <Notice tone="error">{error}</Notice>
       {pending ? (
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          <select
+          <PillSelect
             aria-label="免审时长"
             value={bypass}
             onChange={(e) => setBypass(e.target.value)}
-            className="cursor-pointer rounded-lg border border-slate-300 px-2 py-1.5 text-base sm:text-sm"
           >
             {BYPASS_OPTIONS.map((o) => (
               <option key={o.value} value={o.value}>
                 {o.label}
               </option>
             ))}
-          </select>
+          </PillSelect>
           <div className="ml-auto flex gap-2">
             <Button
               size="sm"
@@ -354,15 +354,14 @@ function ExtensionDraftCard({ msg }: { msg: ChatMessage }) {
           <CategoryPicker value={category} onChange={setCategory} />
           <Notice tone="error">{error}</Notice>
           <div className="flex flex-wrap items-center gap-2">
-            <select
+            <PillSelect
               aria-label="可见范围"
               value={visibility}
               onChange={(e) => setVisibility(e.target.value)}
-              className="cursor-pointer rounded-lg border border-slate-300 px-2 py-1.5 text-base sm:text-sm"
             >
               <option value="public">公开到市场</option>
               <option value="private">仅自己可见</option>
-            </select>
+            </PillSelect>
             <div className="ml-auto flex gap-2">
               <Button size="sm" disabled={busy} onClick={() => act("discard")}>
                 放弃
@@ -502,15 +501,14 @@ function BotDraftCard({ msg }: { msg: ChatMessage }) {
           )}
           <div className="flex flex-wrap items-center gap-2">
             {!update && (
-              <select
+              <PillSelect
                 aria-label="可见范围"
                 value={visibility}
                 onChange={(e) => setVisibility(e.target.value)}
-                className="cursor-pointer rounded-lg border border-slate-300 px-2 py-1.5 text-base sm:text-sm"
               >
                 <option value="private">仅自己可见</option>
                 <option value="public">公开</option>
-              </select>
+              </PillSelect>
             )}
             <div className="ml-auto flex gap-2">
               <Button size="sm" disabled={busy} onClick={() => act("discard")}>
