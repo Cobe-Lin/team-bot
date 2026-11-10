@@ -1,0 +1,22 @@
+tests/test_bots.py
+  s_91539652c6fb69::t_8452c462efe16a 367-369
+  s_91539652c6fb69::t_27a898bd082426 330-331,366
+src/team_bot/harness/acp.py
+  s_91539652c6fb69::t_8452c462efe16a 85-90,98
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fc12c5d679e297b7bc7da34d326476b55d1a3ca3",
+  "prompts": {},
+  "sessions": {
+    "s_91539652c6fb69": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "99f5fd49-9ce6-44ab-aa2a-b86b213b575b",
+        "model": "unknown"
+      },
+      "human_author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
