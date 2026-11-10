@@ -13,6 +13,7 @@ import {useAuth} from '../auth';
 import {HarnessStatus} from '../components/HarnessList';
 import {Badge, Button, Card, Loading, Modal, Notice, PageHeader, Select, TextArea, TextInput, Toggle} from '../components/ui';
 import {Icon} from '../components/icons';
+import {copyText} from '../clipboard';
 import {useApi} from '../hooks';
 import type {AccountLogin, Harness, HarnessAccount, ServerLogin} from '../types';
 
@@ -574,12 +575,7 @@ function LoginDialog({account, onClose}: {account: HarnessAccount; onClose(): vo
   }
 
   async function copy(code: string) {
-    try {
-      await navigator.clipboard.writeText(code);
-      setCopied(true);
-    } catch {
-      setCopied(false);
-    }
+    setCopied(await copyText(code));
   }
 
   return (
