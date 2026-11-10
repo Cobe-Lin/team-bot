@@ -280,6 +280,39 @@ async def update_bot(state, run, args: dict) -> str:
     return _post_bot_draft(state, run, args)
 
 
+def _self_or_owner_note(session, run) -> Bot:
+    """The bot taking the turn, if the human who started it may edit the bot.
+
+    Raises:
+        ToolError: Telling the agent who can change it instead.
+    """
+    try:
+        return _editable_bot(session, run, run.bot_id)
+    except ToolError:
+        bot = session.get(Bot, run.bot_id)
+        owner = session.get(User, bot.owner_id) if bot and bot.owner_id else None
+        who = f"所有者 {owner.display_name}" if owner else "管理员"
+        raise ToolError(
+            f"发起人不能修改这个 bot，只有{who}可以。把建议整理好，请对方转告{who}。"
+        ) from None
+
+
+@tool("get_self")
+async def get_self(state, run, args: dict) -> str:
+    """Returns the configuration of the bot taking the turn, for the bot's editors."""
+    with state.session_factory() as session:
+        bot = _self_or_owner_note(session, run)
+    return await get_bot(state, run, {"bot_id": bot.id})
+
+
+@tool("update_self")
+async def update_self(state, run, args: dict) -> str:
+    """Posts a card that updates the bot taking the turn once its editor confirms."""
+    with state.session_factory() as session:
+        bot_id = _self_or_owner_note(session, run).id
+    return _post_bot_draft(state, run, {**args, "bot_id": bot_id})
+
+
 @tool("list_my_bots")
 async def list_my_bots(state, run, args: dict) -> str:
     """Lists the bots the human who started the turn may edit."""

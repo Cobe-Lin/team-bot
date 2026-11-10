@@ -238,6 +238,13 @@ def system_prompt(
         " send_file 工具（路径相对工作目录），文件会作为附件显示在你这条回复里；"
         "不要只贴本地路径，用户打不开。"
     )
+    parts.append(
+        "## 优化自己\n用户让你改进自己时（比如「以后回复简短点」「记住我们的代码规范」"
+        "「换个模型」「加上某个 Skill」），先用 team-bot MCP 的 get_self 查看当前配置，"
+        "在原人设上修改、保留用户没提到的内容，把完整的新人设传给 update_self。"
+        "它会生成一张确认卡片，用户确认后从下一轮对话起生效；没确认前不要说已经改好了。"
+        "只有你的所有者能修改你，工具会告诉你该找谁。"
+    )
     parts.append(VISUALIZATION)
     if secrets:
         parts.append(

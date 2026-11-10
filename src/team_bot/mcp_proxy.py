@@ -108,6 +108,42 @@ async def update_bot(
 
 
 @server.tool()
+async def get_self() -> str:
+    """Shows your own configuration: persona, harness, model, effort and mounted skills.
+
+    Call it before ``update_self``. Only works when the person talking to you
+    may edit you; otherwise it says who can.
+    """
+    return await _forward("get_self", {})
+
+
+@server.tool()
+async def update_self(
+    description: str | None = None,
+    name: str | None = None,
+    harness: str | None = None,
+    model: str | None = None,
+    effort: str | None = None,
+    extension_ids: list[int] | None = None,
+    schedules: list[dict] | None = None,
+) -> str:
+    """Improves yourself: posts a card that updates your own configuration on confirm.
+
+    Use it when the user asks you to change how you work (persona, reply style,
+    rules, model, skills, recurring tasks). Read your current persona with
+    ``get_self`` first and pass the full revised ``description``, keeping what
+    the user did not ask to change. Fields left as ``None`` stay as they are;
+    ``extension_ids`` replaces the mounted list (see ``list_extensions``);
+    ``schedules`` (same shape as in ``draft_bot``) are added as new tasks.
+    Nothing changes until the user confirms the card.
+    """
+    args = {"name": name, "description": description, "harness": harness}
+    args |= {"model": model, "effort": effort, "extension_ids": extension_ids}
+    args |= {"schedules": schedules}
+    return await _forward("update_self", args)
+
+
+@server.tool()
 async def list_my_bots() -> str:
     """Lists the bots the user you are talking to may edit, with their ids."""
     return await _forward("list_my_bots", {})

@@ -2,7 +2,16 @@
 
 import json
 
-from helpers import last_reply, messages, open_dm, paste_skill, settle, tool_bot, use_fake_tool_bot
+from helpers import (
+    last_reply,
+    make_bot,
+    messages,
+    open_dm,
+    paste_skill,
+    settle,
+    tool_bot,
+    use_fake_tool_bot,
+)
 
 from team_bot.bots.presets import persona_digest, seed_system_bots
 from team_bot.models import Bot
@@ -298,3 +307,28 @@ def test_tool_bot_ships_a_default_avatar(client, alice):
     resp = client.post(f"/api/bots/{bot['id']}/avatar", files=files, headers=alice)
     assert resp.status_code == 200 and not resp.json()["avatar_url"].endswith("p")
     assert client.get(resp.json()["avatar_url"]).content == png
+
+
+def test_a_bot_drafts_changes_to_itself_for_its_owner(client, alice, bob, fake, inproc_mcp):
+    bot = make_bot(
+        client, alice, description="写代码的助手", visibility="public", allow_reference=True
+    )
+    mine = open_dm(client, alice, bot["id"])["id"]
+    assert "写代码的助手" in call(client, alice, mine, "get_self", {})
+    assert "优化自己" in fake.calls[-1].system_prompt
+
+    new = "写代码的助手。回复尽量简短。"
+    assert "已生成草稿卡片" in call(client, alice, mine, "update_self", {"description": new})
+    (card,) = drafts(client, alice, mine)
+    assert card["meta"]["data"]["bot_id"] == bot["id"]
+    resp = client.post(f"/api/drafts/{card['id']}/confirm", json={}, headers=alice)
+    assert resp.status_code == 200, resp.text
+    updated = client.get(f"/api/bots/{bot['id']}", headers=alice).json()
+    assert updated["description"] == new and updated["name"] == "Coder"
+
+    # Someone using the shared bot is pointed at its owner instead.
+    theirs = open_dm(client, bob, bot["id"])["id"]
+    reply = call(client, bob, theirs, "update_self", {"description": "hijacked"})
+    assert "所有者 Alice" in reply
+    assert "所有者 Alice" in call(client, bob, theirs, "get_self", {})
+    assert drafts(client, bob, theirs) == []
