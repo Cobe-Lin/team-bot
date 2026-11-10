@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, ForeignKey, Integer, LargeBinary, String, Text
+from sqlalchemy import JSON, Boolean, ForeignKey, Integer, LargeBinary, String, Text, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from team_bot.db import Base, UtcDateTime, utcnow
@@ -24,6 +24,8 @@ class Bot(Base):
         encrypted_smtp: Optional own SMTP config (encrypted JSON).
         visibility: ``private`` or ``public``.
         allow_reference: Whether others may add this bot to chats as-is.
+        allow_edit: Whether other users may edit the persona, runtime and
+            mounted skills of this public bot.
         forked_from_id: Bot this one was copied from.
         system_kind: Key of a preset system bot (``bot_creator``, ...).
         danger_config: ``{"disabled": [rule ids], "extra": [rules]}`` overrides.
@@ -54,6 +56,7 @@ class Bot(Base):
     encrypted_smtp: Mapped[bytes | None] = mapped_column(LargeBinary, default=None)
     visibility: Mapped[str] = mapped_column(String(16), default="private")
     allow_reference: Mapped[bool] = mapped_column(Boolean, default=False)
+    allow_edit: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     forked_from_id: Mapped[int | None] = mapped_column(
         ForeignKey("bots.id", ondelete="SET NULL"), default=None
     )

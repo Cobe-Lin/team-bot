@@ -433,3 +433,35 @@ def test_admin_edits_system_bot_and_resets(client, alice, bob):
     assert client.get(url, headers=bob).json()["name"] == "造物主"
     reset = client.post(f"{url}/reset", headers=alice).json()
     assert reset["name"] == bot["name"] and reset["description"] == bot["description"]
+
+
+def test_others_edit_shared_fields_of_a_public_bot_that_allows_it(client, alice, bob):
+    bot = make_bot(client, alice, api_key="sk-1", allow_edit=True)
+    assert bot["allow_edit"] is False  # private bots cannot be opened for editing
+    url = f"/api/bots/{bot['id']}"
+    assert (
+        client.patch(url, json={"visibility": "public"}, headers=alice).json()["can_edit"] is True
+    )
+    view = client.get(url, headers=bob).json()
+    assert view["can_edit"] is False
+    assert client.patch(url, json={"description": "x"}, headers=bob).status_code == 403
+
+    resp = client.patch(url, json={"allow_edit": True}, headers=alice)
+    assert resp.json()["allow_edit"] is True
+    assert client.get(url, headers=bob).json()["can_edit"] is True
+    resp = client.patch(url, json={"description": "改过的人设", "effort": "high"}, headers=bob)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["description"] == "改过的人设"
+    assert resp.json()["has_api_key"] is None  # still masked for the editor
+
+    for owner_only in ({"api_key": ""}, {"allow_edit": False}, {"danger_config": {}}):
+        resp = client.patch(url, json=owner_only, headers=bob)
+        assert resp.status_code == 422 and "owner_only_fields" in resp.text, owner_only
+    private = paste_skill(client, bob)
+    resp = client.patch(url, json={"extension_ids": [private["id"]]}, headers=bob)
+    assert resp.status_code == 422 and "extension_not_public" in resp.text
+    assert client.delete(url, headers=bob).status_code == 403
+
+    # Making the bot private again closes it for others.
+    client.patch(url, json={"visibility": "private"}, headers=alice)
+    assert client.get(url, headers=alice).json()["allow_edit"] is False

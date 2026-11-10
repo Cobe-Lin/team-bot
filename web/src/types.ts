@@ -171,6 +171,7 @@ export interface Bot {
   effort: string | null;
   visibility: 'private' | 'public';
   allow_reference: boolean;
+  allow_edit: boolean;
   forked_from_id: number | null;
   system_kind: string | null;
   is_owner: boolean;
