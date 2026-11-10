@@ -118,7 +118,7 @@
 
 /* Markdown typography (bot replies, SKILL.md previews). OpenUI blocks bring their own styles. */
 .md {
-  @apply text-sm leading-relaxed break-words;
+  @apply text-[15px] leading-relaxed break-words;
 }
 .md > * + * {
   @apply mt-2;
@@ -142,7 +142,7 @@
   @apply text-slate-900 underline underline-offset-2;
 }
 .md code:not(.openui-block *) {
-  @apply rounded bg-slate-100 px-1 py-0.5 font-mono text-[0.85em];
+  @apply rounded bg-slate-200/70 px-1 py-0.5 font-mono text-[0.85em];
 }
 .md pre:not(.openui-block *) {
   @apply overflow-x-auto rounded-xl border border-slate-200 bg-neutral-950 p-3 text-neutral-100;
@@ -151,14 +151,14 @@
   @apply bg-transparent p-0 text-inherit;
 }
 .md blockquote:not(.openui-block *) {
-  @apply border-l-4 border-slate-200 pl-3 text-slate-600;
+  @apply border-l-4 border-slate-300 pl-3 text-slate-600;
 }
 .md table:not(.openui-block *) {
   @apply block overflow-x-auto border-collapse text-xs;
 }
 .md th:not(.openui-block *),
 .md td:not(.openui-block *) {
-  @apply border border-slate-200 px-2 py-1;
+  @apply border border-slate-300 px-2 py-1;
 }
 
 /* Briefly highlights a message reached from a quote. */

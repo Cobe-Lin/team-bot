@@ -41,7 +41,7 @@ export function Button({
 }
 
 const CONTROL =
-  'block w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-slate-400 focus:ring-2 focus:ring-slate-200 sm:text-sm';
+  'block w-full rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 text-base text-slate-900 outline-none transition placeholder:text-slate-500 focus:border-slate-400 focus:bg-white focus:ring-2 focus:ring-slate-200 sm:text-sm';
 
 /** Label + control wrapper with optional hint. */
 function Labeled({label, hint, id, children}: {label: string; hint?: ReactNode; id: string; children: ReactNode}) {

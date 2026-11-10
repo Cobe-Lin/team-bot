@@ -109,6 +109,7 @@ function ChatList({activeId, extraActions}: {activeId: number | null; extraActio
   const own = useApi<Chat[]>(shared ? null : '/api/chats');
   const chats = shared?.chats ?? own;
   const [picking, setPicking] = useState(false);
+  const [query, setQuery] = useState('');
   const {reload} = chats;
   useRealtime((e) => {
     if (shared) return;
@@ -118,10 +119,15 @@ function ChatList({activeId, extraActions}: {activeId: number | null; extraActio
     if (activeId !== null) reload();
   }, [activeId, reload]);
 
+  const q = query.trim().toLowerCase();
+  const shown = q
+    ? chats.data?.filter((c) => [c.title, c.last_message, c.project_name].some((t) => t?.toLowerCase().includes(q)))
+    : chats.data;
+
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
-        <h1 className="text-base font-semibold">聊天</h1>
+      <div className="flex items-center justify-between gap-2 px-4 pt-3 pb-2">
+        <h1 className="text-lg font-semibold">聊天</h1>
         <div className="flex items-center gap-1">
           {extraActions}
           <Button size="sm" variant="primary" onClick={() => setPicking(true)}>
@@ -130,7 +136,20 @@ function ChatList({activeId, extraActions}: {activeId: number | null; extraActio
           </Button>
         </div>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      {Boolean(chats.data?.length) && (
+        <label className="mx-3 mb-2 flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 text-slate-500 focus-within:border-slate-300 focus-within:bg-white">
+          <Icon name="search" size={18} />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="搜索会话"
+            aria-label="搜索会话"
+            className="min-w-0 flex-1 bg-transparent text-base text-slate-900 outline-none placeholder:text-slate-500 sm:text-[15px]"
+          />
+        </label>
+      )}
+      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
         <Notice tone="error">{chats.error}</Notice>
         {!chats.data ? (
           <Loading />
@@ -138,20 +157,23 @@ function ChatList({activeId, extraActions}: {activeId: number | null; extraActio
           <div className="p-4">
             <EmptyState title="还没有会话">点右上角「私聊」开始和 Bot 对话。</EmptyState>
           </div>
+        ) : shown?.length === 0 ? (
+          <p className="px-3 py-6 text-center text-sm text-slate-500">没有匹配「{query.trim()}」的会话</p>
         ) : (
-          <ul>
-            {chats.data.map((c) => (
+          <ul className="space-y-0.5">
+            {shown?.map((c) => (
               <li key={c.id}>
                 <Link
                   to={`/chats/${c.id}`}
-                  className={`flex cursor-pointer items-center gap-3 px-4 py-3 transition-colors ${
-                    c.id === activeId ? 'bg-indigo-50' : 'hover:bg-slate-50'
+                  aria-current={c.id === activeId ? 'page' : undefined}
+                  className={`flex cursor-pointer items-center gap-3 rounded-2xl px-2.5 py-2.5 transition-colors ${
+                    c.id === activeId ? 'bg-slate-200/70' : 'hover:bg-slate-100'
                   }`}
                 >
-                  <ChatAvatar chat={c} />
+                  <ChatAvatar chat={c} size={44} />
                   <span className="min-w-0 flex-1">
                     <span className="flex items-baseline justify-between gap-2">
-                      <span className="truncate text-sm font-medium text-slate-900">
+                      <span className="truncate text-[15px] text-slate-900">
                         {c.title}
                         {c.kind === 'group' && c.project_name && (
                           <span className="ml-1.5 text-xs font-normal text-slate-500">{c.project_name}</span>
@@ -159,15 +181,15 @@ function ChatList({activeId, extraActions}: {activeId: number | null; extraActio
                       </span>
                       <span className="shrink-0 text-xs text-slate-500">{shortTime(c.updated_at)}</span>
                     </span>
-                    <span className="flex items-center justify-between gap-2">
+                    <span className="mt-0.5 flex items-center justify-between gap-2">
                       {c.busy ? (
-                        <span className="inline-flex min-w-0 items-center gap-1.5 text-xs text-indigo-700">
+                        <span className="inline-flex min-w-0 items-center gap-1.5 text-sm text-slate-700">
                           <Spinner className="size-3" />
                           <span className="truncate">正在回复…</span>
                         </span>
                       ) : (
                         <span
-                          className={`truncate text-xs ${c.unread > 0 && c.id !== activeId ? 'font-medium text-slate-800' : 'text-slate-500'}`}
+                          className={`truncate text-sm ${c.unread > 0 && c.id !== activeId ? 'font-medium text-slate-800' : 'text-slate-500'}`}
                         >
                           {c.last_message || ' '}
                         </span>
@@ -259,7 +281,7 @@ export function excerpt(msg: Pick<ChatMessage, 'content' | 'meta'>, max = 200): 
 const JumpToMessage = createContext<(id: number) => Promise<boolean>>(async () => false);
 
 /** The quoted message shown inside the quoting bubble; jumps to the original. */
-function QuoteBlock({quote}: {quote: QuoteRef}) {
+function QuoteBlock({quote, inverted = false}: {quote: QuoteRef; inverted?: boolean}) {
   const jumpTo = useContext(JumpToMessage);
   const [missing, setMissing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -280,14 +302,18 @@ function QuoteBlock({quote}: {quote: QuoteRef}) {
       disabled={busy}
       aria-busy={busy}
       aria-label={`查看 ${quote.sender_name} 的原消息`}
-      className="mb-1.5 block w-full max-w-full cursor-pointer border-l-2 border-slate-300 pl-2 text-left text-xs text-slate-600 hover:border-indigo-400 hover:text-slate-800"
+      className={`mb-1.5 block w-full max-w-full cursor-pointer border-l-2 pl-2 text-left text-xs ${
+        inverted
+          ? 'border-white/40 text-white/80 hover:border-white/70 hover:text-white'
+          : 'border-slate-300 text-slate-600 hover:border-slate-500 hover:text-slate-800'
+      }`}
     >
       <span className="line-clamp-2 break-words">
         <span className="font-medium">{quote.sender_name}：</span>
         {quote.excerpt}
       </span>
       {missing && (
-        <span role="status" className="mt-0.5 block text-slate-500">
+        <span role="status" className={`mt-0.5 block ${inverted ? 'text-white/80' : 'text-slate-500'}`}>
           原消息已不在此会话中
         </span>
       )}
@@ -310,6 +336,7 @@ export function MessageItem({
   onSelect,
   selecting = false,
   selected = false,
+  showSender = true,
 }: {
   msg: ChatMessage;
   mine: boolean;
@@ -321,10 +348,12 @@ export function MessageItem({
   /** Selection mode: rows toggle on click and hover actions are hidden. */
   selecting?: boolean;
   selected?: boolean;
+  /** Shows the bot's avatar and name; off in a one-on-one chat, where the header says who it is. */
+  showSender?: boolean;
 }) {
   const {token} = useAuth();
   if (msg.kind === 'system') {
-    return <p className="py-1 text-center text-xs text-slate-500">{msg.content}</p>;
+    return <p className="py-3 text-center text-sm text-slate-500">{msg.content}</p>;
   }
   if (msg.kind !== 'text') {
     return <div className="py-1">{renderCard ? renderCard(msg) : <MessageCard msg={msg} />}</div>;
@@ -365,9 +394,10 @@ export function MessageItem({
   const row = (
     <div
       id={`msg-${msg.id}`}
-      className={`group flex min-w-0 flex-1 gap-2.5 rounded-lg py-1.5 transition-colors ${mine ? 'flex-row-reverse' : ''} ${selecting ? 'pointer-events-none' : ''}`}
+      className={`group flex min-w-0 flex-1 gap-2.5 rounded-lg py-1 transition-colors ${mine ? 'flex-row-reverse' : ''} ${selecting ? 'pointer-events-none' : ''}`}
     >
       {!mine &&
+        showSender &&
         (avatar ? (
           <BotAvatar bot={{avatar_url: avatar, name: msg.sender_name}} size={32} />
         ) : (
@@ -378,20 +408,26 @@ export function MessageItem({
       >
         {!mine &&
           (wide ? (
-            <div className="flex w-full items-center justify-between gap-2">
-              <span className="mb-0.5 text-xs text-slate-500">{msg.sender_name}</span>
+            <div className={`flex w-full items-center gap-2 ${showSender ? 'justify-between' : 'justify-end'}`}>
+              {showSender && <span className="mb-0.5 text-xs text-slate-500">{msg.sender_name}</span>}
               <div className="-my-1 flex">{actions}</div>
             </div>
           ) : (
-            <span className="mb-0.5 text-xs text-slate-500">{msg.sender_name}</span>
+            showSender && <span className="mb-1 ml-1 text-xs text-slate-500">{msg.sender_name}</span>
           ))}
         <div
-          className={`min-w-0 max-w-full text-slate-900 ${wide ? 'w-full ' : ''}${mine ? 'rounded-3xl rounded-br-md bg-slate-100 px-4 py-2.5' : 'py-0.5'}`}
+          className={`min-w-0 max-w-full rounded-3xl ${
+            wide
+              ? 'w-full text-slate-900'
+              : mine
+                ? 'bg-slate-900 px-4 py-2.5 text-white'
+                : 'bg-slate-100 px-4 py-2.5 text-slate-900'
+          }`}
         >
-          {msg.meta.quote && <QuoteBlock quote={msg.meta.quote} />}
+          {msg.meta.quote && <QuoteBlock quote={msg.meta.quote} inverted={mine} />}
           {!mine && <RunTrace msg={msg} />}
           {mine ? (
-            <p className="whitespace-pre-wrap break-words text-sm">{msg.content}</p>
+            <p className="whitespace-pre-wrap break-words text-[15px] leading-relaxed">{msg.content}</p>
           ) : msg.content ? (
             <>
               <Markdown streaming={streaming}>{msg.content}</Markdown>
@@ -534,7 +570,7 @@ export function Composer({
 
   return (
     <div className="px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-      <div className="mx-auto max-w-3xl rounded-3xl border border-slate-200 bg-white px-2 pt-2 pb-1.5 shadow-sm transition focus-within:border-slate-300">
+      <div className="mx-auto max-w-3xl rounded-[28px] border border-slate-200 bg-white p-2 transition focus-within:border-slate-300 focus-within:shadow-sm">
       {error && (
         <p role="alert" className="mb-1 text-xs text-red-700">
           {error}
@@ -574,16 +610,16 @@ export function Composer({
           ))}
         </ul>
       )}
-      <div className="flex items-end gap-1.5">
+      <div className="flex items-end gap-2">
         <input ref={fileInput} type="file" multiple hidden onChange={(e) => upload(e.target.files)} />
         <button
           type="button"
           aria-label="添加附件"
           disabled={uploading}
           onClick={() => fileInput.current?.click()}
-          className="cursor-pointer rounded-full p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:cursor-wait"
+          className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-slate-100 text-slate-600 transition-colors hover:bg-slate-200 hover:text-slate-900 disabled:cursor-wait"
         >
-          <Icon name="clip" />
+          <Icon name="plus" />
         </button>
         <textarea
           ref={area}
@@ -593,14 +629,14 @@ export function Composer({
           onKeyDown={onKey}
           placeholder={placeholder}
           aria-label="消息"
-          className="max-h-[200px] min-h-[40px] flex-1 resize-none bg-transparent px-1 py-2 text-base outline-none placeholder:text-slate-400 sm:text-sm"
+          className="max-h-[200px] min-h-[40px] flex-1 resize-none bg-transparent px-1 py-2 text-base outline-none placeholder:text-slate-500 sm:text-[15px]"
         />
         {busy && (
           <button
             type="button"
             aria-label="停止"
             onClick={onStop}
-            className="cursor-pointer rounded-full border border-slate-300 p-2 text-slate-700 hover:bg-slate-100"
+            className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full border border-slate-300 text-slate-700 transition-colors hover:bg-slate-100"
           >
             <Icon name="stop" />
           </button>
@@ -610,7 +646,7 @@ export function Composer({
           aria-label="发送"
           onClick={send}
           disabled={(!text.trim() && files.length === 0) || uploading}
-          className="cursor-pointer rounded-full bg-indigo-600 p-2 text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-30"
+          className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-slate-900 text-white transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500"
         >
           <Icon name="send" />
         </button>
@@ -740,6 +776,7 @@ export function MessageList({
   renderCard,
   onQuote,
   onLoadThrough,
+  showSender = true,
 }: {
   /** Chat the messages belong to; enables picking messages for a share link. */
   chatId?: number;
@@ -751,6 +788,8 @@ export function MessageList({
   onQuote?(msg: ChatMessage): void;
   /** Loads older messages until the given one is present; see `useChatStream`. */
   onLoadThrough?(id: number): Promise<boolean>;
+  /** Shows bot avatars and names next to replies; see `MessageItem`. */
+  showSender?: boolean;
 }) {
   const {user} = useAuth();
   const box = useRef<HTMLDivElement>(null);
@@ -808,7 +847,7 @@ export function MessageList({
         const el = e.currentTarget;
         stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
       }}
-      className="min-h-0 flex-1 overflow-y-auto bg-slate-50 px-3 py-3 sm:px-5"
+      className="min-h-0 flex-1 overflow-y-auto bg-white px-3 py-4 sm:px-6"
     >
       {hasMore && (
         <div className="mb-2 text-center">
@@ -829,6 +868,7 @@ export function MessageList({
           onSelect={chatId === undefined ? undefined : toggle}
           selecting={selecting}
           selected={selected?.includes(m.id) ?? false}
+          showSender={showSender}
         />
       ))}
     </div>
@@ -876,14 +916,14 @@ export function ChatHeader({
   if (connected) seen.current = true;
   return (
     <>
-    <div className="flex items-center gap-2 border-b border-slate-200 bg-white px-2 py-2 sm:px-4">
+    <div className="flex items-center gap-2.5 border-b border-slate-200 bg-white px-2 py-2.5 sm:px-5">
       <Link to="/chats" aria-label="返回会话列表" className="cursor-pointer rounded-md p-2 text-slate-600 hover:bg-slate-100 md:hidden">
         <Icon name="back" />
       </Link>
-      <ChatAvatar chat={chat} size={36} />
+      <ChatAvatar chat={chat} size={32} />
       <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-semibold">{chat.title}</p>
-        <p className={`flex items-center gap-1.5 truncate text-xs ${working.length > 0 ? 'text-indigo-700' : 'text-slate-500'}`}>
+        <p className="truncate text-base font-medium leading-tight">{chat.title}</p>
+        <p className={`flex items-center gap-1.5 truncate text-xs ${working.length > 0 ? 'text-slate-700' : 'text-slate-500'}`}>
           {working.length > 0 && <Spinner className="size-3" />}
           {working.length > 0
             ? `${working.map((m) => m.name).join('、')} 正在工作…`
@@ -947,6 +987,7 @@ function DmView({chat}: {chat: ChatDetail}) {
           onLoadThrough={stream.loadThrough}
           avatars={avatars}
           onQuote={setQuote}
+          showSender={false}
         />
       ) : (
         <div className="flex-1">
@@ -1011,11 +1052,11 @@ export function ChatsPage({
   return (
     <div className="flex h-full">
       <section
-        className={`w-full shrink-0 border-r border-slate-200 bg-white md:w-80 ${chatId !== null ? 'hidden md:block' : ''}`}
+        className={`w-full shrink-0 border-r border-slate-200 bg-slate-50 md:w-72 lg:w-80 ${chatId !== null ? 'hidden md:block' : ''}`}
       >
         <ChatList activeId={chatId} extraActions={listActions} />
       </section>
-      <section className={`min-w-0 flex-1 ${chatId === null ? 'hidden md:block' : ''}`}>
+      <section className={`min-w-0 flex-1 bg-white ${chatId === null ? 'hidden md:block' : ''}`}>
         {chatId === null ? (
           <div className="flex h-full items-center justify-center p-6 text-sm text-slate-500">选择一个会话开始聊天</div>
         ) : (

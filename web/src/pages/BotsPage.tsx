@@ -112,7 +112,7 @@ export function BotsPage() {
           placeholder="搜索名称或描述"
           value={q}
           onChange={(e) => setQ(e.target.value)}
-          className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-base outline-none focus:border-indigo-500 sm:max-w-xs sm:text-sm"
+          className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 text-base outline-none placeholder:text-slate-500 focus:border-slate-400 focus:bg-white sm:max-w-xs sm:text-sm"
         />
       </div>
       <Notice tone="error">{error ?? bots.error}</Notice>
@@ -148,7 +148,9 @@ export function BotsPage() {
                     <Badge>私有</Badge>
                   )}
                 </div>
-                <p className="mt-2 line-clamp-3 flex-1 text-sm text-slate-600">{bot.description || '暂无描述'}</p>
+                <div className="mt-2 flex-1">
+                  <p className="line-clamp-3 text-sm text-slate-600">{bot.description || '暂无描述'}</p>
+                </div>
                 {bot.extensions.length > 0 && (
                   <div className="mt-2 flex flex-wrap gap-1">
                     {bot.extensions.map((e) => (

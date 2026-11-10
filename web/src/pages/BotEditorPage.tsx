@@ -286,7 +286,7 @@ function KindPicker({
               autoFocus
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-base outline-none focus:border-slate-400 focus:ring-2 focus:ring-slate-200 sm:text-sm"
+              className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 text-base outline-none placeholder:text-slate-500 focus:border-slate-400 focus:bg-white focus:ring-2 focus:ring-slate-200 sm:text-sm"
             />
             <Button
               size="sm"

@@ -163,7 +163,7 @@ export function ExtensionsPage() {
           aria-label="分类"
           value={category}
           onChange={(e) => setCategory(e.target.value)}
-          className="cursor-pointer rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm"
+          className="cursor-pointer rounded-xl border border-slate-200 bg-slate-100 px-2 py-2 text-sm"
         >
           <option value="">全部分类</option>
           {categories.data?.map((c) => (
@@ -176,7 +176,7 @@ export function ExtensionsPage() {
           placeholder="搜索名称或描述"
           value={q}
           onChange={(e) => setQ(e.target.value)}
-          className="min-w-0 flex-1 basis-40 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+          className="min-w-0 flex-1 basis-40 rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 text-base placeholder:text-slate-500 outline-none focus:border-slate-400 focus:bg-white sm:text-sm"
         />
       </div>
       <Notice tone="error">{error ?? skillBot.error ?? extensions.error}</Notice>
