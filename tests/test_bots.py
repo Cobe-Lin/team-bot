@@ -327,6 +327,8 @@ def test_known_acp_agents_include_kimi_deepseek_zcode_codebuddy(monkeypatch, tmp
 
     monkeypatch.setattr(acp.shutil, "which", lambda b: f"/bin/{b}")
     monkeypatch.delenv("ZCODE_BIN", raising=False)
+    monkeypatch.setattr(acp, "ZCODE_BUNDLED", tmp_path / "missing.cjs")
+    monkeypatch.setattr(acp.zcode_cli, "HOME", tmp_path / "none")
     drivers = {d.name: d for d in acp.known_acp_drivers()}
     assert drivers["kimi"].argv == ["kimi", "acp"]
     assert drivers["deepseek"].argv == ["dsh", "acp"]
@@ -360,6 +362,10 @@ def test_zcode_falls_back_to_the_desktop_app_cli(monkeypatch, tmp_path):
     (server / "glm").mkdir(parents=True)
     (server / "glm" / "zcode.cjs").write_text("")
     monkeypatch.setattr(acp.zcode_cli, "HOME", server)
+    assert acp.zcode_driver().env["ZCODE_BIN"] == str(server / "glm" / "zcode.cjs")
+
+    # A ``zcode`` launcher on PATH must not hide the unpacked CLI from the bridge.
+    monkeypatch.setattr(acp.shutil, "which", lambda b: f"/bin/{b}")
     assert acp.zcode_driver().env["ZCODE_BIN"] == str(server / "glm" / "zcode.cjs")
 
 

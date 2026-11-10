@@ -82,18 +82,20 @@ _INIT_PARAMS = {
 def find_zcode_cli() -> str | None:
     """The ZCode CLI the bridge should use, found the way the bridge does.
 
-    Order: ``ZCODE_BIN``, ``zcode`` on PATH, the CLI inside ZCode.app, then
-    the one team-bot unpacks on Linux servers (see :mod:`zcode_cli`).
+    Order: ``ZCODE_BIN``, the CLI inside ZCode.app, the one team-bot unpacks
+    on Linux servers (see :mod:`zcode_cli`), then ``zcode`` on PATH. A known
+    ``zcode.cjs`` wins over PATH because a ``zcode`` launcher script hides
+    where the CLI lives, and the bridge needs the ``provider`` table next to
+    it to use Coding Plan API keys ("provider table has no bigmodel Coding
+    Plan" otherwise).
     """
     custom = os.environ.get("ZCODE_BIN", "").strip()
     if custom:
         return custom
-    if shutil.which("zcode"):
-        return "zcode"
     for path in (ZCODE_BUNDLED, zcode_cli.cli_path()):
         if path.is_file():
             return str(path)
-    return None
+    return "zcode" if shutil.which("zcode") else None
 
 
 def _zcode_version_cmd(cli: str | None) -> str:
