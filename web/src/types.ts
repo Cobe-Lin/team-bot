@@ -480,3 +480,10 @@ export interface AccountLogin {
   code: string | null;
   message: string;
 }
+
+/** A verified colleague, as listed by `GET /api/users` for invitations. */
+export interface DirectoryUser {
+  id: number;
+  email: string;
+  display_name: string;
+}

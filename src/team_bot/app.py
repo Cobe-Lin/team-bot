@@ -15,7 +15,7 @@ from team_bot import __version__, logredact
 from team_bot.accounts.cli import Logins
 from team_bot.accounts.routes import router as accounts_router
 from team_bot.auth.ratelimit import LoginLimiter
-from team_bot.auth.routes import admin_router
+from team_bot.auth.routes import admin_router, users_router
 from team_bot.auth.routes import router as auth_router
 from team_bot.auth.security import TokenService, load_secret_key
 from team_bot.bots.avatar import generate_image
@@ -143,6 +143,7 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
         auth_router,
         accounts_router,
         admin_router,
+        users_router,
         instance_router,
         extensions_router,
         skill_jobs_router,

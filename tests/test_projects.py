@@ -422,3 +422,37 @@ def test_quote_hands_the_quoted_message_to_the_bot(client, alice, bob, fake):
         f"/api/chats/{gid}/messages", json={"content": "x", "quote_id": 99999}, headers=alice
     )
     assert resp.status_code == 422
+
+
+def test_group_members_can_be_picked_from_the_user_directory(client, mailer, alice, bob):
+    assert client.get("/api/users").status_code == 401
+    carol = client.post(
+        "/api/auth/register",
+        json={"email": "carol@x.com", "password": "password1", "display_name": "Carol"},
+    )
+    users = client.get("/api/users", headers=alice).json()
+    names = [u["display_name"] for u in users]
+    assert "Alice" in names and "Bob" in names
+    assert carol.json()["verification_required"]
+    assert "Carol" not in names
+    assert set(users[0]) == {"id", "email", "display_name"}
+    bob_id = next(u["id"] for u in users if u["email"] == "bob@x.com")
+
+    project = make_project(client, alice)
+    chat = make_group(client, alice, project["id"], user_ids=[bob_id, bob_id])
+    assert [m["user_id"] for m in chat["members"] if m["user_id"]].count(bob_id) == 1
+    assert client.get(f"/api/chats/{chat['id']}", headers=bob).status_code == 200
+
+    other = make_group(client, alice, project["id"], title="two")
+    url = f"/api/chats/{other['id']}/members"
+    assert client.post(url, json={"user_id": 9999}, headers=alice).status_code == 404
+    assert client.post(url, json={"user_id": bob_id}, headers=alice).status_code == 201
+    resp = client.post(url, json={"user_id": bob_id}, headers=alice)
+    assert resp.status_code == 409
+    assert client.get(f"/api/chats/{other['id']}", headers=bob).status_code == 200
+    resp = client.post(
+        "/api/chats",
+        json={"kind": "group", "project_id": project["id"], "user_ids": [9999]},
+        headers=alice,
+    )
+    assert resp.status_code == 404

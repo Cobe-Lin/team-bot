@@ -66,6 +66,7 @@ class ChatIn(BaseModel):
     title: str = Field(default="", max_length=120)
     bot_ids: list[int] = Field(default_factory=list, max_length=20)
     emails: list[str] = Field(default_factory=list, max_length=50)
+    user_ids: list[int] = Field(default_factory=list, max_length=50)
 
 
 class ChatPatch(BaseModel):
@@ -75,9 +76,10 @@ class ChatPatch(BaseModel):
 
 
 class MemberIn(BaseModel):
-    """Adds a bot (by id) or a human (by email) to a group."""
+    """Adds a bot (by id) or a human (by user id or email) to a group."""
 
     bot_id: int | None = None
+    user_id: int | None = None
     email: str | None = Field(default=None, max_length=320)
 
 
@@ -305,12 +307,20 @@ def _user_by_email(session: Session, email: str) -> User:
     return found
 
 
+def _user_by_id(session: Session, user_id: int) -> User:
+    found = session.get(User, user_id)
+    if found is None or not found.is_verified:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="user_not_found")
+    return found
+
+
 def _create_group(body: ChatIn, request: Request, session: Session, user: User) -> ChatDetail:
     if body.project_id is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="project_required")
     project = get_accessible_project(session, body.project_id, user)
     bots = [_usable_bot(session, bid, user) for bid in dict.fromkeys(body.bot_ids)]
     humans = [_user_by_email(session, e) for e in dict.fromkeys(body.emails)]
+    humans += [_user_by_id(session, uid) for uid in dict.fromkeys(body.user_ids)]
     title = body.title.strip() or project.name
     chat = Chat(kind="group", title=title, project_id=project.id, created_by=user.id)
     session.add(chat)
@@ -369,8 +379,12 @@ def add_member(
         )
         name = bot.name
         member = ChatMember(chat_id=chat.id, bot_id=bot.id, added_by=user.id)
-    elif body.email:
-        human = _user_by_email(session, body.email)
+    elif body.user_id is not None or body.email:
+        human = (
+            _user_by_id(session, body.user_id)
+            if body.user_id is not None
+            else _user_by_email(session, body.email or "")
+        )
         exists = select(ChatMember).where(
             ChatMember.chat_id == chat.id, ChatMember.user_id == human.id
         )
