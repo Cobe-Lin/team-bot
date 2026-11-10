@@ -36,12 +36,13 @@ def test_create_masks_and_encrypts(client, settings, alice):
     var = resp.json()
     assert var["sensitive"] is True  # guessed from name
     assert var["masked_value"] == "••••••"
-    assert "hunter2" not in resp.text
+    assert "hunter2" not in resp.text and var["value"] is None
 
     plain = client.post(
         "/api/env-vars", json={"name": "REGION", "value": "us-east-1a"}, headers=alice
     ).json()
     assert plain["sensitive"] is False and plain["masked_value"] == "••••••1a"
+    assert plain["value"] == "us-east-1a"  # non-sensitive values are shown to the owner
 
     with Session(make_engine(settings.resolved_database_url)) as s:
         stored = s.get(EnvVar, var["id"])
@@ -69,6 +70,8 @@ def test_update_delete_and_isolation(client, alice, bob):
         headers=alice,
     )
     assert resp.json()["masked_value"] == "••••••ij"
+    hidden = client.patch(f"/api/env-vars/{var['id']}", json={"sensitive": True}, headers=alice)
+    assert hidden.json()["value"] is None and "abcdefghij" not in hidden.text
     assert client.delete(f"/api/env-vars/{var['id']}", headers=alice).status_code == 204
     assert client.get("/api/env-vars", headers=alice).json() == []
 

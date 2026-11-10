@@ -20,12 +20,10 @@ export function looksSensitive(name: string): boolean {
   return SENSITIVE_HINT.test(name);
 }
 
-/** Masks a value for the import preview; only non-sensitive values keep their edges. */
+/** The import preview: sensitive values are hidden, others shown as is. */
 function mask(value: string, sensitive: boolean): string {
   if (!value) return '(空)';
-  if (sensitive) return '••••••';
-  if (value.length <= 6) return '•'.repeat(value.length);
-  return `${value.slice(0, 2)}${'•'.repeat(Math.min(8, value.length - 4))}${value.slice(-2)}`;
+  return sensitive ? '••••••' : value;
 }
 
 type Section = {group: string; vars: EnvVar[]};
@@ -225,7 +223,13 @@ function VarSections({vars, onEdit, onRemove}: {vars: EnvVar[]; onEdit(v: EnvVar
                 {sec.vars.map((v) => (
                   <li key={v.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3">
                     <code className="break-all font-mono text-sm font-semibold text-slate-900">{v.name}</code>
-                    <span className="font-mono text-sm text-slate-500">{v.masked_value}</span>
+                    {v.value === null ? (
+                      <span className="font-mono text-sm text-slate-500">{v.masked_value}</span>
+                    ) : (
+                      <span className="max-w-full truncate font-mono text-sm text-slate-700 sm:max-w-md" title={v.value}>
+                        {v.value || '(空)'}
+                      </span>
+                    )}
                     {v.sensitive && <Badge tone="red">敏感</Badge>}
                     <span className="min-w-0 flex-1 truncate text-sm text-slate-600">{v.description}</span>
                     <span className="flex gap-1">
@@ -323,7 +327,7 @@ function GroupInput({value, onChange, vars, scope, id}: {value: string; onChange
   );
 }
 
-/** Create or update form; the existing value is never shown. */
+/** Create or update form; only a non-sensitive variable's value is prefilled. */
 function EnvVarEditor({
   initial,
   projects,
@@ -340,7 +344,7 @@ function EnvVarEditor({
   const {authed} = useAuth();
   const isNew = initial.id === undefined;
   const [name, setName] = useState(initial.name ?? '');
-  const [value, setValue] = useState('');
+  const [value, setValue] = useState(initial.value ?? '');
   const [sensitive, setSensitive] = useState(initial.sensitive ?? false);
   const [touchedSensitive, setTouchedSensitive] = useState(!isNew);
   const [description, setDescription] = useState(initial.description ?? '');
@@ -363,7 +367,7 @@ function EnvVarEditor({
       } else {
         await authed(`/api/env-vars/${initial.id}`, {
           method: 'PATCH',
-          body: {sensitive, description, group, ...(value ? {value} : {})},
+          body: {sensitive, description, group, ...(value && value !== initial.value ? {value} : {})},
         });
       }
       onSaved();
@@ -389,7 +393,7 @@ function EnvVarEditor({
         )}
         <TextInput
           label="值"
-          type="password"
+          type={sensitive ? 'password' : 'text'}
           autoComplete="off"
           required={isNew}
           placeholder={isNew ? '' : '留空则保持不变'}

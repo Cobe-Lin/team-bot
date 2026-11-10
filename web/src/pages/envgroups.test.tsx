@@ -13,6 +13,7 @@ const envVar = (id: number, name: string, group = '', sensitive = false): EnvVar
   sensitive,
   description: '',
   masked_value: '••••',
+  value: sensitive ? null : `${name.toLowerCase()}-value`,
   scope: 'user',
   project_id: null,
   created_at: '2026-11-09T00:00:00Z',
@@ -31,6 +32,9 @@ test('bulk paste previews, flags existing names and imports into a group', async
   // The list is folded by group.
   expect(await screen.findByRole('button', {name: /订单库-生产/})).toBeInTheDocument();
   expect(screen.getByRole('button', {name: /未分组/})).toBeInTheDocument();
+  // Plain variables show their value; sensitive ones stay masked.
+  expect(screen.getByText('db_host-value')).toBeInTheDocument();
+  expect(screen.queryByText('github_token-value')).not.toBeInTheDocument();
 
   await userEvent.click(screen.getByRole('button', {name: '批量粘贴'}));
   const dialog = await screen.findByRole('dialog');

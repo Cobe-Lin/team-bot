@@ -115,6 +115,8 @@ export interface EnvVar {
   /** Group name, '' for none; groups are per scope and bindable as a whole. */
   group: string;
   masked_value: string;
+  /** Plain value for non-sensitive variables; null when sensitive. */
+  value: string | null;
   created_at: string;
   updated_at: string;
 }
