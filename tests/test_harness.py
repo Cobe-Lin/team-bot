@@ -142,6 +142,12 @@ async def test_acp_session_catalog_and_selection(tmp_path):
     req = TurnRequest("hi", str(tmp_path), model="not-offered")
     events = await collect(drv.run(req, allow([]), TurnControl()))
     assert events[-1].text.endswith("cfg=m-a/low;mode=build")
+    # An agent without a current model gets the first offered one, since
+    # ZCode refuses to run otherwise ("Select a model before continuing").
+    for model in (None, "not-offered"):
+        req = TurnRequest("hi", str(tmp_path), model=model, env={"FAKE_NO_MODEL": "1"})
+        events = await collect(drv.run(req, allow([]), TurnControl()))
+        assert events[-1].text.endswith("cfg=m-a/low;mode=build"), events[-1]
 
 
 def test_parse_session_catalog_legacy_models():

@@ -4,7 +4,8 @@ import json
 import os
 import sys
 
-CONFIG = {"model": "m-a", "thought": "low"}
+# FAKE_NO_MODEL mimics ZCode with no model chosen yet.
+CONFIG = {"model": None if os.environ.get("FAKE_NO_MODEL") else "m-a", "thought": "low"}
 
 
 def send(msg):

@@ -378,10 +378,20 @@ class AcpDriver:
         found = _config_options(session)
         for role, value in (("model", req.model), ("effort", req.effort)):
             opt = found.get(role)
-            if not opt or not value or value == "default" or value == opt["current"]:
+            if not opt:
                 continue
-            if value not in {v for v, _ in opt["options"]}:
+            offered = [v for v, _ in opt["options"]]
+            if value and value != "default" and value not in offered:
                 log.warning("%s: %s %r not offered", self.name, role, value)
+                value = None
+            if not value or value == "default":
+                # Agents such as ZCode refuse to run without a current model
+                # ("Select a model before continuing"), e.g. right after a bot
+                # switched harness and its model was cleared.
+                if role != "model" or opt["current"] in offered or not offered:
+                    continue
+                value = offered[0]
+            if value == opt["current"]:
                 continue
             if opt["id"] is None:
                 await rpc.request("session/set_model", {"sessionId": session_id, "modelId": value})
