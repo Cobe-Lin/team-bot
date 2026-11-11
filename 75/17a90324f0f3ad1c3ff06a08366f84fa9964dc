@@ -1,0 +1,23 @@
+web/src/pages/ChatsPage.tsx
+  s_91539652c6fb69::t_47778de1021950 909-911,937-946,969
+web/src/realtime.tsx
+  s_91539652c6fb69::t_a69f067c938aa2 25-39,44-48,51,56,59-63,65-68,70-72,75-81,83-84,91,94-96,99,102-105,108,111-125,127-128,131-132,135,138
+web/src/realtime.test.tsx
+  s_91539652c6fb69::t_ab206fd55a7777 1-76
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7517a90324f0f3ad1c3ff06a08366f84fa9964dc",
+  "prompts": {},
+  "sessions": {
+    "s_91539652c6fb69": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "99f5fd49-9ce6-44ab-aa2a-b86b213b575b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
