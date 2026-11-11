@@ -906,6 +906,9 @@ export function MessageList({
   );
 }
 
+/** How long the connection must stay down before the header says so. */
+const BANNER_DELAY_MS = 3000;
+
 /** Header shared by DM and group views. */
 export function ChatHeader({
   chat,
@@ -931,6 +934,16 @@ export function ChatHeader({
     .join(' · ');
   const seen = useRef(false);
   if (connected) seen.current = true;
+  // Quick reconnects (a token refresh, a blip) are not worth a banner.
+  const [lost, setLost] = useState(false);
+  useEffect(() => {
+    if (connected) {
+      setLost(false);
+      return;
+    }
+    const t = setTimeout(() => setLost(true), BANNER_DELAY_MS);
+    return () => clearTimeout(t);
+  }, [connected]);
   return (
     <>
     <div className="flex items-center gap-2.5 border-b border-slate-200 bg-white px-2 py-2.5 sm:px-5">
@@ -953,7 +966,7 @@ export function ChatHeader({
       </div>
       {actions}
     </div>
-    {!connected && seen.current && (
+    {!connected && lost && seen.current && (
       <p role="status" className="flex items-center justify-center gap-1.5 bg-amber-50 px-3 py-1 text-xs text-amber-800">
         <Spinner className="size-3 border-amber-200 border-t-amber-700" />
         连接已断开，正在重连…运行状态可能不是最新
