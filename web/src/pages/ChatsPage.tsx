@@ -354,7 +354,7 @@ export function MessageItem({
     return <div className="py-1">{renderCard ? renderCard(msg) : <MessageCard msg={msg} />}</div>;
   }
   const streaming = msg.status === 'streaming';
-  // Charts need room, so replies with an OpenUI block use the full width.
+  // Charts need room, so replies with an OpenUI block use the full width (still in a bubble).
   const wide = !mine && hasOpenUI(msg.content);
   const quotable = !selecting && onQuote && !streaming && (msg.content.trim() || msg.meta.attachments?.length);
   const pickable = Boolean(onSelect) && shareable(msg);
@@ -413,11 +413,9 @@ export function MessageItem({
           ))}
         <div
           className={`min-w-0 max-w-full rounded-3xl ${
-            wide
-              ? 'w-full text-slate-900'
-              : mine
-                ? 'bg-slate-900 px-3.5 py-2 text-white sm:px-4 sm:py-2.5'
-                : 'bg-slate-100 px-3.5 py-2 text-slate-900 sm:px-4 sm:py-2.5'
+            mine
+              ? 'bg-slate-900 px-3.5 py-2 text-white sm:px-4 sm:py-2.5'
+              : `bg-slate-100 px-3.5 py-2 text-slate-900 sm:px-4 sm:py-2.5 ${wide ? 'w-full' : ''}`
           }`}
         >
           {msg.meta.quote && <QuoteBlock quote={msg.meta.quote} inverted={mine} />}
