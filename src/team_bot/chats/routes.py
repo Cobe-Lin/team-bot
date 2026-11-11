@@ -778,13 +778,14 @@ def reset_context(
     busy = set(request.app.state.runner.busy_bots(chat.id))
     if any(m.bot_id in busy for m in members):
         raise HTTPException(status.HTTP_409_CONFLICT, detail="bot_busy")
+    meta: dict = {"reset": True}
     if len(members) == 1 and chat.kind == "group":
         text = f"{user.display_name} 为 {session.get(Bot, members[0].bot_id).name} 开启了新话题"
+        meta["bot_id"] = members[0].bot_id
     else:
         text = f"{user.display_name} 开启了新话题，bot 不再记得之前的内容"
-    note = post_message(
-        session, request.app.state.hub, chat, kind="system", content=text, meta={"reset": True}
-    )
+    hub = request.app.state.hub
+    note = post_message(session, hub, chat, kind="system", content=text, meta=meta)
     for m in members:
         m.pending_ids = []
         m.driver_session = None
@@ -793,6 +794,45 @@ def reset_context(
         m.context_start = note.id
         m.last_seen_message_id = max(m.last_seen_message_id, note.id)
     session.commit()
+
+
+@router.post("/{chat_id}/compact", status_code=status.HTTP_202_ACCEPTED)
+def compact_context(
+    chat_id: int, body: ResetIn, request: Request, session: SessionDep, user: CurrentUser
+) -> dict:
+    """Has one bot (or every bot) sum up its conversation and continue from that.
+
+    Each bot keeps its own context, so each writes its own summary; bots that
+    have not replied in the current topic have nothing to compact and are
+    skipped. Refused while a target bot is replying.
+    """
+    chat, _ = get_member_chat(session, chat_id, user)
+    members = [m for m in bot_members(session, chat.id) if body.bot_id in (None, m.bot_id)]
+    if not members:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="member_not_found")
+    runner = request.app.state.runner
+    busy = set(runner.busy_bots(chat.id))
+    if any(m.bot_id in busy for m in members):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="bot_busy")
+    targets = [
+        m.bot_id
+        for m in members
+        if session.scalar(
+            select(Message.id)
+            .where(
+                Message.chat_id == chat.id,
+                Message.bot_id == m.bot_id,
+                Message.id > m.context_start,
+                Message.kind == "text",
+            )
+            .limit(1)
+        )
+    ]
+    if not targets:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="nothing_to_compact")
+    for bot_id in targets:
+        runner.compact(chat.id, bot_id, user.id)
+    return {"bot_ids": targets}
 
 
 @router.post("/{chat_id}/read", status_code=status.HTTP_204_NO_CONTENT)

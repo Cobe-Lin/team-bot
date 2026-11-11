@@ -539,7 +539,13 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
           connected={stream.connected}
           actions={
             <>
-              <ContextControl chatId={chat.id} busy={stream.busy.length > 0} group />
+              <ContextControl
+                chatId={chat.id}
+                messages={stream.messages}
+                busy={stream.busy.length > 0}
+                busyBotIds={stream.busy}
+                bots={chat.members.flatMap((m) => (m.bot_id === null ? [] : [{id: m.bot_id, name: m.name}]))}
+              />
               <BypassButton chatId={chat.id} />
               <Button
                 size="sm"

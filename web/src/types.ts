@@ -360,6 +360,12 @@ export interface ChatMessage {
     persona_updated?: boolean;
     /** System note that starts a new topic. */
     reset?: boolean;
+    /** Set on a new-topic note that only one bot's context restarts at. */
+    bot_id?: number;
+    /** A bot's own summary of the conversation, written to compact its context. */
+    compact?: boolean;
+    /** New-topic note after a compaction: id of the summary it continues from. */
+    compacted?: number;
     [key: string]: unknown;
   };
   status: 'done' | 'streaming' | 'error' | 'interrupted';

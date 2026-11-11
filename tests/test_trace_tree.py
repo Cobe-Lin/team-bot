@@ -3,9 +3,7 @@
 from helpers import make_bot, messages, open_dm, send, settle
 
 
-def test_narration_moves_into_the_trace_and_subagent_calls_keep_their_parent(
-    client, alice, fake
-):
+def test_narration_moves_into_the_trace_and_subagent_calls_keep_their_parent(client, alice, fake):
     bot = make_bot(client, alice)
     cid = open_dm(client, alice, bot["id"])["id"]
     send(client, alice, cid, "let me look\n!task explore\nall done")

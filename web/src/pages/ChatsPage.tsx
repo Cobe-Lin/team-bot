@@ -419,6 +419,12 @@ export function MessageItem({
           }`}
         >
           {msg.meta.quote && <QuoteBlock quote={msg.meta.quote} inverted={mine} />}
+          {msg.meta.compact && (
+            <span className="mb-1.5 inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-xs text-slate-600" data-testid="compact-label">
+              <Icon name="newTopic" size={12} />
+              上下文摘要
+            </span>
+          )}
           {!mine && <RunTrace msg={msg} />}
           {mine ? (
             <p className="whitespace-pre-wrap break-words text-[15px] leading-relaxed">{msg.content}</p>

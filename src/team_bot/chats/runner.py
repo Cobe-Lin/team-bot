@@ -22,7 +22,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from team_bot.chats.context import TurnContext, build_context
@@ -45,7 +45,7 @@ from team_bot.harness.base import (
     Usage,
 )
 from team_bot.harness.runlog import RunLog
-from team_bot.models import Attachment, Bot, Chat, ChatMember, Message
+from team_bot.models import Attachment, Bot, Chat, ChatMember, Message, User
 
 log = logging.getLogger(__name__)
 
@@ -57,6 +57,18 @@ _PREVIEW = 2000
 
 _THINKING_MAX = 20000
 """Characters of reasoning kept on the message."""
+
+COMPACT_PROMPT = (
+    "[team-bot 指令：压缩上下文] 你的对话上下文需要压缩。请把到目前为止的对话写成一份交接摘要，"
+    "之后你会在一个全新的会话里只凭这份摘要继续工作。摘要须包含：\n"
+    "1. 用户的目标和要求（保留关键约束的原话）\n"
+    "2. 已完成的工作和得出的结论\n"
+    "3. 正在进行的工作和下一步\n"
+    "4. 关键的文件路径、命令、数据、链接和决定\n"
+    "5. 尚未解决的问题\n"
+    "只输出摘要本身：不要调用工具，不要继续做别的事。用 Markdown，精炼，不超过 1500 字。"
+)
+"""Asks a bot to sum up its conversation before its session is dropped."""
 
 HISTORY_CHARS = 30000
 """Most recent characters of a conversation handed to a fresh native session."""
@@ -149,6 +161,8 @@ class _Lane:
         requesters: Who asked for the pending turn (``None``: a schedule).
         dropped: ``{user id: newest message id}`` a user withdrew by stopping
             the bot; those messages are skipped instead of answered.
+        compact_by: Set when a member asked the bot to compact its context;
+            the next turn writes the summary instead of answering messages.
     """
 
     pending: bool = False
@@ -157,6 +171,7 @@ class _Lane:
     queued: asyncio.Event | None = None
     requesters: set[int | None] = field(default_factory=set)
     dropped: dict[int, int] = field(default_factory=dict)
+    compact_by: int | None = None
 
 
 class ChatRunner:
@@ -204,6 +219,28 @@ class ChatRunner:
             self._submit(chat_id, bot_id, user_id)
         else:
             self._loop.call_soon_threadsafe(self._submit, chat_id, bot_id, user_id)
+
+    def compact(self, chat_id: int, bot_id: int, user_id: int) -> None:
+        """Schedules a context compaction for the bot; safe from any thread.
+
+        The bot sums up its conversation in a reply; once that is done its
+        native session is dropped and the next turn starts from the summary.
+
+        Args:
+            chat_id: The chat.
+            bot_id: The bot whose context is compacted.
+            user_id: The member who asked.
+        """
+        if self._loop is None:
+            return
+        self._loop.call_soon_threadsafe(self._submit_compact, chat_id, bot_id, user_id)
+
+    def _submit_compact(self, chat_id: int, bot_id: int, user_id: int) -> None:
+        lane = self._lanes.setdefault((chat_id, bot_id), _Lane())
+        lane.compact_by = user_id
+        lane.pending = True
+        if lane.task is None or lane.task.done():
+            lane.task = asyncio.create_task(self._work(chat_id, bot_id, lane))
 
     def interrupt(
         self,
@@ -375,6 +412,12 @@ class ChatRunner:
 
     async def _take_turn(self, chat_id: int, bot_id: int, lane: _Lane) -> None:
         state = self._state
+        if lane.compact_by is not None:
+            by, lane.compact_by = lane.compact_by, None
+            # Messages that asked for a turn meanwhile are answered afterwards.
+            lane.pending = lane.pending or bool(lane.requesters)
+            await self._compact(chat_id, bot_id, lane, by)
+            return
         lane.requesters.clear()
         dropped, lane.dropped = lane.dropped, {}
         with state.session_factory() as session:
@@ -428,6 +471,69 @@ class ChatRunner:
             finally:
                 self._runs.pop(run.token, None)
                 self._status(session, chat_id, bot_id, "idle")
+
+    async def _compact(self, chat_id: int, bot_id: int, lane: _Lane, by: int) -> None:
+        """Has the bot sum up its conversation, then starts it afresh from that.
+
+        The summary is an ordinary reply marked ``meta.compact``. Only when it
+        finishes does the bot drop its native session and begin a new topic
+        at the summary, which the next fresh session gets handed over (see
+        :meth:`_history`). A stopped or failed summary changes nothing.
+        """
+        state = self._state
+        with state.session_factory() as session:
+            chat = session.get(Chat, chat_id)
+            member = session.scalar(
+                select(ChatMember).where(ChatMember.chat_id == chat_id, ChatMember.bot_id == bot_id)
+            )
+            bot = session.get(Bot, bot_id)
+            if chat is None or member is None or bot is None:
+                return
+            try:
+                ctx = build_context(session, state.cipher, state.settings.home, chat, member)
+            except WorktreeError as exc:
+                failed = post_message(
+                    session, state.hub, chat, bot_id=bot_id, content="", status="streaming"
+                )
+                error = f"没能准备独立工作区（git worktree）：{exc}"
+                self._finish(session, failed, "error", {"tools": []}, error=error)
+                return
+            latest = session.scalar(select(func.max(Message.id)).where(Message.chat_id == chat_id))
+            history, carried = self._history(session, member, latest or 0)
+            reply = post_message(
+                session, state.hub, chat, bot_id=bot_id, content="", status="streaming"
+            )
+            run = Run(uuid.uuid4().hex, chat_id, bot_id, reply.id, by, ctx)
+            lane.run = run
+            self._runs[run.token] = run
+            self._status(session, chat_id, bot_id, "running")
+            try:
+                await self._execute(
+                    session, bot, member, reply, run, COMPACT_PROMPT, history, carried, compact=True
+                )
+            finally:
+                self._runs.pop(run.token, None)
+                self._status(session, chat_id, bot_id, "idle")
+            session.refresh(reply)
+            if reply.status != "done" or not reply.content.strip():
+                return
+            session.refresh(member)
+            member.driver_session = None
+            member.driver_key = None
+            member.driver_prompt = None
+            member.pending_ids = []
+            member.context_start = reply.id - 1
+            session.commit()
+            user = session.get(User, by)
+            who = user.display_name if user else "有人"
+            post_message(
+                session,
+                state.hub,
+                chat,
+                kind="system",
+                content=f"{who} 压缩了 {bot.name} 的上下文，{bot.name} 之后从上面的摘要继续",
+                meta={"reset": True, "bot_id": bot.id, "compacted": reply.id},
+            )
 
     @staticmethod
     def _ready(session: Session, member: ChatMember, new: list[Message]) -> list[Message]:
@@ -600,7 +706,7 @@ class ChatRunner:
             )
             .order_by(Message.id.desc())
             .limit(_HISTORY_SCAN)
-        )
+        ).all()
         lines: list[str] = []
         size = 0
         for msg in rows:
@@ -616,6 +722,13 @@ class ChatRunner:
         if not lines:
             return "", 0
         body = "\n\n".join(reversed(lines))
+        if member.driver_session is None and any((m.meta or {}).get("compact") for m in rows):
+            text = (
+                "[team-bot 转交的上下文] 此前的对话已压缩：下面第一条是你自己写的交接摘要，"
+                "之后是摘要以来的对话。凭它继续工作；不要重新执行其中已经处理过的请求。\n"
+                f"<history>\n{body}\n</history>\n\n下面是新的消息："
+            )
+            return text, len(lines)
         text = (
             "[team-bot 转交的上下文] 你在接续一段已有的对话：你的模型、引擎或会话已更换，"
             "原会话无法直接延续。下面是此前的对话记录（按时间先后，较早的部分可能已省略），"
@@ -634,12 +747,15 @@ class ChatRunner:
         prompt: str,
         history: str = "",
         carried: int = 0,
+        compact: bool = False,
     ) -> None:
         state = self._state
         hub = state.hub
         users = member_user_ids(session, run.chat_id)
         runlog = RunLog(state.settings.home, run.run_id)
         meta: dict = {"run_id": run.run_id, "tools": [], "started_at": _now()}
+        if compact:
+            meta["compact"] = True
         # Which native session and topic this reply belongs to, so quoting it
         # later can switch back to that conversation (see _restore_session).
         saved = {"key": run.context.driver_key, "persona": run.context.persona_digest}
