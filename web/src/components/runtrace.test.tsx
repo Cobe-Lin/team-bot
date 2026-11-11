@@ -37,7 +37,7 @@ test('the trace shows subagents as a tree with the narration before each call', 
   expect(pill).toHaveTextContent('调用 6 个工具 · 2 个子 agent');
   await userEvent.click(pill);
   expect(screen.getByText('我先派两个 agent 分头查')).toBeInTheDocument();
-  expect(screen.getByText('子 agent · 2 步')).toBeInTheDocument();
+  expect(screen.getByTitle('子 agent · 2 步')).toHaveTextContent('子 agent · 2 步');
   const second = screen.getByText('调研 B').closest('li')!;
   expect(within(second).getByText('x.py')).toBeInTheDocument();
   await userEvent.click(within(second).getByRole('button', {name: '收起子 agent 步骤'}));

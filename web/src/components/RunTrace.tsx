@@ -93,7 +93,7 @@ function ToolRow({tool, tree, now}: {tool: ToolCall; tree: Map<string, ToolCall[
         type="button"
         onClick={() => hasDetail && setOpen(!open)}
         aria-expanded={hasDetail ? open : undefined}
-        className={`flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left text-xs ${
+        className={`flex w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-md px-1.5 py-1 text-left text-xs sm:gap-2 ${
           hasDetail ? 'cursor-pointer hover:bg-slate-100' : 'cursor-default'
         }`}
       >
@@ -107,15 +107,25 @@ function ToolRow({tool, tree, now}: {tool: ToolCall; tree: Map<string, ToolCall[
             aria-label={tool.ok ? '成功' : '失败'}
           />
         )}
-        <span className="shrink-0 font-mono font-semibold text-slate-700">{tool.name}</span>
+        {/* Long MCP tool names shrink before the badge and timing do, so the
+            row never pushes past the bubble on a phone. */}
+        <span className="min-w-0 shrink truncate font-mono font-semibold text-slate-700" title={tool.name}>
+          {tool.name}
+        </span>
         <span className="min-w-0 flex-1 truncate font-mono text-slate-500" title={tool.summary}>
           {tool.summary}
         </span>
         {children.length > 0 && (
-          <span className="shrink-0 rounded bg-indigo-50 px-1.5 text-[11px] text-indigo-800">子 agent · {children.length} 步</span>
+          <span
+            className="shrink-0 rounded bg-indigo-50 px-1.5 whitespace-nowrap text-[11px] text-indigo-800"
+            title={`子 agent · ${children.length} 步`}
+          >
+            <span className="hidden sm:inline">子 agent · </span>
+            {children.length} 步
+          </span>
         )}
         {took !== null && (running || took >= 1000) && (
-          <span className="shrink-0 tabular-nums text-slate-500">{formatDuration(took)}</span>
+          <span className={`shrink-0 tabular-nums text-slate-500 ${running ? '' : 'hidden sm:inline'}`}>{formatDuration(took)}</span>
         )}
         {hasDetail && (
           <Icon name="chevron" size={14} className={`shrink-0 text-slate-400 transition-transform ${open ? 'rotate-90' : ''}`} />
@@ -129,7 +139,7 @@ function ToolRow({tool, tree, now}: {tool: ToolCall; tree: Map<string, ToolCall[
         </div>
       )}
       {children.length > 0 && (
-        <div className="ml-3 border-l-2 border-indigo-100 pl-2">
+        <div className="ml-1.5 border-l-2 border-indigo-100 pl-1.5 sm:ml-3 sm:pl-2">
           <button
             type="button"
             onClick={() => setShowChildren(!showChildren)}
