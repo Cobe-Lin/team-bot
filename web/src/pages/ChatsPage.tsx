@@ -3,7 +3,7 @@
  * streaming bot replies, tool activity, attachments and interrupts.
  */
 import {createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
-import type {KeyboardEvent, ReactNode} from 'react';
+import type {ClipboardEvent, DragEvent, KeyboardEvent, ReactNode} from 'react';
 import {Link, useNavigate, useParams} from 'react-router';
 
 import {useAuth} from '../auth';
@@ -468,6 +468,22 @@ export function MessageItem({
 
 type Pending = {id: number; filename: string};
 
+/**
+ * Gives a pasted screenshot a distinct name; browsers call every one of them
+ * "image.png", so several in one message would be indistinguishable.
+ * @param file File from the clipboard.
+ * @return The file, renamed when it carries the browser's generic name.
+ */
+export function namePasted(file: File): File {
+  if (!/^image\.\w+$/i.test(file.name)) return file;
+  const ext = file.name.split('.').pop()?.toLowerCase() ?? 'png';
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  const suffix = Math.random().toString(36).slice(2, 6);
+  return new File([file], `pasted-${stamp}-${suffix}.${ext}`, {type: file.type});
+}
+
 /** Message input with attachments, Enter-to-send and a stop button. */
 export function Composer({
   chatId,
@@ -524,7 +540,9 @@ export function Composer({
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [text, area]);
 
-  const upload = async (list: FileList | null) => {
+  const [dragging, setDragging] = useState(false);
+
+  const upload = async (list: FileList | File[] | null) => {
     if (!list?.length) return;
     setUploading(true);
     setError(null);
@@ -559,6 +577,34 @@ export function Composer({
     }
   };
 
+  // Pasted screenshots and files copied in the file manager become
+  // attachments. Clipboards from Word, Excel or a web page also carry a
+  // picture of the selection next to its HTML; those paste as text.
+  const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const data = e.clipboardData;
+    const pasted = Array.from(data.files);
+    if (!pasted.length || data.types.includes('text/html')) return;
+    e.preventDefault();
+    void upload(pasted.map(namePasted));
+  };
+
+  const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes('Files');
+  const onDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    setDragging(true);
+  };
+  const onDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+  };
+  const onDrop = (e: DragEvent<HTMLDivElement>) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    setDragging(false);
+    void upload(e.dataTransfer.files);
+  };
+
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Escape' && quote) {
       onQuoteClear?.();
@@ -570,7 +616,16 @@ export function Composer({
 
   return (
     <div className="px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-      <div className="mx-auto max-w-3xl rounded-[28px] border border-slate-200 bg-white p-2 transition focus-within:border-slate-300 focus-within:shadow-sm">
+      <div
+        onDragOver={onDragOver}
+        onDragLeave={onDragLeave}
+        onDrop={onDrop}
+        className={`mx-auto max-w-3xl rounded-[28px] border bg-white p-2 transition focus-within:shadow-sm ${
+          dragging ? 'border-indigo-400 ring-2 ring-indigo-100' : 'border-slate-200 focus-within:border-slate-300'
+        }`}
+      >
+      {dragging && <p className="mb-1 px-2 text-xs text-indigo-700">松开即可添加附件</p>}
+      {uploading && <p role="status" className="mb-1 px-2 text-xs text-slate-500">正在上传附件…</p>}
       {error && (
         <p role="alert" className="mb-1 text-xs text-red-700">
           {error}
@@ -627,6 +682,7 @@ export function Composer({
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKey}
+          onPaste={onPaste}
           placeholder={placeholder}
           aria-label="消息"
           className="max-h-[200px] min-h-[40px] flex-1 resize-none bg-transparent px-1 py-2 text-base outline-none placeholder:text-slate-500 sm:text-[15px]"
