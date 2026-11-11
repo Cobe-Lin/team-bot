@@ -358,8 +358,9 @@ export function MessageItem({
   const wide = !mine && hasOpenUI(msg.content);
   const quotable = !selecting && onQuote && !streaming && (msg.content.trim() || msg.meta.attachments?.length);
   const pickable = Boolean(onSelect) && shareable(msg);
-  // Chart replies use the full width, so their actions sit beside the sender's name instead.
-  const actionClass = `${wide ? '' : 'mb-1 self-end '}shrink-0 cursor-pointer rounded-full p-1.5 text-slate-500 hover:bg-slate-200 hover:text-slate-800 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100`;
+  // Chart replies use the full width, so their actions sit beside the sender's name instead;
+  // other replies stack them in one narrow column on phones to leave the bubble room.
+  const actionClass = `shrink-0 cursor-pointer rounded-full p-1.5 text-slate-500 hover:bg-slate-200 hover:text-slate-800 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100`;
   const actions = (
     <>
       {quotable && (
@@ -389,7 +390,7 @@ export function MessageItem({
   const row = (
     <div
       id={`msg-${msg.id}`}
-      className={`group flex min-w-0 flex-1 gap-2.5 rounded-lg py-1 transition-colors ${mine ? 'flex-row-reverse' : ''} ${selecting ? 'pointer-events-none' : ''}`}
+      className={`group flex min-w-0 flex-1 gap-2 sm:gap-2.5 rounded-lg py-1 transition-colors ${mine ? 'flex-row-reverse' : ''} ${selecting ? 'pointer-events-none' : ''}`}
     >
       {!mine &&
         showSender &&
@@ -399,7 +400,7 @@ export function MessageItem({
           <InitialAvatar name={msg.sender_name} size={32} />
         ))}
       <div
-        className={`flex min-w-0 flex-col ${mine ? 'items-end' : 'items-start'} ${wide ? 'w-full' : 'max-w-[85%] sm:max-w-[75%]'}`}
+        className={`flex min-w-0 flex-col ${mine ? 'items-end' : 'items-start'} ${wide ? 'w-full' : 'max-w-full sm:max-w-[75%]'}`}
       >
         {!mine &&
           (wide ? (
@@ -415,8 +416,8 @@ export function MessageItem({
             wide
               ? 'w-full text-slate-900'
               : mine
-                ? 'bg-slate-900 px-4 py-2.5 text-white'
-                : 'bg-slate-100 px-4 py-2.5 text-slate-900'
+                ? 'bg-slate-900 px-3.5 py-2 text-white sm:px-4 sm:py-2.5'
+                : 'bg-slate-100 px-3.5 py-2 text-slate-900 sm:px-4 sm:py-2.5'
           }`}
         >
           {msg.meta.quote && <QuoteBlock quote={msg.meta.quote} inverted={mine} />}
@@ -440,7 +441,7 @@ export function MessageItem({
           <span className="mt-1 text-xs text-slate-500">已中断{msg.meta.error && msg.meta.error !== 'interrupted' ? `：${msg.meta.error}` : ''}</span>
         )}
       </div>
-      {!wide && actions}
+      {!wide && <div className="mb-1 flex shrink-0 flex-col self-end sm:flex-row">{actions}</div>}
     </div>
   );
   if (!selecting) return row;
