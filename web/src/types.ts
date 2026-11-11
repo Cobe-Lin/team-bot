@@ -308,6 +308,10 @@ export interface ToolCall {
   name: string;
   summary: string;
   ok: boolean | null;
+  /** Id of the subagent call (Task / Agent) that made this call. */
+  parent?: string | null;
+  /** What the agent said just before this call; narration, not the answer. */
+  before?: string;
   /** Shortened tool input, when it is safe to show. */
   input?: string;
   /** Shortened tool output, when it is safe to show. */

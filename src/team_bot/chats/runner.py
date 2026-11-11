@@ -685,6 +685,10 @@ class ChatRunner:
         approver = self.approver_factory(run)
         text = ""
         thinking = ""
+        # Text written before a tool call is narration ("let me check X"), not
+        # the answer: it moves into the trace so only the text after the last
+        # tool call stays as the reply.
+        narration = ""
         last_save = time.monotonic()
 
         def snapshot() -> None:
@@ -745,6 +749,12 @@ class ChatRunner:
                         "ok": None,
                         "started_at": _now(),
                     }
+                    if event.parent:
+                        tool["parent"] = event.parent
+                    if text.strip():
+                        narration = text.strip()
+                        tool["before"] = narration[:_THINKING_MAX]
+                    text = ""
                     if event.input and not _private(event.name):
                         tool["input"] = _preview(event.input)
                     meta["tools"].append(tool)
@@ -760,7 +770,7 @@ class ChatRunner:
                     snapshot()
                     continue
                 elif isinstance(event, TurnDone):
-                    reply.content = text or event.text
+                    reply.content = text if text.strip() else (narration or event.text)
                     self._finish(session, reply, "done", meta, thinking=thinking)
                     return
                 elif isinstance(event, TurnError):
