@@ -38,6 +38,61 @@ BIN = Path.home() / ".local" / "bin"
 """Where the ``zcode`` launcher goes, so ``zcode login`` works in a terminal."""
 
 
+APP_SHIM = Path.home() / ".local" / "share" / "zcode-app"
+"""Where :func:`app_cli` lays out the macOS app's CLI the way it expects."""
+
+
+def app_cli(cli: Path, dest: Path = APP_SHIM) -> Path:
+    """The desktop app's ``zcode.cjs``, laid out so it finds its provider config.
+
+    The CLI looks for ``provider/zcode-builtin.json`` next to its real path.
+    ZCode.app 3.18 ships it in ``Resources/config/provider`` instead, so run
+    from the app the CLI fails with "无法定位 CLI ZCode Built-in Provider
+    Config". This copies ``zcode.cjs`` (a symlink would resolve back into the
+    app) into ``dest/glm`` and links everything else back to the app, plus
+    ``glm/provider``. The copy is refreshed when the app updates.
+
+    Returns:
+        The path to run: ``cli`` itself when it needs no help or the layout
+        cannot be built.
+    """
+    glm = cli.parent
+    resources = glm.parent
+    provider = resources / "config" / "provider"
+    if (glm / "provider" / "zcode-builtin.json").is_file() or not provider.is_dir():
+        return cli
+    target = dest / "glm" / "zcode.cjs"
+    try:
+        src = cli.stat()
+        if target.is_file():
+            have = target.stat()
+            if have.st_size == src.st_size and int(have.st_mtime) == int(src.st_mtime):
+                return target
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=".zcode-app-", dir=dest.parent))
+        try:
+            (staging / "glm").mkdir()
+            shutil.copy2(cli, staging / "glm" / "zcode.cjs")
+            for entry in glm.iterdir():
+                if entry.name not in ("zcode.cjs", "provider"):
+                    (staging / "glm" / entry.name).symlink_to(entry)
+            (staging / "glm" / "provider").symlink_to(provider)
+            for part in PARTS:
+                if part != "glm" and (resources / part).exists():
+                    (staging / part).symlink_to(resources / part)
+            old = dest.with_name(dest.name + ".old")
+            shutil.rmtree(old, ignore_errors=True)
+            if dest.exists():
+                dest.rename(old)
+            staging.rename(dest)
+            shutil.rmtree(old, ignore_errors=True)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+    except OSError:
+        return cli
+    return target
+
+
 def cli_path(home: Path | None = None) -> Path:
     """The ``zcode.cjs`` an install under ``home`` (default :data:`HOME`) provides."""
     return (home or HOME) / "glm" / "zcode.cjs"

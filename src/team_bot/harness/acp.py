@@ -92,9 +92,10 @@ def find_zcode_cli() -> str | None:
     custom = os.environ.get("ZCODE_BIN", "").strip()
     if custom:
         return custom
-    for path in (ZCODE_BUNDLED, zcode_cli.cli_path()):
-        if path.is_file():
-            return str(path)
+    if ZCODE_BUNDLED.is_file():
+        return str(zcode_cli.app_cli(ZCODE_BUNDLED))
+    if zcode_cli.cli_path().is_file():
+        return str(zcode_cli.cli_path())
     return "zcode" if shutil.which("zcode") else None
 
 

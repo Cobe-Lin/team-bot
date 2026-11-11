@@ -4,6 +4,7 @@ import base64
 import hashlib
 import io
 import tarfile
+from pathlib import Path
 
 import pytest
 
@@ -137,3 +138,47 @@ async def test_install_rejects_a_package_with_the_wrong_hash(tmp_path, monkeypat
     with pytest.raises(RuntimeError, match="sha512|发布清单"):
         await zcode_cli.install(lambda _: None, tmp_path / "zcode", tmp_path / "bin")
     assert not (tmp_path / "zcode").exists()
+
+
+def _app(tmp_path: Path) -> Path:
+    """A ZCode.app 3.18 layout: provider config under config/, not glm/."""
+    res = tmp_path / "Resources"
+    (res / "glm" / "packages").mkdir(parents=True)
+    (res / "config" / "provider").mkdir(parents=True)
+    (res / "config" / "provider" / "zcode-builtin.json").write_text("{}")
+    (res / "tools").mkdir()
+    cli = res / "glm" / "zcode.cjs"
+    cli.write_text("v1")
+    return cli
+
+
+def test_app_cli_lays_out_provider_next_to_a_copy(tmp_path: Path) -> None:
+    cli = _app(tmp_path)
+    dest = tmp_path / "shim"
+    out = zcode_cli.app_cli(cli, dest)
+    assert out == dest / "glm" / "zcode.cjs"
+    assert not out.is_symlink() and out.read_text() == "v1"
+    assert (dest / "glm" / "provider" / "zcode-builtin.json").is_file()
+    assert (dest / "glm" / "packages").resolve() == (cli.parent / "packages").resolve()
+    assert (dest / "tools").is_symlink()
+
+    cli.write_text("v2-longer")
+    assert zcode_cli.app_cli(cli, dest).read_text() == "v2-longer"
+
+
+def test_app_cli_leaves_a_complete_layout_alone(tmp_path: Path) -> None:
+    cli = _app(tmp_path)
+    (cli.parent / "provider").symlink_to(tmp_path / "Resources" / "config" / "provider")
+    assert zcode_cli.app_cli(cli, tmp_path / "shim") == cli
+    assert not (tmp_path / "shim").exists()
+
+
+def test_zcode_home_has_a_private_credential_secret(tmp_path: Path) -> None:
+    from team_bot.accounts.service import zcode_home
+
+    secret = zcode_home(tmp_path, 1) / "v2" / "credential-secret"
+    first = secret.read_text()
+    assert 32 <= len(first.encode()) <= 4096
+    assert secret.stat().st_mode & 0o077 == 0
+    zcode_home(tmp_path, 1)
+    assert secret.read_text() == first

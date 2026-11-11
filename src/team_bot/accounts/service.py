@@ -22,8 +22,10 @@ there, a Coding Plan API key is written to the bridge's owner-only
 ``v2/acp-accounts.json`` and selected with ``ZCODE_PROVIDER``.
 """
 
+import contextlib
 import json
 import os
+import secrets
 import shutil
 from pathlib import Path
 
@@ -140,7 +142,26 @@ def zcode_home(home: Path, account_id: int) -> Path:
     (path / "v2").mkdir(parents=True, exist_ok=True)
     for p in (account_dir(home, account_id), path.parent, path, path / "v2"):
         p.chmod(0o700)
+    _credential_secret(path / "v2" / "credential-secret")
     return path
+
+
+def _credential_secret(path: Path) -> None:
+    """Gives the account's ZCode login its own encryption key file.
+
+    ZCode CLI 0.17+ encrypts ``credentials.json`` with a key from the OS
+    credential store. A service has none to unlock (macOS Keychain from a
+    background process, Linux without Secret Service), so login fails with
+    "System credential storage is unavailable". A ``credential-secret`` file
+    (mode 600, 32-4096 bytes) next to ``credentials.json`` is the CLI's own
+    fallback; it is never overwritten, since that would orphan the login.
+    """
+    if path.exists():
+        return
+    with contextlib.suppress(FileExistsError):
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(secrets.token_urlsafe(48))
 
 
 def zcode_logged_in(home: Path, account_id: int) -> bool:
