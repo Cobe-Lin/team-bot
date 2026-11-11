@@ -45,3 +45,12 @@ describe('Markdown OpenUI blocks', () => {
     expect(screen.queryByTestId('openui-block')).not.toBeInTheDocument();
   });
 });
+
+describe('strikethrough', () => {
+  it('needs a double tilde, so ranges like 3~5 stay plain text', () => {
+    const {container} = render(<Markdown>{'预计 3~5 天，最多 10~20 分钟。~~作废~~'}</Markdown>);
+    expect(container.querySelectorAll('del')).toHaveLength(1);
+    expect(container.querySelector('del')).toHaveTextContent('作废');
+    expect(container).toHaveTextContent('预计 3~5 天，最多 10~20 分钟。');
+  });
+});
