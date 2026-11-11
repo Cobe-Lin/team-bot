@@ -185,12 +185,20 @@ class ClaudeDriver:
                                 if isinstance(block, ToolUseBlock):
                                     req_ = classify_tool(block.name, block.input)
                                     yield ToolStarted(
-                                        block.id, block.name, req_.summary, block.input
+                                        block.id,
+                                        block.name,
+                                        req_.summary,
+                                        block.input,
+                                        parent=msg.parent_tool_use_id,
                                     )
                                 elif isinstance(block, ThinkingBlock):
                                     if not thought and msg.parent_tool_use_id is None:
                                         yield Thinking(block.thinking)
-                                elif not streamed and hasattr(block, "text"):
+                                elif (
+                                    not streamed
+                                    and msg.parent_tool_use_id is None
+                                    and hasattr(block, "text")
+                                ):
                                     text.append(block.text)
                                     yield TextDelta(block.text)
                         elif isinstance(msg, UserMessage) and isinstance(msg.content, list):

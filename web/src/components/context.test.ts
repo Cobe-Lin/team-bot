@@ -21,3 +21,14 @@ describe('context meter helpers', () => {
     expect(latestUsage(null)).toBeNull();
   });
 });
+
+describe('per-bot usage', () => {
+  it('skips another bot and that bot\'s new-topic note', () => {
+    const one = msg({bot_id: 1, meta: {usage: {context_tokens: 5, context_window: 10}}});
+    const two = msg({bot_id: 2, meta: {usage: {context_tokens: 9, context_window: 10}}});
+    const resetTwo = msg({kind: 'system', bot_id: null, meta: {reset: true, bot_id: 2}});
+    expect(latestUsage([one, two, resetTwo], 1)).toEqual({context_tokens: 5, context_window: 10});
+    expect(latestUsage([one, two, resetTwo], 2)).toBeNull();
+    expect(latestUsage([one, two], 2)).toEqual({context_tokens: 9, context_window: 10});
+  });
+});

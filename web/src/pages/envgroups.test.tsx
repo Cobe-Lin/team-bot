@@ -13,6 +13,7 @@ const envVar = (id: number, name: string, group = '', sensitive = false): EnvVar
   sensitive,
   description: '',
   masked_value: '••••',
+  value: sensitive ? null : `${name.toLowerCase()}-value`,
   scope: 'user',
   project_id: null,
   created_at: '2026-11-09T00:00:00Z',
@@ -31,6 +32,9 @@ test('bulk paste previews, flags existing names and imports into a group', async
   // The list is folded by group.
   expect(await screen.findByRole('button', {name: /订单库-生产/})).toBeInTheDocument();
   expect(screen.getByRole('button', {name: /未分组/})).toBeInTheDocument();
+  // Plain variables show their value; sensitive ones stay masked.
+  expect(screen.getByText('db_host-value')).toBeInTheDocument();
+  expect(screen.queryByText('github_token-value')).not.toBeInTheDocument();
 
   await userEvent.click(screen.getByRole('button', {name: '批量粘贴'}));
   const dialog = await screen.findByRole('dialog');
@@ -74,4 +78,46 @@ test('checking a group locks its variables as bound with the group', async () =>
   expect(screen.getByRole('checkbox', {name: /OTHER/})).toBeEnabled();
   // A bound group with no variables left stays visible so it can be unbound.
   expect(screen.getByText('组内暂无变量')).toBeInTheDocument();
+});
+
+test('project variables live on their own tab and open per project', async () => {
+  const projectVar = (id: number, name: string, project_id: number, group = ''): EnvVar => ({
+    ...envVar(id, name, group),
+    scope: 'project',
+    project_id,
+  });
+  const api = mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/env-vars': () => [
+      200,
+      [envVar(1, 'GLOBAL_TOKEN'), projectVar(2, 'SHOP_DB', 7, 'db'), projectVar(3, 'SHOP_KEY', 7)],
+    ],
+    'GET /api/projects': () => [200, [{id: 7, name: '商城'}, {id: 8, name: '空项目'}]],
+  });
+  renderAt('/env');
+
+  // The global tab leaves project variables out.
+  expect(await screen.findByText('GLOBAL_TOKEN')).toBeInTheDocument();
+  expect(screen.queryByText('SHOP_DB')).not.toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole('tab', {name: /项目 2/}));
+  expect(await screen.findByRole('button', {name: '商城，2 个变量'})).toBeInTheDocument();
+  expect(screen.getByRole('button', {name: '空项目，0 个变量'})).toBeInTheDocument();
+  expect(screen.queryByText('SHOP_DB')).not.toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole('button', {name: '商城，2 个变量'}));
+  expect(await screen.findByRole('heading', {name: '商城'})).toBeInTheDocument();
+  expect(screen.getByText('SHOP_DB')).toBeInTheDocument();
+  expect(screen.getByText('SHOP_KEY')).toBeInTheDocument();
+  expect(screen.queryByText('GLOBAL_TOKEN')).not.toBeInTheDocument();
+
+  // Bulk paste from a project defaults to that project.
+  await userEvent.click(screen.getByRole('button', {name: '批量粘贴'}));
+  const dialog = await screen.findByRole('dialog');
+  expect(within(dialog).getByRole('combobox', {name: /作用域/})).toHaveValue('7');
+
+  await userEvent.click(within(dialog).getAllByRole('button', {name: /关闭|取消/})[0]);
+  await userEvent.click(screen.getByRole('button', {name: '项目环境变量'}));
+  expect(await screen.findByRole('button', {name: '商城，2 个变量'})).toBeInTheDocument();
+  expect(api).toHaveBeenCalled();
 });

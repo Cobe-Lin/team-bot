@@ -354,12 +354,13 @@ export function MessageItem({
     return <div className="py-1">{renderCard ? renderCard(msg) : <MessageCard msg={msg} />}</div>;
   }
   const streaming = msg.status === 'streaming';
-  // Charts need room, so replies with an OpenUI block use the full width.
+  // Charts need room, so replies with an OpenUI block use the full width (still in a bubble).
   const wide = !mine && hasOpenUI(msg.content);
   const quotable = !selecting && onQuote && !streaming && (msg.content.trim() || msg.meta.attachments?.length);
   const pickable = Boolean(onSelect) && shareable(msg);
-  // Chart replies use the full width, so their actions sit beside the sender's name instead.
-  const actionClass = `${wide ? '' : 'mb-1 self-end '}shrink-0 cursor-pointer rounded-full p-1.5 text-slate-500 hover:bg-slate-200 hover:text-slate-800 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100`;
+  // Chart replies use the full width, so their actions sit beside the sender's name instead;
+  // other replies stack them in one narrow column on phones to leave the bubble room.
+  const actionClass = `shrink-0 cursor-pointer rounded-full p-1.5 text-slate-500 hover:bg-slate-200 hover:text-slate-800 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100`;
   const actions = (
     <>
       {quotable && (
@@ -389,7 +390,7 @@ export function MessageItem({
   const row = (
     <div
       id={`msg-${msg.id}`}
-      className={`group flex min-w-0 flex-1 gap-2.5 rounded-lg py-1 transition-colors ${mine ? 'flex-row-reverse' : ''} ${selecting ? 'pointer-events-none' : ''}`}
+      className={`group flex min-w-0 flex-1 gap-2 sm:gap-2.5 rounded-lg py-1 transition-colors ${mine ? 'flex-row-reverse' : ''} ${selecting ? 'pointer-events-none' : ''}`}
     >
       {!mine &&
         showSender &&
@@ -399,7 +400,7 @@ export function MessageItem({
           <InitialAvatar name={msg.sender_name} size={32} />
         ))}
       <div
-        className={`flex min-w-0 flex-col ${mine ? 'items-end' : 'items-start'} ${wide ? 'w-full' : 'max-w-[85%] sm:max-w-[75%]'}`}
+        className={`flex min-w-0 flex-col ${mine ? 'items-end' : 'items-start'} ${wide ? 'w-full' : 'max-w-full sm:max-w-[75%]'}`}
       >
         {!mine &&
           (wide ? (
@@ -412,14 +413,18 @@ export function MessageItem({
           ))}
         <div
           className={`min-w-0 max-w-full rounded-3xl ${
-            wide
-              ? 'w-full text-slate-900'
-              : mine
-                ? 'bg-slate-900 px-4 py-2.5 text-white'
-                : 'bg-slate-100 px-4 py-2.5 text-slate-900'
+            mine
+              ? 'bg-slate-900 px-3.5 py-2 text-white sm:px-4 sm:py-2.5'
+              : `bg-slate-100 px-3.5 py-2 text-slate-900 sm:px-4 sm:py-2.5 ${wide ? 'w-full' : ''}`
           }`}
         >
           {msg.meta.quote && <QuoteBlock quote={msg.meta.quote} inverted={mine} />}
+          {msg.meta.compact && (
+            <span className="mb-1.5 inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-xs text-slate-600" data-testid="compact-label">
+              <Icon name="newTopic" size={12} />
+              上下文摘要
+            </span>
+          )}
           {!mine && <RunTrace msg={msg} />}
           {mine ? (
             <p className="whitespace-pre-wrap break-words text-[15px] leading-relaxed">{msg.content}</p>
@@ -440,7 +445,7 @@ export function MessageItem({
           <span className="mt-1 text-xs text-slate-500">已中断{msg.meta.error && msg.meta.error !== 'interrupted' ? `：${msg.meta.error}` : ''}</span>
         )}
       </div>
-      {!wide && actions}
+      {!wide && <div className="mb-1 flex shrink-0 flex-col self-end sm:flex-row">{actions}</div>}
     </div>
   );
   if (!selecting) return row;
@@ -651,18 +656,23 @@ export function Composer({
   );
 }
 
+const NONE: number[] = [];
+
 /**
  * Keeps a chat's messages and busy bots in sync with the server.
- * @return Messages, busy bot ids, and helpers to page and append.
+ * @param initialQueued Busy bots that are still waiting for their turn.
+ * @return Messages, busy and queued bot ids, and helpers to page and append.
  */
-export function useChatStream(chatId: number, initialBusy: number[]) {
+export function useChatStream(chatId: number, initialBusy: number[], initialQueued: number[] = NONE) {
   const {authed} = useAuth();
   const [messages, setMessages] = useState<ChatMessage[] | null>(null);
   const [busy, setBusy] = useState<number[]>(initialBusy);
+  const [queued, setQueued] = useState<number[]>(initialQueued);
   const [hasMore, setHasMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => setBusy(initialBusy), [initialBusy]);
+  useEffect(() => setQueued(initialQueued), [initialQueued]);
   const [epoch, setEpoch] = useState(0);
 
   useEffect(() => {
@@ -718,7 +728,9 @@ export function useChatStream(chatId: number, initialBusy: number[]) {
       );
     } else if (e.type === 'bot.status') {
       const id = Number(e.bot_id);
-      setBusy((b) => (e.state === 'running' ? [...new Set([...b, id])] : b.filter((x) => x !== id)));
+      const active = e.state === 'running' || e.state === 'queued';
+      setBusy((b) => (active ? [...new Set([...b, id])] : b.filter((x) => x !== id)));
+      setQueued((q) => (e.state === 'queued' ? [...new Set([...q, id])] : q.filter((x) => x !== id)));
     }
   });
   useEffect(() => () => clearTimeout(readTimer.current), []);
@@ -758,7 +770,7 @@ export function useChatStream(chatId: number, initialBusy: number[]) {
     return rows.some((m) => m.id === id);
   };
 
-  return {messages, busy, hasMore, error, upsert, loadOlder, loadThrough, connected};
+  return {messages, busy, queued, hasMore, error, upsert, loadOlder, loadThrough, connected};
 }
 
 /** Scrollable message list that sticks to the bottom while the user is there. */
@@ -894,21 +906,44 @@ export function MessageList({
   );
 }
 
+/** How long the connection must stay down before the header says so. */
+const BANNER_DELAY_MS = 3000;
+
 /** Header shared by DM and group views. */
 export function ChatHeader({
   chat,
   busy,
+  queued = NONE,
   actions,
   connected = true,
 }: {
   chat: ChatDetail;
   busy: number[];
+  queued?: number[];
   actions?: ReactNode;
   connected?: boolean;
 }) {
-  const working = chat.members.filter((m) => m.bot_id !== null && busy.includes(m.bot_id));
+  const active = chat.members.filter((m) => m.bot_id !== null && busy.includes(m.bot_id));
+  const waiting = active.filter((m) => queued.includes(m.bot_id!));
+  const working = active.filter((m) => !queued.includes(m.bot_id!));
+  const status = [
+    working.length > 0 ? `${working.map((m) => m.name).join('、')} 正在工作…` : '',
+    waiting.length > 0 ? `${waiting.map((m) => m.name).join('、')} 排队中` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
   const seen = useRef(false);
   if (connected) seen.current = true;
+  // Quick reconnects (a token refresh, a blip) are not worth a banner.
+  const [lost, setLost] = useState(false);
+  useEffect(() => {
+    if (connected) {
+      setLost(false);
+      return;
+    }
+    const t = setTimeout(() => setLost(true), BANNER_DELAY_MS);
+    return () => clearTimeout(t);
+  }, [connected]);
   return (
     <>
     <div className="flex items-center gap-2.5 border-b border-slate-200 bg-white px-2 py-2.5 sm:px-5">
@@ -918,10 +953,10 @@ export function ChatHeader({
       <ChatAvatar chat={chat} size={32} />
       <div className="min-w-0 flex-1">
         <p className="truncate text-base font-medium leading-tight">{chat.title}</p>
-        <p className={`flex items-center gap-1.5 truncate text-xs ${working.length > 0 ? 'text-slate-700' : 'text-slate-500'}`}>
-          {working.length > 0 && <Spinner className="size-3" />}
-          {working.length > 0
-            ? `${working.map((m) => m.name).join('、')} 正在工作…`
+        <p className={`flex items-center gap-1.5 truncate text-xs ${active.length > 0 ? 'text-slate-700' : 'text-slate-500'}`}>
+          {active.length > 0 && <Spinner className="size-3" />}
+          {active.length > 0
+            ? status
             : chat.kind === 'group'
               ? `${chat.members.length} 位成员${chat.project_name ? ` · ${chat.project_name}` : ''}`
               : chat.project_name
@@ -931,7 +966,7 @@ export function ChatHeader({
       </div>
       {actions}
     </div>
-    {!connected && seen.current && (
+    {!connected && lost && seen.current && (
       <p role="status" className="flex items-center justify-center gap-1.5 bg-amber-50 px-3 py-1 text-xs text-amber-800">
         <Spinner className="size-3 border-amber-200 border-t-amber-700" />
         连接已断开，正在重连…运行状态可能不是最新
@@ -945,7 +980,7 @@ export function ChatHeader({
 function DmView({chat}: {chat: ChatDetail}) {
   const {authed, user} = useAuth();
   const navigate = useNavigate();
-  const stream = useChatStream(chat.id, chat.busy_bot_ids);
+  const stream = useChatStream(chat.id, chat.busy_bot_ids, chat.queued_bot_ids);
   const avatars = useMemo(() => new Map(chat.members.filter((m) => m.bot_id).map((m) => [m.bot_id!, m.avatar_url])), [chat]);
   const [confirm, setConfirm] = useState(false);
   const [quote, setQuote] = useState<ChatMessage | null>(null);
@@ -961,6 +996,7 @@ function DmView({chat}: {chat: ChatDetail}) {
       <ChatHeader
         chat={chat}
         busy={stream.busy}
+        queued={stream.queued}
         connected={stream.connected}
         actions={
           <>

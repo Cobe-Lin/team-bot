@@ -56,6 +56,16 @@ class VerifyRequest(BaseModel):
     token: str = Field(min_length=1, max_length=256)
 
 
+class DirectoryUser(BaseModel):
+    """A colleague as other members see them, e.g. when inviting to a group."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    email: str
+    display_name: str
+
+
 class UserOut(BaseModel):
     """Public view of a user."""
 

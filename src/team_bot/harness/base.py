@@ -118,6 +118,8 @@ class ToolStarted:
     name: str
     summary: str = ""
     input: dict = field(default_factory=dict)
+    parent: str | None = None
+    """Id of the subagent tool call (e.g. ``Task``) that made this call, if any."""
 
 
 @dataclass(frozen=True)

@@ -85,7 +85,7 @@ class BulkIn(BaseModel):
 
 
 class EnvVarOut(BaseModel):
-    """An env var with its value masked."""
+    """An env var; only non-sensitive values are returned in plain text."""
 
     id: int
     name: str
@@ -95,11 +95,13 @@ class EnvVarOut(BaseModel):
     description: str
     group: str
     masked_value: str
+    value: str | None
     created_at: datetime
     updated_at: datetime
 
 
 def _out(cipher: Cipher, var: EnvVar) -> EnvVarOut:
+    plain = decrypt_value(cipher, var)
     return EnvVarOut(
         id=var.id,
         name=var.name,
@@ -108,7 +110,8 @@ def _out(cipher: Cipher, var: EnvVar) -> EnvVarOut:
         sensitive=var.sensitive,
         description=var.description,
         group=var.group_name,
-        masked_value=mask(decrypt_value(cipher, var), var.sensitive),
+        masked_value=mask(plain, var.sensitive),
+        value=None if var.sensitive else plain,
         created_at=var.created_at,
         updated_at=var.updated_at,
     )

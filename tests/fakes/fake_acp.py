@@ -4,7 +4,11 @@ import json
 import os
 import sys
 
-CONFIG = {"model": "m-a", "thought": "low"}
+# FAKE_NO_MODEL mimics ZCode with no model chosen yet.
+CONFIG = {"model": None if os.environ.get("FAKE_NO_MODEL") else "m-a", "thought": "low"}
+# FAKE_STALE_LOAD mimics a ZCode session saved under another provider: it loads,
+# but prompting it fails because its model cannot be created.
+STALE = bool(os.environ.get("FAKE_STALE_LOAD"))
 
 
 def send(msg):
@@ -27,7 +31,7 @@ while (msg := read()) is not None:
         send(
             {
                 "id": mid,
-                "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": False}},
+                "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": STALE}},
             }
         )
     elif method == "session/new":
@@ -51,6 +55,11 @@ while (msg := read()) is not None:
             },
         ]
         send({"id": mid, "result": {"sessionId": "s-1", "configOptions": options}})
+    elif method == "session/load":
+        send({"id": mid, "result": {}})
+    elif method == "session/prompt" and params["sessionId"] != "s-1":
+        message = "ZCode turn failed: CONFIGURATION_ERROR Select a model before continuing"
+        send({"id": mid, "error": {"code": -32603, "message": message}})
     elif method == "session/set_config_option":
         CONFIG[params["configId"]] = params["value"]
         send({"id": mid, "result": {}})

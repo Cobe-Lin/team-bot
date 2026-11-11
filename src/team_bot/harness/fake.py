@@ -83,6 +83,13 @@ class FakeDriver:
                 )
                 yield ToolFinished(tid, ok, "ran" if ok else "denied")
                 out.append(f"[sh {'ok' if ok else 'denied'}]")
+            elif word == "!task":
+                tid, child = uuid.uuid4().hex[:8], uuid.uuid4().hex[:8]
+                yield ToolStarted(tid, "Task", arg)
+                yield ToolStarted(child, "Bash", "ls", parent=tid)
+                yield ToolFinished(child, True, "ran")
+                yield ToolFinished(tid, True, "done")
+                out.append("[task ok]")
             elif word == "!write":
                 tid = uuid.uuid4().hex[:8]
                 yield ToolStarted(tid, "Write", arg)

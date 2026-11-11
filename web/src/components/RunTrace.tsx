@@ -1,7 +1,9 @@
 /**
  * @fileoverview A bot reply's working process: live status while it runs,
  * then a collapsed "thought / used N tools / took Xs" summary that expands
- * into the reasoning and each tool call with its input and output.
+ * into the reasoning and each tool call with its input and output. Calls made
+ * by a subagent nest under the call that started it, so a task fanned out to
+ * several agents reads as a tree.
  */
 import {useEffect, useState} from 'react';
 
@@ -47,19 +49,51 @@ export function Spinner({className = ''}: {className?: string}) {
   );
 }
 
-function ToolRow({tool, now}: {tool: ToolCall; now: number}) {
+/** Tool calls grouped by the subagent call that made them ('' = the main agent). */
+export function toolTree(tools: ToolCall[]): Map<string, ToolCall[]> {
+  const ids = new Set(tools.map((t) => t.id));
+  const tree = new Map<string, ToolCall[]>();
+  for (const t of tools) {
+    const key = t.parent && ids.has(t.parent) && t.parent !== t.id ? t.parent : '';
+    tree.set(key, [...(tree.get(key) ?? []), t]);
+  }
+  return tree;
+}
+
+function Narration({text}: {text: string}) {
+  return (
+    <p className="max-h-40 overflow-y-auto px-1.5 pt-1 text-xs leading-relaxed whitespace-pre-wrap break-words text-slate-600">
+      {text}
+    </p>
+  );
+}
+
+function ToolList({tools, tree, now}: {tools: ToolCall[]; tree: Map<string, ToolCall[]>; now: number}) {
+  return (
+    <ul className="space-y-0.5">
+      {tools.map((t) => (
+        <ToolRow key={t.id} tool={t} tree={tree} now={now} />
+      ))}
+    </ul>
+  );
+}
+
+function ToolRow({tool, tree, now}: {tool: ToolCall; tree: Map<string, ToolCall[]>; now: number}) {
   const [open, setOpen] = useState(false);
+  const children = tree.get(tool.id) ?? [];
+  const [showChildren, setShowChildren] = useState(true);
   const running = tool.ok === null;
   const end = tool.finished_at ? Date.parse(tool.finished_at) : now;
   const took = since(tool.started_at, end);
   const hasDetail = Boolean(tool.input || tool.output || tool.has_output);
   return (
     <li className="min-w-0">
+      {tool.before && <Narration text={tool.before} />}
       <button
         type="button"
         onClick={() => hasDetail && setOpen(!open)}
         aria-expanded={hasDetail ? open : undefined}
-        className={`flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left text-xs ${
+        className={`flex w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-md px-1.5 py-1 text-left text-xs sm:gap-2 ${
           hasDetail ? 'cursor-pointer hover:bg-slate-100' : 'cursor-default'
         }`}
       >
@@ -73,12 +107,25 @@ function ToolRow({tool, now}: {tool: ToolCall; now: number}) {
             aria-label={tool.ok ? '成功' : '失败'}
           />
         )}
-        <span className="shrink-0 font-mono font-semibold text-slate-700">{tool.name}</span>
+        {/* Long MCP tool names shrink before the badge and timing do, so the
+            row never pushes past the bubble on a phone. */}
+        <span className="min-w-0 shrink truncate font-mono font-semibold text-slate-700" title={tool.name}>
+          {tool.name}
+        </span>
         <span className="min-w-0 flex-1 truncate font-mono text-slate-500" title={tool.summary}>
           {tool.summary}
         </span>
+        {children.length > 0 && (
+          <span
+            className="shrink-0 rounded bg-indigo-50 px-1.5 whitespace-nowrap text-[11px] text-indigo-800"
+            title={`子 agent · ${children.length} 步`}
+          >
+            <span className="hidden sm:inline">子 agent · </span>
+            {children.length} 步
+          </span>
+        )}
         {took !== null && (running || took >= 1000) && (
-          <span className="shrink-0 tabular-nums text-slate-500">{formatDuration(took)}</span>
+          <span className={`shrink-0 tabular-nums text-slate-500 ${running ? '' : 'hidden sm:inline'}`}>{formatDuration(took)}</span>
         )}
         {hasDetail && (
           <Icon name="chevron" size={14} className={`shrink-0 text-slate-400 transition-transform ${open ? 'rotate-90' : ''}`} />
@@ -89,6 +136,20 @@ function ToolRow({tool, now}: {tool: ToolCall; now: number}) {
           {tool.input && <Detail label="输入" text={tool.input} />}
           {tool.output && <Detail label="输出" text={tool.output} />}
           {!tool.output && tool.has_output && <p className="text-[11px] text-slate-500">正在加载输出…</p>}
+        </div>
+      )}
+      {children.length > 0 && (
+        <div className="ml-1.5 border-l-2 border-indigo-100 pl-1.5 sm:ml-3 sm:pl-2">
+          <button
+            type="button"
+            onClick={() => setShowChildren(!showChildren)}
+            aria-expanded={showChildren}
+            className="flex cursor-pointer items-center gap-1 rounded px-1 py-0.5 text-[11px] text-slate-500 hover:bg-slate-100"
+          >
+            <Icon name="chevron" size={12} className={`shrink-0 transition-transform ${showChildren ? 'rotate-90' : ''}`} />
+            {showChildren ? '收起子 agent 步骤' : `展开子 agent 的 ${children.length} 步`}
+          </button>
+          {showChildren && <ToolList tools={children} tree={tree} now={now} />}
         </div>
       )}
     </li>
@@ -126,7 +187,7 @@ function UsageLine({usage}: {usage: NonNullable<ChatMessage['meta']['usage']>}) 
 function currentStep(msg: ChatMessage): string {
   const tools = msg.meta.tools ?? [];
   const active = [...tools].reverse().find((t) => t.ok === null);
-  if (active) return `正在运行 ${active.name}`;
+  if (active) return active.parent ? `子 agent 正在运行 ${active.name}` : `正在运行 ${active.name}`;
   if (msg.content) return '正在回复';
   if (msg.meta.thinking) return '正在思考';
   return tools.length ? '正在处理' : '准备中';
@@ -163,6 +224,8 @@ export function RunTrace({msg}: {msg: ChatMessage}) {
   }, [open, trimmed, authed, msg.chat_id, msg.id]);
   const meta = full ?? msg.meta;
   const tools = meta.tools ?? [];
+  const tree = toolTree(tools);
+  const agents = tools.filter((t) => tree.has(t.id)).length;
   const thinking = meta.thinking ?? '';
   const start = msg.meta.started_at ?? msg.created_at;
   const end = !running && msg.meta.finished_at ? Date.parse(msg.meta.finished_at) : now;
@@ -180,6 +243,7 @@ export function RunTrace({msg}: {msg: ChatMessage}) {
   else {
     if (thinking) parts.push('已思考');
     if (tools.length) parts.push(`调用 ${tools.length} 个工具`);
+    if (agents) parts.push(`${agents} 个子 agent`);
     if (msg.status === 'interrupted') parts.push('已中断');
     if (msg.status === 'error') parts.push('出错');
     if (!thinking && !tools.length && notes.length) parts.push(notes[0]);
@@ -219,11 +283,7 @@ export function RunTrace({msg}: {msg: ChatMessage}) {
           )}
           {loadFailed && <p className="text-xs text-red-700">完整过程加载失败，请收起后重试</p>}
           {tools.length > 0 && (
-            <ul className="space-y-0.5">
-              {tools.map((t) => (
-                <ToolRow key={t.id} tool={t} now={now} />
-              ))}
-            </ul>
+            <ToolList tools={tree.get('') ?? []} tree={tree} now={now} />
           )}
           {usage && <UsageLine usage={usage} />}
         </div>

@@ -115,6 +115,8 @@ export interface EnvVar {
   /** Group name, '' for none; groups are per scope and bindable as a whole. */
   group: string;
   masked_value: string;
+  /** Plain value for non-sensitive variables; null when sensitive. */
+  value: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -171,6 +173,7 @@ export interface Bot {
   effort: string | null;
   visibility: 'private' | 'public';
   allow_reference: boolean;
+  allow_edit: boolean;
   forked_from_id: number | null;
   system_kind: string | null;
   is_owner: boolean;
@@ -295,6 +298,8 @@ export interface ChatMember {
 export interface ChatDetail extends Chat {
   members: ChatMember[];
   busy_bot_ids: number[];
+  /** Busy bots still waiting for a free slot or their project folder. */
+  queued_bot_ids?: number[];
 }
 
 /** A tool call shown under a bot reply. */
@@ -303,6 +308,10 @@ export interface ToolCall {
   name: string;
   summary: string;
   ok: boolean | null;
+  /** Id of the subagent call (Task / Agent) that made this call. */
+  parent?: string | null;
+  /** What the agent said just before this call; narration, not the answer. */
+  before?: string;
   /** Shortened tool input, when it is safe to show. */
   input?: string;
   /** Shortened tool output, when it is safe to show. */
@@ -351,6 +360,12 @@ export interface ChatMessage {
     persona_updated?: boolean;
     /** System note that starts a new topic. */
     reset?: boolean;
+    /** Set on a new-topic note that only one bot's context restarts at. */
+    bot_id?: number;
+    /** A bot's own summary of the conversation, written to compact its context. */
+    compact?: boolean;
+    /** New-topic note after a compaction: id of the summary it continues from. */
+    compacted?: number;
     [key: string]: unknown;
   };
   status: 'done' | 'streaming' | 'error' | 'interrupted';
@@ -479,4 +494,11 @@ export interface AccountLogin {
   url: string | null;
   code: string | null;
   message: string;
+}
+
+/** A verified colleague, as listed by `GET /api/users` for invitations. */
+export interface DirectoryUser {
+  id: number;
+  email: string;
+  display_name: string;
 }

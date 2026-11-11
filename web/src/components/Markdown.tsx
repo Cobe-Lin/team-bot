@@ -6,7 +6,7 @@
  */
 import {Children, isValidElement, lazy, Suspense, type ReactElement} from 'react';
 import ReactMarkdown from 'react-markdown';
-import type {Components} from 'react-markdown';
+import type {Components, Options} from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
 import {OpenUISource} from '../openui/OpenUISource';
@@ -51,6 +51,12 @@ const settled = components(false);
 const live = components(true);
 
 /**
+ * GFM, but only `~~text~~` strikes through: Chinese replies write ranges as
+ * `3~5 天`, and a single tilde would cross out everything between two of them.
+ */
+const GFM: Options['remarkPlugins'] = [[remarkGfm, {singleTilde: false}]];
+
+/**
  * Renders untrusted Markdown safely (raw HTML is not interpreted).
  *
  * @param streaming The text is still arriving, so OpenUI blocks may be incomplete.
@@ -58,7 +64,7 @@ const live = components(true);
 export function Markdown({children, streaming = false}: {children: string; streaming?: boolean}) {
   return (
     <div className="md">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={streaming ? live : settled}>
+      <ReactMarkdown remarkPlugins={GFM} components={streaming ? live : settled}>
         {children}
       </ReactMarkdown>
     </div>

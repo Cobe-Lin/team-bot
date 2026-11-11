@@ -142,6 +142,23 @@ async def test_acp_session_catalog_and_selection(tmp_path):
     req = TurnRequest("hi", str(tmp_path), model="not-offered")
     events = await collect(drv.run(req, allow([]), TurnControl()))
     assert events[-1].text.endswith("cfg=m-a/low;mode=build")
+    # An agent without a current model gets the first offered one, since
+    # ZCode refuses to run otherwise ("Select a model before continuing").
+    for model in (None, "not-offered"):
+        req = TurnRequest("hi", str(tmp_path), model=model, env={"FAKE_NO_MODEL": "1"})
+        events = await collect(drv.run(req, allow([]), TurnControl()))
+        assert events[-1].text.endswith("cfg=m-a/low;mode=build"), events[-1]
+
+
+async def test_acp_stale_resumed_session_falls_back_to_a_new_one(tmp_path):
+    """A resumed session that cannot start its model is replaced, not reported."""
+    drv = AcpDriver("t", "T", f"{sys.executable} {FAKES / 'fake_acp.py'}", session_catalog=True)
+    req = TurnRequest(
+        "hi", str(tmp_path), resume="old", system_prompt="p", env={"FAKE_STALE_LOAD": "1"}
+    )
+    events = await collect(drv.run(req, allow([]), TurnControl()))
+    assert [e for e in events if isinstance(e, SessionId)] == [SessionId("old"), SessionId("s-1")]
+    assert events[-1] == TurnDone("chose=yes;has_instr=True;cfg=m-a/low;mode=-")
 
 
 def test_parse_session_catalog_legacy_models():

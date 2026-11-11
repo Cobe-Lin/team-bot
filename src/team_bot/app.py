@@ -15,7 +15,7 @@ from team_bot import __version__, logredact
 from team_bot.accounts.cli import Logins
 from team_bot.accounts.routes import router as accounts_router
 from team_bot.auth.ratelimit import LoginLimiter
-from team_bot.auth.routes import admin_router
+from team_bot.auth.routes import admin_router, users_router
 from team_bot.auth.routes import router as auth_router
 from team_bot.auth.security import TokenService, load_secret_key
 from team_bot.bots.avatar import generate_image
@@ -32,6 +32,7 @@ from team_bot.danger.routes import router as danger_router
 from team_bot.db import make_engine, make_session_factory
 from team_bot.drafts.routes import router as drafts_router
 from team_bot.envvars.routes import router as env_router
+from team_bot.extensions import links as skill_links
 from team_bot.extensions import search as ext_search
 from team_bot.extensions import store as ext_store
 from team_bot.extensions.jobs import SkillJobRunner
@@ -70,6 +71,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Seeds built-in data and binds realtime services to the server loop."""
     with app.state.session_factory() as session:
         seed_extension_presets(session, app.state.settings.home)
+        skill_links.sync(app.state.settings.home)
         seed_system_bots(session, _legacy_tool_bot(app, session))
         app.state.broker.cancel_stale(session)
         app.state.skill_jobs.recover(session)
@@ -143,6 +145,7 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
         auth_router,
         accounts_router,
         admin_router,
+        users_router,
         instance_router,
         extensions_router,
         skill_jobs_router,

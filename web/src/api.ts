@@ -109,6 +109,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   member_required: '请选择 bot 或填写邮箱',
   already_member: '已经是群成员',
   bot_busy: 'bot 正在回复，先停止或等它说完',
+  nothing_to_compact: '这个话题里 bot 还没回复过，没有可压缩的内容',
   approval_not_found: '审批不存在',
   approval_closed: '该审批已被处理',
   grant_not_found: '授权不存在或已撤销',

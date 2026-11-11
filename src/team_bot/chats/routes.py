@@ -66,6 +66,7 @@ class ChatIn(BaseModel):
     title: str = Field(default="", max_length=120)
     bot_ids: list[int] = Field(default_factory=list, max_length=20)
     emails: list[str] = Field(default_factory=list, max_length=50)
+    user_ids: list[int] = Field(default_factory=list, max_length=50)
 
 
 class ChatPatch(BaseModel):
@@ -75,9 +76,10 @@ class ChatPatch(BaseModel):
 
 
 class MemberIn(BaseModel):
-    """Adds a bot (by id) or a human (by email) to a group."""
+    """Adds a bot (by id) or a human (by user id or email) to a group."""
 
     bot_id: int | None = None
+    user_id: int | None = None
     email: str | None = Field(default=None, max_length=320)
 
 
@@ -160,6 +162,7 @@ class ChatDetail(ChatOut):
 
     members: list[MemberOut]
     busy_bot_ids: list[int]
+    queued_bot_ids: list[int] = []
 
 
 def user_from_token(session: Session, tokens: TokenService, token: str | None) -> User | None:
@@ -256,6 +259,7 @@ def chat_detail(request: Request, session: Session, chat: Chat, membership: Chat
         members=members,
         busy=bool(busy),
         busy_bot_ids=busy,
+        queued_bot_ids=request.app.state.runner.queued_bots(chat.id),
     )
 
 
@@ -305,12 +309,20 @@ def _user_by_email(session: Session, email: str) -> User:
     return found
 
 
+def _user_by_id(session: Session, user_id: int) -> User:
+    found = session.get(User, user_id)
+    if found is None or not found.is_verified:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="user_not_found")
+    return found
+
+
 def _create_group(body: ChatIn, request: Request, session: Session, user: User) -> ChatDetail:
     if body.project_id is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="project_required")
     project = get_accessible_project(session, body.project_id, user)
     bots = [_usable_bot(session, bid, user) for bid in dict.fromkeys(body.bot_ids)]
     humans = [_user_by_email(session, e) for e in dict.fromkeys(body.emails)]
+    humans += [_user_by_id(session, uid) for uid in dict.fromkeys(body.user_ids)]
     title = body.title.strip() or project.name
     chat = Chat(kind="group", title=title, project_id=project.id, created_by=user.id)
     session.add(chat)
@@ -369,8 +381,12 @@ def add_member(
         )
         name = bot.name
         member = ChatMember(chat_id=chat.id, bot_id=bot.id, added_by=user.id)
-    elif body.email:
-        human = _user_by_email(session, body.email)
+    elif body.user_id is not None or body.email:
+        human = (
+            _user_by_id(session, body.user_id)
+            if body.user_id is not None
+            else _user_by_email(session, body.email or "")
+        )
         exists = select(ChatMember).where(
             ChatMember.chat_id == chat.id, ChatMember.user_id == human.id
         )
@@ -657,7 +673,7 @@ def send_message(
     membership.last_seen_message_id = msg.id
     session.commit()
     for bot_id in targets:
-        request.app.state.runner.submit(chat.id, bot_id)
+        request.app.state.runner.submit(chat.id, bot_id, user.id)
     return message_dict(session, msg)
 
 
@@ -734,9 +750,14 @@ def viewable(content_type: str) -> bool:
 def interrupt(
     chat_id: int, body: InterruptIn, request: Request, session: SessionDep, user: CurrentUser
 ) -> None:
-    """Stops running bot turns in the chat."""
+    """Stops bot turns in the chat for the caller.
+
+    The running turn stops and the caller's own queued requests are dropped;
+    requests other members queued meanwhile still get answered.
+    """
     get_member_chat(session, chat_id, user)
-    request.app.state.runner.interrupt(chat_id, body.bot_id)
+    upto = session.scalar(select(func.max(Message.id)).where(Message.chat_id == chat_id)) or 0
+    request.app.state.runner.interrupt(chat_id, body.bot_id, by_user=user.id, upto=upto)
 
 
 @router.post("/{chat_id}/reset", status_code=status.HTTP_204_NO_CONTENT)
@@ -757,13 +778,14 @@ def reset_context(
     busy = set(request.app.state.runner.busy_bots(chat.id))
     if any(m.bot_id in busy for m in members):
         raise HTTPException(status.HTTP_409_CONFLICT, detail="bot_busy")
+    meta: dict = {"reset": True}
     if len(members) == 1 and chat.kind == "group":
         text = f"{user.display_name} 为 {session.get(Bot, members[0].bot_id).name} 开启了新话题"
+        meta["bot_id"] = members[0].bot_id
     else:
         text = f"{user.display_name} 开启了新话题，bot 不再记得之前的内容"
-    note = post_message(
-        session, request.app.state.hub, chat, kind="system", content=text, meta={"reset": True}
-    )
+    hub = request.app.state.hub
+    note = post_message(session, hub, chat, kind="system", content=text, meta=meta)
     for m in members:
         m.pending_ids = []
         m.driver_session = None
@@ -772,6 +794,45 @@ def reset_context(
         m.context_start = note.id
         m.last_seen_message_id = max(m.last_seen_message_id, note.id)
     session.commit()
+
+
+@router.post("/{chat_id}/compact", status_code=status.HTTP_202_ACCEPTED)
+def compact_context(
+    chat_id: int, body: ResetIn, request: Request, session: SessionDep, user: CurrentUser
+) -> dict:
+    """Has one bot (or every bot) sum up its conversation and continue from that.
+
+    Each bot keeps its own context, so each writes its own summary; bots that
+    have not replied in the current topic have nothing to compact and are
+    skipped. Refused while a target bot is replying.
+    """
+    chat, _ = get_member_chat(session, chat_id, user)
+    members = [m for m in bot_members(session, chat.id) if body.bot_id in (None, m.bot_id)]
+    if not members:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="member_not_found")
+    runner = request.app.state.runner
+    busy = set(runner.busy_bots(chat.id))
+    if any(m.bot_id in busy for m in members):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="bot_busy")
+    targets = [
+        m.bot_id
+        for m in members
+        if session.scalar(
+            select(Message.id)
+            .where(
+                Message.chat_id == chat.id,
+                Message.bot_id == m.bot_id,
+                Message.id > m.context_start,
+                Message.kind == "text",
+            )
+            .limit(1)
+        )
+    ]
+    if not targets:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="nothing_to_compact")
+    for bot_id in targets:
+        runner.compact(chat.id, bot_id, user.id)
+    return {"bot_ids": targets}
 
 
 @router.post("/{chat_id}/read", status_code=status.HTTP_204_NO_CONTENT)

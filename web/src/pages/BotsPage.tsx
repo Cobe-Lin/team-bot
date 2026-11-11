@@ -153,16 +153,15 @@ export function BotsPage() {
                   </div>
                 )}
                 <div className="mt-3 flex gap-2">
-                  {bot.can_edit ? (
+                  {bot.can_edit && (
                     <Button size="sm" onClick={() => navigate(`/bots/${bot.id}`)}>
                       编辑
                     </Button>
-                  ) : (
-                    !bot.system_kind && (
-                      <Button size="sm" onClick={() => void fork(bot)}>
-                        Fork
-                      </Button>
-                    )
+                  )}
+                  {!bot.is_owner && !bot.system_kind && (
+                    <Button size="sm" onClick={() => void fork(bot)}>
+                      Fork
+                    </Button>
                   )}
                 </div>
               </Card>

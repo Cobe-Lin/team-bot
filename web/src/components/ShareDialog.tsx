@@ -5,6 +5,7 @@
 import {useState} from 'react';
 
 import {useAuth} from '../auth';
+import {copyText} from '../clipboard';
 import {Icon} from './icons';
 import {Button, Modal, Notice, TextInput} from './ui';
 
@@ -30,11 +31,10 @@ export function shareUrl(path: string): string {
 export function CopyLink({url, title}: {url: string; title: string}) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(url);
+    if (await copyText(url)) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
-    } catch {
+    } else {
       window.prompt('复制这个链接', url);
     }
   };

@@ -80,18 +80,18 @@ test('the Skill 助手 button opens a chat with the system bot', async () => {
   });
 });
 
-test('env var form guesses sensitivity from the name and never shows values', async () => {
+test('env var form guesses sensitivity from the name and shows only plain values', async () => {
   const api = mockApi({
     'POST /api/auth/refresh': () => [200, tokenFor(alice)],
     'GET /api/env-vars': () => [
       200,
-      [{id: 1, name: 'REGION', scope: 'user', project_id: null, sensitive: false, description: '', masked_value: '••••••1a', created_at: '', updated_at: ''}],
+      [{id: 1, name: 'REGION', scope: 'user', project_id: null, sensitive: false, description: '', masked_value: '••••••1a', value: 'us-east-1a', created_at: '', updated_at: ''}],
     ],
     'GET /api/projects': () => [200, []],
     'POST /api/env-vars': (body) => [201, body],
   });
   renderAt('/env');
-  expect(await screen.findByText('••••••1a')).toBeInTheDocument();
+  expect(await screen.findByText('us-east-1a')).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', {name: '新建变量'}));
   await userEvent.type(screen.getByLabelText('名称'), 'DB_PASSWORD');
   expect(screen.getByRole('checkbox', {name: /敏感变量/})).toBeChecked();

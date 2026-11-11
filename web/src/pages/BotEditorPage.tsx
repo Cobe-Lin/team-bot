@@ -34,6 +34,7 @@ interface Form {
   env_groups: string[];
   visibility: 'private' | 'public';
   allow_reference: boolean;
+  allow_edit: boolean;
   email: string;
   api_key: string;
   smtp_host: string;
@@ -57,6 +58,7 @@ const EMPTY: Form = {
   env_groups: [],
   visibility: 'private',
   allow_reference: false,
+  allow_edit: false,
   email: '',
   api_key: '',
   smtp_host: '',
@@ -82,6 +84,7 @@ function toForm(bot: Bot): Form {
     env_groups: bot.env_groups ?? [],
     visibility: bot.visibility,
     allow_reference: bot.allow_reference,
+    allow_edit: bot.allow_edit,
     email: bot.email ?? '',
     smtp_host: bot.smtp?.host ?? '',
     smtp_port: String(bot.smtp?.port ?? 587),
@@ -93,7 +96,7 @@ function toForm(bot: Bot): Form {
 }
 
 /** Builds the API body from the form; secrets are only sent when typed. */
-function toBody(form: Form, isNew: boolean, system = false, background = false): Record<string, unknown> {
+function toBody(form: Form, isNew: boolean, system = false, background = false, shared = false): Record<string, unknown> {
   const danger = {disabled: form.disabled, extra: form.extra.filter((x) => x.pattern.trim())};
   const runtime = {
     harness: form.harness,
@@ -103,6 +106,10 @@ function toBody(form: Form, isNew: boolean, system = false, background = false):
   };
   // Background system bots (the 后台助手) only carry a name and a runtime.
   if (background) return {name: form.name, ...runtime};
+  if (shared) {
+    // Editing someone else's public bot: the owner keeps credentials, mail, danger rules and sharing.
+    return {name: form.name, description: form.description, ...runtime, extension_ids: form.extension_ids};
+  }
   if (system) {
     // System bots accept persona, runtime, extensions and danger rules.
     return {
@@ -128,6 +135,7 @@ function toBody(form: Form, isNew: boolean, system = false, background = false):
     env_groups: form.env_groups,
     visibility: form.visibility,
     allow_reference: form.visibility === 'public' && form.allow_reference,
+    allow_edit: form.visibility === 'public' && form.allow_edit,
     email: form.email,
     danger_config: danger,
   };
@@ -544,6 +552,10 @@ export function BotEditorPage() {
   if (bot && !bot.can_edit) return <ReadOnlyBot bot={bot} />;
   const system = Boolean(bot?.system_kind);
   const background = bot?.system_kind === 'tool';
+  // A public bot another user allows everyone to edit.
+  const shared = Boolean(bot && !system && !bot.is_owner);
+  // Bots others run may only mount public extensions.
+  const publicOnly = system || shared;
 
   const harness = harnesses.data?.find((h) => h.name === form.harness);
 
@@ -553,7 +565,7 @@ export function BotEditorPage() {
     setError(null);
     setMessage(null);
     try {
-      const body = toBody(form, isNew, system, background);
+      const body = toBody(form, isNew, system, background, shared);
       const saved = isNew
         ? await authed<Bot>('/api/bots', {body})
         : await authed<Bot>(`/api/bots/${id}`, {method: 'PATCH', body});
@@ -614,10 +626,12 @@ export function BotEditorPage() {
             ? '后台助手负责把自然语言转换成定时任务、生成 Skill 草稿等后台任务。它不参与聊天，只需要设置运行方式，修改对所有用户生效。'
             : system
               ? '系统内置 Bot，修改对所有用户生效。'
-              : undefined
+              : shared
+                ? `${bot?.owner_name ?? '作者'} 允许他人编辑这个 Bot。修改对所有使用者生效；API Key、环境变量、邮件、危险规则和分享设置只有作者能改。`
+                : undefined
         }
         actions={
-          background ? undefined : bot && system ? (
+          background || shared ? undefined : bot && system ? (
             <Button onClick={() => void reset()}>恢复默认</Button>
           ) : bot && (
             <>
@@ -700,7 +714,7 @@ export function BotEditorPage() {
             />
           </div>
           {accountHarness && <AccountModelNote account={pickedAccount(accounts.data ?? [], form.harness, form.account_id)} model={form.model} />}
-          {!system && !accountHarness && (
+          {!system && !shared && !accountHarness && (
             <>
             <TextInput
               label="API Key（可选）"
@@ -714,7 +728,7 @@ export function BotEditorPage() {
             {bot?.has_api_key && <ClearApiKey onClear={clearApiKey} />}
             </>
           )}
-          {!system && accountHarness && bot?.has_api_key && (
+          {!system && !shared && accountHarness && bot?.has_api_key && (
             <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
               <p>
                 这个 bot 还保存着旧的 API Key，它会优先于上面的运行账号。建议把它添加到{' '}
@@ -729,11 +743,11 @@ export function BotEditorPage() {
         {!background && (
         <Section
           title="Skill 与插件"
-          hint={`Skill 所有引擎都能用；插件由 Claude Code / CodeBuddy 原生加载，其他引擎只能用插件里的 Skill、命令和本地 MCP，只含其他组件的插件不能挂载。${system ? '系统 Bot 只能挂载公开的条目。' : ''}`}
+          hint={`Skill 所有引擎都能用；插件由 Claude Code / CodeBuddy 原生加载，其他引擎只能用插件里的 Skill、命令和本地 MCP，只含其他组件的插件不能挂载。${publicOnly ? '他人也会使用这个 Bot，只能挂载公开的条目。' : ''}`}
         >
           {droppedNote && <Notice tone="warning">{droppedNote}</Notice>}
           <ExtensionPicker
-            available={(extensions.data ?? []).filter((e) => !system || e.visibility === 'public')}
+            available={(extensions.data ?? []).filter((e) => !publicOnly || e.visibility === 'public')}
             mounted={bot?.extensions ?? []}
             selected={form.extension_ids}
             harness={form.harness}
@@ -742,7 +756,7 @@ export function BotEditorPage() {
         </Section>
         )}
 
-        {!system && (
+        {!system && !shared && (
         <Section title="环境变量" hint="运行时注入；敏感变量的值只能通过 get_secret 工具在审批后读取。勾选整组时，之后加入该组的变量也会自动带上。">
           <EnvBindingPicker
             vars={(envVars.data ?? []).filter((v) => v.scope === 'user')}
@@ -758,7 +772,7 @@ export function BotEditorPage() {
         </Section>
         )}
 
-        {!system && (
+        {!system && !shared && (
         <Section title="邮件" hint="Bot 用于发送邮件的身份。留空 SMTP 则使用实例默认配置。">
           <TextInput label="发件邮箱" type="email" value={form.email} onChange={(e) => set('email', e.target.value)} />
           <div className="grid gap-x-4 sm:grid-cols-[1fr_8rem]">
@@ -789,7 +803,7 @@ export function BotEditorPage() {
         </Section>
         )}
 
-        {!background && (
+        {!background && !shared && (
         <Section title="危险操作" hint="命中的操作需要人工审批后才会执行。关闭某条规则即对该 Bot 放行。">
           <DangerRulesEditor
             value={{disabled: form.disabled, extra: form.extra}}
@@ -798,7 +812,7 @@ export function BotEditorPage() {
         </Section>
         )}
 
-        {!system && (
+        {!system && !shared && (
         <Section title="分享">
           <Toggle
             label="公开到 Bot 市场"
@@ -819,6 +833,12 @@ export function BotEditorPage() {
                   直接引用时，Bot 会以<strong>你的</strong> API Key、环境变量和邮箱身份为他人工作，可能产生费用或泄露凭据。
                 </Notice>
               )}
+              <Toggle
+                label="允许他人编辑"
+                hint="其他用户可以修改名称、头像、人设、运行方式和 Skill。API Key、环境变量、邮件、危险规则和分享设置仍只有你能改，也只有你能删除。"
+                checked={form.allow_edit}
+                onChange={(on) => set('allow_edit', on)}
+              />
             </>
           )}
         </Section>

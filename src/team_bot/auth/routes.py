@@ -18,6 +18,7 @@ from team_bot.auth import service
 from team_bot.auth.deps import AdminUser, CurrentUser, SessionDep, get_tokens
 from team_bot.auth.schemas import (
     AdminCreateUserRequest,
+    DirectoryUser,
     EmailRequest,
     LoginRequest,
     RegisterRequest,
@@ -36,6 +37,7 @@ _COOKIE_PATH = "/api/auth"
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 admin_router = APIRouter(prefix="/api/admin", tags=["admin"])
+users_router = APIRouter(prefix="/api/users", tags=["users"])
 
 TokensDep = Annotated[TokenService, Depends(get_tokens)]
 
@@ -192,6 +194,15 @@ def logout_all(user: CurrentUser, response: Response, session: SessionDep) -> No
 def me(user: CurrentUser) -> UserOut:
     """Returns the current user."""
     return UserOut.model_validate(user)
+
+
+@users_router.get("")
+def directory(_: CurrentUser, session: SessionDep) -> list[DirectoryUser]:
+    """Lists verified colleagues by name, so members can pick whom to invite."""
+    users = session.scalars(
+        select(User).where(User.email_verified_at.is_not(None)).order_by(User.display_name)
+    )
+    return [DirectoryUser.model_validate(u) for u in users]
 
 
 @admin_router.get("/users")

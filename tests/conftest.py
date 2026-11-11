@@ -24,6 +24,12 @@ class FakeMailer:
         return re.search(r"token=([\w-]+)", self.sent[-1].body).group(1)
 
 
+@pytest.fixture(autouse=True)
+def _skill_link_home(tmp_path, monkeypatch):
+    """Keeps global skill links out of the real home folder."""
+    monkeypatch.setenv("TEAM_BOT_SKILL_LINK_HOME", str(tmp_path / "user-home"))
+
+
 @pytest.fixture
 def settings(tmp_path):
     s = Settings(

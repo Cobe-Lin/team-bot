@@ -84,6 +84,7 @@ class BotIn(BaseModel):
     env_groups: list[str] = Field(default_factory=list, max_length=50)
     visibility: Visibility = "private"
     allow_reference: bool = False
+    allow_edit: bool = False
     email: EmailStr | None = None
     api_key: str | None = Field(default=None, max_length=500)
     account_id: int | None = None
@@ -112,6 +113,7 @@ class BotPatch(BaseModel):
     env_groups: list[str] | None = Field(default=None, max_length=50)
     visibility: Visibility | None = None
     allow_reference: bool | None = None
+    allow_edit: bool | None = None
     email: EmailStr | Literal[""] | None = None
     api_key: str | None = Field(default=None, max_length=500)
     account_id: int | None = None
@@ -157,6 +159,7 @@ class BotOut(BaseModel):
     account_id: int | None
     visibility: str
     allow_reference: bool
+    allow_edit: bool
     forked_from_id: int | None
     system_kind: str | None
     is_owner: bool
@@ -202,6 +205,7 @@ def bot_out(request: Request, session: Session, bot: Bot, user: User) -> BotOut:
         account_id=bot.account_id,
         visibility=bot.visibility,
         allow_reference=bot.allow_reference,
+        allow_edit=bot.allow_edit,
         forked_from_id=bot.forked_from_id,
         system_kind=bot.system_kind,
         is_owner=is_owner,
@@ -238,8 +242,16 @@ def _get_visible(session: Session, bot_id: int, user: User) -> Bot:
 
 
 def can_edit_bot(bot: Bot, user: User) -> bool:
-    """Owners edit their bots; admins also edit the preset system bots."""
-    return bot.owner_id == user.id or (bot.system_kind is not None and user.is_admin)
+    """Who may edit ``bot``.
+
+    Owners edit their bots, admins the preset system bots, and anyone the
+    shared fields of a public bot whose owner allows editing.
+    """
+    if bot.owner_id == user.id:
+        return True
+    if bot.system_kind is not None:
+        return user.is_admin
+    return bot.visibility == "public" and bot.allow_edit
 
 
 # Fields an admin may change on a system bot. Secrets, email and sharing do not
@@ -249,6 +261,19 @@ _SYSTEM_FIELDS = {
     "description",
     "extension_ids",
     "danger_config",
+    "harness",
+    "model",
+    "effort",
+    "account_id",
+}
+
+# Fields other users may change on a public bot that allows editing. The
+# owner's credentials, env vars, mail identity, danger rules and sharing stay
+# with the owner.
+_SHARED_FIELDS = {
+    "name",
+    "description",
+    "extension_ids",
     "harness",
     "model",
     "effort",
@@ -399,6 +424,7 @@ def create_bot(body: BotIn, request: Request, session: SessionDep, user: Current
         account_id=body.account_id,
         visibility=body.visibility,
         allow_reference=body.allow_reference,
+        allow_edit=body.allow_edit and body.visibility == "public",
         email=body.email,
         danger_config=body.danger_config.model_dump(),
     )
@@ -482,17 +508,19 @@ def update_bot(
     """Updates a bot the user owns, or a system bot's persona for admins."""
     bot = _get_editable(session, bot_id, user)
     fields = body.model_dump(exclude_unset=True)
-    if bot.system_kind is not None:
-        allowed = _BACKGROUND_FIELDS if is_background(bot) else _SYSTEM_FIELDS
+    if bot.system_kind is not None or bot.owner_id != user.id:
+        if bot.system_kind is None:
+            allowed, code = _SHARED_FIELDS, "owner_only_fields"
+        else:
+            allowed = _BACKGROUND_FIELDS if is_background(bot) else _SYSTEM_FIELDS
+            code = "system_bot_readonly"
         extra = sorted(set(fields) - allowed)
         if extra:
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"system_bot_readonly: {extra}"
-            )
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"{code}: {extra}")
         for eid in body.extension_ids or []:
             ext = session.get(Extension, eid)
             if ext is None or ext.visibility != "public":
-                # Everyone uses system bots, so only public extensions may be mounted.
+                # Bots used by others may only mount extensions everyone can read.
                 raise HTTPException(
                     status.HTTP_422_UNPROCESSABLE_CONTENT, detail="extension_not_public"
                 )
@@ -507,9 +535,11 @@ def update_bot(
         account = session.get(HarnessAccount, bot.account_id)
         if account is None or account.harness != bot.harness:
             bot.account_id = None
-    for name in ("name", "description", "visibility", "allow_reference"):
+    for name in ("name", "description", "visibility", "allow_reference", "allow_edit"):
         if fields.get(name) is not None:
             setattr(bot, name, fields[name].strip() if name == "name" else fields[name])
+    if bot.visibility != "public":
+        bot.allow_edit = False
     for name in ("model", "effort"):
         if name in fields:
             setattr(bot, name, fields[name] or None)

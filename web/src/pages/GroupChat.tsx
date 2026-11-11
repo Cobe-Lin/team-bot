@@ -12,9 +12,9 @@ import {BypassButton} from '../components/Approvals';
 import {ContextControl} from '../components/ContextControl';
 import {EnvBindingPicker} from '../components/EnvBindingPicker';
 import {Icon} from '../components/icons';
-import {Badge, Button, EmptyState, Loading, Modal, Notice, Select, TextArea, TextInput} from '../components/ui';
+import {Badge, Button, EmptyState, Loading, Modal, Notice, SearchField, Select, TextInput} from '../components/ui';
 import {useApi} from '../hooks';
-import type {Bot, ChatDetail, ChatMember, ChatMessage, EnvVar, Project} from '../types';
+import type {Bot, ChatDetail, ChatMember, ChatMessage, DirectoryUser, EnvVar, Project} from '../types';
 import {BotAvatar} from './BotsPage';
 import {ChatHeader, ChatsPage, Composer, InitialAvatar, MessageList, useChatStream} from './ChatsPage';
 
@@ -30,16 +30,39 @@ function CheckRow({checked, onChange, children}: {checked: boolean; onChange(v: 
 
 const toggle = (list: number[], id: number, on: boolean) => (on ? [...list, id] : list.filter((x) => x !== id));
 
+/** Colleagues matching a search box, by name or email. */
+function matchUsers(users: DirectoryUser[], query: string): DirectoryUser[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return users;
+  return users.filter((u) => u.display_name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q));
+}
+
+/** Name plus email line for a colleague in a picker. */
+function UserLabel({user}: {user: DirectoryUser}) {
+  return (
+    <>
+      <InitialAvatar name={user.display_name} size={28} />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-medium">{user.display_name}</span>
+        <span className="block truncate text-xs text-slate-500">{user.email}</span>
+      </span>
+    </>
+  );
+}
+
 /** Form that creates a group bound to a project. */
 function NewGroupModal({open, onClose}: {open: boolean; onClose(): void}) {
-  const {authed} = useAuth();
+  const {authed, user} = useAuth();
   const navigate = useNavigate();
   const projects = useApi<Project[]>(open ? '/api/projects' : null);
   const bots = useApi<Bot[]>(open ? '/api/bots?scope=usable' : null);
+  const users = useApi<DirectoryUser[]>(open ? '/api/users' : null);
   const [title, setTitle] = useState('');
   const [projectId, setProjectId] = useState('');
   const [botIds, setBotIds] = useState<number[]>([]);
-  const [emails, setEmails] = useState('');
+  const [userIds, setUserIds] = useState<number[]>([]);
+  const [userQuery, setUserQuery] = useState('');
+  const others = (users.data ?? []).filter((u) => u.id !== user?.id);
   const [error, setError] = useState<string | null>(null);
 
   const submit = async (e: FormEvent) => {
@@ -52,7 +75,7 @@ function NewGroupModal({open, onClose}: {open: boolean; onClose(): void}) {
           title,
           project_id: Number(projectId || projects.data?.[0]?.id),
           bot_ids: botIds,
-          emails: emails.split(/[\s,，;；]+/).filter(Boolean),
+          user_ids: userIds,
         },
       });
       onClose();
@@ -97,7 +120,27 @@ function NewGroupModal({open, onClose}: {open: boolean; onClose(): void}) {
               ))}
             </div>
           </fieldset>
-          <TextArea label="邀请成员（邮箱）" rows={2} value={emails} onChange={(e) => setEmails(e.target.value)} placeholder="多个邮箱用逗号或换行分隔" />
+          <fieldset className="mb-4">
+            <legend className="mb-1 text-sm font-medium text-slate-700">
+              同事{userIds.length > 0 && <span className="ml-1 font-normal text-slate-500">已选 {userIds.length}</span>}
+            </legend>
+            <div className="rounded-lg border border-slate-200 p-1">
+              {others.length > 5 && <SearchField label="搜索同事" value={userQuery} onChange={(e) => setUserQuery(e.target.value)} className="m-1 bg-white" />}
+              <div className="max-h-48 overflow-y-auto">
+                {!users.data ? (
+                  <Loading />
+                ) : others.length === 0 ? (
+                  <p className="px-2 py-1.5 text-sm text-slate-500">还没有其他已注册的同事</p>
+                ) : (
+                  matchUsers(others, userQuery).map((u) => (
+                    <CheckRow key={u.id} checked={userIds.includes(u.id)} onChange={(on) => setUserIds((ids) => toggle(ids, u.id, on))}>
+                      <UserLabel user={u} />
+                    </CheckRow>
+                  ))
+                )}
+              </div>
+            </div>
+          </fieldset>
           <div className="flex justify-end gap-2">
             <Button onClick={onClose}>取消</Button>
             <Button type="submit" variant="primary">
@@ -124,15 +167,19 @@ export function NewGroupButton() {
   );
 }
 
-/** Adds a bot or a human (by email) to the group. */
+/** Adds a bot or a colleague to the group. */
 function AddMemberModal({chat, onClose}: {chat: ChatDetail; onClose(): void}) {
   const {authed} = useAuth();
   const bots = useApi<Bot[]>('/api/bots?scope=usable');
+  const users = useApi<DirectoryUser[]>('/api/users');
+  const [query, setQuery] = useState('');
   const [email, setEmail] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const present = new Set(chat.members.map((m) => m.bot_id).filter(Boolean));
+  const presentBots = new Set(chat.members.map((m) => m.bot_id).filter(Boolean));
+  const presentUsers = new Set(chat.members.map((m) => m.user_id).filter(Boolean));
+  const candidates = (users.data ?? []).filter((u) => !presentUsers.has(u.id));
 
-  const add = async (body: {bot_id?: number; email?: string}) => {
+  const add = async (body: {bot_id?: number; user_id?: number; email?: string}) => {
     setError(null);
     try {
       await authed(`/api/chats/${chat.id}/members`, {body});
@@ -145,6 +192,28 @@ function AddMemberModal({chat, onClose}: {chat: ChatDetail; onClose(): void}) {
   return (
     <Modal open title="添加成员" onClose={onClose}>
       <Notice tone="error">{error}</Notice>
+      <p className="mb-1 text-sm font-medium text-slate-700">添加同事</p>
+      {candidates.length > 5 && <SearchField label="搜索同事" value={query} onChange={(e) => setQuery(e.target.value)} className="mb-2" />}
+      {!users.data ? (
+        <Loading />
+      ) : candidates.length === 0 ? (
+        <p className="mb-3 text-sm text-slate-500">所有已注册的同事都在群里了</p>
+      ) : (
+        <ul className="-mx-2 mb-3 max-h-56 overflow-y-auto">
+          {matchUsers(candidates, query).map((u) => (
+            <li key={u.id}>
+              <button
+                type="button"
+                onClick={() => add({user_id: u.id})}
+                className="flex w-full cursor-pointer items-center gap-3 rounded-lg px-2 py-2 text-left hover:bg-slate-50"
+              >
+                <UserLabel user={u} />
+                <Icon name="plus" size={16} className="text-slate-500" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       <form
         className="mb-4 flex items-end gap-2"
         onSubmit={(e) => {
@@ -153,11 +222,9 @@ function AddMemberModal({chat, onClose}: {chat: ChatDetail; onClose(): void}) {
         }}
       >
         <div className="min-w-0 flex-1 [&>div]:mb-0">
-          <TextInput label="邀请同事" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@example.com" required />
+          <TextInput label="按邮箱邀请" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@example.com" required />
         </div>
-        <Button type="submit" variant="primary">
-          邀请
-        </Button>
+        <Button type="submit">邀请</Button>
       </form>
       <p className="mb-1 text-sm font-medium text-slate-700">添加 Bot</p>
       {!bots.data ? (
@@ -165,7 +232,7 @@ function AddMemberModal({chat, onClose}: {chat: ChatDetail; onClose(): void}) {
       ) : (
         <ul className="-mx-2 max-h-64 overflow-y-auto">
           {bots.data
-            .filter((b) => !present.has(b.id))
+            .filter((b) => !presentBots.has(b.id))
             .map((b) => (
               <li key={b.id}>
                 <button
@@ -411,7 +478,7 @@ export function mentionQuery(text: string, caret: number): {query: string; start
 /** Group conversation: messages, members panel and mention-aware composer. */
 export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg: ChatMessage): ReactNode}) {
   const {authed, user} = useAuth();
-  const stream = useChatStream(chat.id, chat.busy_bot_ids);
+  const stream = useChatStream(chat.id, chat.busy_bot_ids, chat.queued_bot_ids);
   const avatars = useMemo(() => new Map(chat.members.filter((m) => m.bot_id).map((m) => [m.bot_id!, m.avatar_url])), [chat]);
   const [panel, setPanel] = useState(false);
   const [text, setText] = useState(() => loadDraft(user?.id, chat.id).text);
@@ -468,10 +535,17 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
         <ChatHeader
           chat={chat}
           busy={stream.busy}
+          queued={stream.queued}
           connected={stream.connected}
           actions={
             <>
-              <ContextControl chatId={chat.id} busy={stream.busy.length > 0} group />
+              <ContextControl
+                chatId={chat.id}
+                messages={stream.messages}
+                busy={stream.busy.length > 0}
+                busyBotIds={stream.busy}
+                bots={chat.members.flatMap((m) => (m.bot_id === null ? [] : [{id: m.bot_id, name: m.name}]))}
+              />
               <BypassButton chatId={chat.id} />
               <Button
                 size="sm"

@@ -39,9 +39,35 @@ describe('Markdown OpenUI blocks', () => {
     expect(screen.getByText('本周共 3 单。')).toBeInTheDocument();
   }, 15000);
 
+  it('renders the merged reply the bot prompt shows as its example', async () => {
+    // Same block as VISUALIZATION in src/team_bot/chats/context.py.
+    const example = [
+      '本周新增用户 1,204，比上周多 12%，主要靠周五的活动拉动。',
+      '```openui-lang',
+      'root = Stack([kpis, trend, note])',
+      'kpis = OverviewCardBlock([OverviewCardItem("users", Text("text", "新增用户"), MetricIndicatorInline("1,204", "较上周", {direction: "up", value: 12}))])',
+      'trend = Card([CardHeader("每日新增", "周五活动当天达到峰值 314"), LineChart(["周一", "周二", "周三", "周四", "周五"], [Series("新增", [180, 210, 260, 240, 314])])])',
+      'note = TextCallout("info", "建议", "下周把活动挪到周三，验证是否能拉平周中低谷")',
+      '```',
+    ].join('\n');
+    render(<Markdown>{example}</Markdown>);
+    expect(await screen.findByText('周五活动当天达到峰值 314', {}, {timeout: 10000})).toBeInTheDocument();
+    expect(screen.getByText('下周把活动挪到周三，验证是否能拉平周中低谷')).toBeInTheDocument();
+    expect(screen.getByText('新增用户')).toBeInTheDocument();
+  }, 15000);
+
   it('keeps ordinary code blocks as code', () => {
     const {container} = render(<Markdown>{'```python\nprint(1)\n```'}</Markdown>);
     expect(container.querySelector('pre code')?.textContent).toContain('print(1)');
     expect(screen.queryByTestId('openui-block')).not.toBeInTheDocument();
+  });
+});
+
+describe('strikethrough', () => {
+  it('needs a double tilde, so ranges like 3~5 stay plain text', () => {
+    const {container} = render(<Markdown>{'预计 3~5 天，最多 10~20 分钟。~~作废~~'}</Markdown>);
+    expect(container.querySelectorAll('del')).toHaveLength(1);
+    expect(container.querySelector('del')).toHaveTextContent('作废');
+    expect(container).toHaveTextContent('预计 3~5 天，最多 10~20 分钟。');
   });
 });
