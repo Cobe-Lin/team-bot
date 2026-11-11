@@ -42,7 +42,7 @@ function fullTime(iso: string): string {
 /** One shared message: people's text as written, bots' replies as Markdown. */
 function SharedItem({msg, href}: {msg: SharedMessage; href(id: number): string}) {
   return (
-    <article className="flex gap-3 py-3">
+    <article className="flex gap-2.5 py-3 sm:gap-3">
       <InitialAvatar name={msg.sender_name} size={32} />
       <div className="min-w-0 flex-1">
         <p className="mb-1 flex flex-wrap items-baseline gap-x-2 text-xs text-slate-500">
@@ -66,14 +66,14 @@ function Frame({children}: {children: React.ReactNode}) {
   return (
     <div className="min-h-dvh bg-slate-50">
       <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-3xl items-center gap-2 px-4 py-3">
+        <div className="mx-auto flex max-w-5xl items-center gap-2 px-3 py-3 sm:px-6">
           <Link to="/" className="flex cursor-pointer items-center gap-2 text-slate-800 hover:text-indigo-700">
             <BrandMark size={22} />
             <span className="text-sm font-semibold">team-bot</span>
           </Link>
         </div>
       </header>
-      <main className="mx-auto max-w-3xl px-4 py-6">{children}</main>
+      <main className="mx-auto max-w-5xl px-3 py-6 sm:px-6">{children}</main>
     </div>
   );
 }
@@ -188,7 +188,7 @@ export function SharePage() {
           )}
         </div>
       </div>
-      <section className="divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white px-4 sm:px-6">
+      <section className="divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white px-3 sm:px-6">
         {view.messages.length === 0 ? (
           <p className="py-10 text-center text-sm text-slate-500">分享的消息已被删除</p>
         ) : (
