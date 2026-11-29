@@ -70,14 +70,15 @@ def result_usage(msg: ResultMessage) -> Usage:
         )
         window = main.get("contextWindow") or None
     usage = msg.usage or {}
-    billed = sum(
-        int(usage.get(k) or 0)
-        for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
-    )
+    cache_read = int(usage.get("cache_read_input_tokens") or 0)
+    cache_create = int(usage.get("cache_creation_input_tokens") or 0)
+    billed = int(usage.get("input_tokens") or 0) + cache_read + cache_create
     return Usage(
         context_window=window,
         input_tokens=billed or None,
         output_tokens=usage.get("output_tokens"),
+        cache_read_tokens=cache_read or None,
+        cache_creation_tokens=cache_create or None,
         cost_usd=msg.total_cost_usd,
     )
 

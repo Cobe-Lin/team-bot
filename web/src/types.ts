@@ -578,3 +578,153 @@ export interface MemoryExtractResult {
   deleted: number;
   items: Memory[];
 }
+
+/** Daily bucket in the admin AI token usage dashboard. */
+export interface DailyUsagePoint {
+  date: string;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  cost_usd: number;
+  turns: number;
+  active_users: number;
+}
+
+/** Per-member row in the admin token usage leaderboard. */
+export interface MemberUsageRow {
+  user_id: number | null;
+  display_name: string;
+  email: string;
+  is_admin: boolean;
+  total_tokens: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cost_usd: number;
+  turns: number;
+  estimated_turns: number;
+  avg_tokens_per_turn: number;
+  share: number;
+  top_bot: string | null;
+  top_harness: string | null;
+  last_active_at: string | null;
+}
+
+/** Usage breakdown by harness or source. */
+export interface UsageBreakdownRow {
+  key: string;
+  label: string;
+  total_tokens: number;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+  turns: number;
+  share: number;
+}
+
+/** Usage breakdown by harness + model. */
+export interface ModelUsageRow {
+  harness: string;
+  harness_label: string;
+  model: string;
+  total_tokens: number;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+  turns: number;
+  share: number;
+}
+
+/** Usage breakdown by bot. */
+export interface BotUsageRow {
+  bot_id: number | null;
+  bot_name: string;
+  harness: string;
+  harness_label: string;
+  avatar_url: string | null;
+  total_tokens: number;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+  turns: number;
+  avg_context_tokens: number | null;
+  share: number;
+}
+
+/** Response of `GET /api/admin/usage/summary`. */
+export interface UsageSummary {
+  range: {
+    days: number;
+    tz: string;
+    start_at: string | null;
+    end_at: string;
+  };
+  totals: {
+    total_tokens: number;
+    input_tokens: number;
+    output_tokens: number;
+    cache_read_tokens: number;
+    cache_creation_tokens: number;
+    cost_usd: number;
+    cost_recorded_turns: number;
+    turns: number;
+    estimated_turns: number;
+    unreported_turns: number;
+    active_users: number;
+    total_users: number;
+    active_bots: number;
+    avg_tokens_per_turn: number;
+    avg_duration_ms: number | null;
+  };
+  previous: {
+    total_tokens: number;
+    turns: number;
+    cost_usd: number;
+    active_users: number;
+  } | null;
+  daily: DailyUsagePoint[];
+  members: MemberUsageRow[];
+  by_harness: UsageBreakdownRow[];
+  by_model: ModelUsageRow[];
+  by_bot: BotUsageRow[];
+  by_source: UsageBreakdownRow[];
+  filters: {
+    harnesses: {value: string; label: string}[];
+    sources: {value: string; label: string}[];
+  };
+}
+
+/** Recent call metadata entry inside a member's usage drill-down. */
+export interface RecentUsageRecord {
+  id: number;
+  created_at: string;
+  source: string;
+  source_label: string;
+  bot_id: number | null;
+  bot_name: string;
+  harness: string;
+  harness_label: string;
+  model: string;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  total_tokens: number;
+  context_tokens: number | null;
+  context_window: number | null;
+  estimated: boolean;
+  cost_usd: number | null;
+  duration_ms: number | null;
+  status: string;
+  project_name: string | null;
+}
+
+/** Response of `GET /api/admin/usage/members/:userId`. */
+export interface MemberUsageDetail {
+  range: UsageSummary['range'];
+  member: MemberUsageRow;
+  daily: DailyUsagePoint[];
+  by_bot: BotUsageRow[];
+  by_model: ModelUsageRow[];
+  by_source: UsageBreakdownRow[];
+  recent: RecentUsageRecord[];
+}

@@ -139,6 +139,10 @@ class CodexDriver:
         text: list[str] = []
         summarized: set[str] = set()
         state: dict = {}
+        usage_acc: dict = {"in": 0, "out": 0, "cache": 0, "seen": False, "prev": None}
+
+        def _nonneg(val: object) -> int | None:
+            return val if isinstance(val, int) and not isinstance(val, bool) and val >= 0 else None
 
         async def on_command(params: dict) -> dict:
             command = str(
@@ -205,10 +209,38 @@ class CodexDriver:
             elif method == "thread/tokenUsage/updated":
                 usage = params.get("tokenUsage") or {}
                 last = usage.get("last") or {}
+                total = usage.get("total") or {}
+                last_in = _nonneg(last.get("inputTokens"))
+                last_out = _nonneg(last.get("outputTokens"))
+                last_cache = _nonneg(last.get("cachedInputTokens"))
+                tot_in = _nonneg(total.get("inputTokens"))
+                tot_out = _nonneg(total.get("outputTokens"))
+                tot_cache = _nonneg(total.get("cachedInputTokens"))
+                prev = usage_acc["prev"]
+                if prev is not None and tot_in is not None and tot_out is not None:
+                    usage_acc["in"] += max(0, tot_in - prev["in"])
+                    usage_acc["out"] += max(0, tot_out - prev["out"])
+                    if tot_cache is not None and prev["cache"] is not None:
+                        usage_acc["cache"] += max(0, tot_cache - prev["cache"])
+                    usage_acc["seen"] = True
+                elif last_in is not None or last_out is not None:
+                    usage_acc["in"] += last_in or 0
+                    usage_acc["out"] += last_out or 0
+                    usage_acc["cache"] += last_cache or 0
+                    usage_acc["seen"] = True
+                if tot_in is not None and tot_out is not None:
+                    usage_acc["prev"] = {"in": tot_in, "out": tot_out, "cache": tot_cache}
                 queue.put_nowait(
                     Usage(
                         context_tokens=last.get("totalTokens"),
                         context_window=usage.get("modelContextWindow"),
+                        input_tokens=usage_acc["in"] if usage_acc["seen"] else None,
+                        output_tokens=usage_acc["out"] if usage_acc["seen"] else None,
+                        cache_read_tokens=(
+                            usage_acc["cache"]
+                            if usage_acc["seen"] and usage_acc["cache"] > 0
+                            else None
+                        ),
                     )
                 )
             elif method == "error" and not params.get("willRetry"):

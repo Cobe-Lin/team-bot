@@ -2,6 +2,7 @@
 
 import asyncio
 import shutil
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -31,9 +32,11 @@ from team_bot.harness.base import (
     TurnDone,
     TurnError,
     TurnRequest,
+    Usage,
 )
 from team_bot.harness.oneshot import OneShotError, tool_runtime
 from team_bot.models import SkillJob, User
+from team_bot.usage.service import record_usage
 
 router = APIRouter(prefix="/api/skill-jobs", tags=["skill-jobs"])
 
@@ -195,6 +198,7 @@ class SkillJobRunner:
             if job is None or job.status != "queued":
                 return
             prompt = job.prompt
+            owner_id = job.owner_id
             try:
                 rt = tool_runtime(session, state.cipher, home)
             except OneShotError as exc:
@@ -222,20 +226,52 @@ class SkillJobRunner:
         control = TurnControl()
         self._controls[job_id] = control
         final = ""
-        async for event in driver.run(req, job_approver(workdir, creator), control):
-            if isinstance(event, ToolStarted):
-                line = event.summary or event.name
-                if not line.startswith(event.name):
-                    line = f"{event.name} {line}"
-                self._update(job_id, append=f"· {line}"[:300] + "\n")
-            elif isinstance(event, TextDelta):
-                final += event.text
-            elif isinstance(event, TurnDone):
-                final = event.text or final
-            elif isinstance(event, TurnError):
-                error = "已取消" if event.interrupted else event.message
-                self._update(job_id, status="failed", error=error[:500], finished_at=utcnow())
-                return
+        usage: dict = {}
+        started = time.monotonic()
+        run_status = "done"
+        try:
+            async for event in driver.run(req, job_approver(workdir, creator), control):
+                if isinstance(event, ToolStarted):
+                    line = event.summary or event.name
+                    if not line.startswith(event.name):
+                        line = f"{event.name} {line}"
+                    self._update(job_id, append=f"· {line}"[:300] + "\n")
+                elif isinstance(event, Usage):
+                    for name in (
+                        "context_tokens",
+                        "context_window",
+                        "input_tokens",
+                        "output_tokens",
+                        "cache_read_tokens",
+                        "cache_creation_tokens",
+                        "cost_usd",
+                    ):
+                        if (val := getattr(event, name)) is not None:
+                            usage[name] = val
+                elif isinstance(event, TextDelta):
+                    final += event.text
+                elif isinstance(event, TurnDone):
+                    final = event.text or final
+                elif isinstance(event, TurnError):
+                    run_status = "interrupted" if event.interrupted else "error"
+                    error = "已取消" if event.interrupted else event.message
+                    self._update(job_id, status="failed", error=error[:500], finished_at=utcnow())
+                    return
+        finally:
+            elapsed = int((time.monotonic() - started) * 1000)
+            with state.session_factory() as session:
+                record_usage(
+                    session,
+                    user_id=owner_id,
+                    bot_id=rt.bot_id,
+                    source="skill_job",
+                    harness=rt.harness,
+                    model=rt.model,
+                    usage=usage,
+                    duration_ms=elapsed,
+                    status=run_status,
+                )
+                session.commit()
         found = find_skill(workdir)
         tail = f"\n{final.strip()}\n" if final.strip() else ""
         if found is None:

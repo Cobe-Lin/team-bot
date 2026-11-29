@@ -211,7 +211,9 @@ async def extract_chat_memories(
 ) -> MemoryExtractOut:
     """Runs immediate memory extraction over recent messages of ``chat_id``."""
     cid, scope = _chat_scope(session, chat_id, user)
-    result = await request.app.state.memory_extractor.extract_chat(cid, force_recent=True)
+    result = await request.app.state.memory_extractor.extract_chat(
+        cid, force_recent=True, user_id=user.id
+    )
     if result.error:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=result.error)
     session.expire_all()

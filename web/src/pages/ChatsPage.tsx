@@ -10,6 +10,7 @@ import {useAuth} from '../auth';
 import {copyText} from '../clipboard';
 import {loadDraft, saveDraft} from '../drafts';
 import {BypassButton, MessageCard} from '../components/Approvals';
+import {BrandMark} from '../components/BrandMark';
 import {ContextControl} from '../components/ContextControl';
 import {DownloadButton} from '../components/DownloadButton';
 import {MemoryButton} from '../components/MemoryPanel';
@@ -107,6 +108,8 @@ function NewDmModal({open, onClose}: {open: boolean; onClose(): void}) {
   );
 }
 
+type ChatFilter = 'all' | 'unread' | 'group' | 'dm';
+
 /** Conversation list with unread counts; refreshes on realtime activity. */
 function ChatList({activeId, extraActions}: {activeId: number | null; extraActions?: ReactNode}) {
   const shared = useChats();
@@ -114,6 +117,7 @@ function ChatList({activeId, extraActions}: {activeId: number | null; extraActio
   const chats = shared?.chats ?? own;
   const [picking, setPicking] = useState(false);
   const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState<ChatFilter>('all');
   const {reload} = chats;
   useRealtime((e) => {
     if (shared) return;
@@ -123,10 +127,22 @@ function ChatList({activeId, extraActions}: {activeId: number | null; extraActio
     if (activeId !== null) reload();
   }, [activeId, reload]);
 
+  const unreadCount = (chats.data ?? []).filter((c) => c.unread > 0 && c.id !== activeId).length;
   const q = query.trim().toLowerCase();
-  const shown = q
-    ? chats.data?.filter((c) => [c.title, c.last_message, c.project_name].some((t) => t?.toLowerCase().includes(q)))
-    : chats.data;
+  const shown = chats.data?.filter((c) => {
+    if (filter === 'unread' && (c.unread === 0 || c.id === activeId)) return false;
+    if (filter === 'group' && c.kind !== 'group') return false;
+    if (filter === 'dm' && c.kind !== 'dm') return false;
+    if (!q) return true;
+    return [c.title, c.last_message, c.project_name].some((t) => t?.toLowerCase().includes(q));
+  });
+
+  const filters: {id: ChatFilter; label: string}[] = [
+    {id: 'all', label: '全部'},
+    {id: 'unread', label: unreadCount > 0 ? `未读 ${unreadCount}` : '未读'},
+    {id: 'group', label: '群聊'},
+    {id: 'dm', label: '私聊'},
+  ];
 
   return (
     <div className="flex h-full flex-col">
@@ -141,12 +157,35 @@ function ChatList({activeId, extraActions}: {activeId: number | null; extraActio
         </div>
       </div>
       {Boolean(chats.data?.length) && (
-        <SearchField
-          label="搜索会话"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          className="mx-3 mb-2 bg-white"
-        />
+        <>
+          <SearchField
+            label="搜索会话"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            className="mx-3 mb-2 bg-white"
+          />
+          <div role="tablist" aria-label="会话筛选" className="mx-3 mb-2 flex gap-1">
+            {filters.map((f) => {
+              const on = filter === f.id;
+              return (
+                <button
+                  key={f.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={on}
+                  onClick={() => setFilter(f.id)}
+                  className={`flex-1 cursor-pointer rounded-full px-2 py-1 text-xs font-medium transition-colors ${
+                    on
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:bg-slate-200/60 hover:text-slate-900'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              );
+            })}
+          </div>
+        </>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
         <Notice tone="error">{chats.error}</Notice>
@@ -157,7 +196,9 @@ function ChatList({activeId, extraActions}: {activeId: number | null; extraActio
             <EmptyState title="还没有会话">点右上角「私聊」开始和 Bot 对话。</EmptyState>
           </div>
         ) : shown?.length === 0 ? (
-          <p className="px-3 py-6 text-center text-sm text-slate-500">没有匹配「{query.trim()}」的会话</p>
+          <p className="px-3 py-6 text-center text-sm text-slate-500">
+            {q ? `没有匹配「${query.trim()}」的会话` : filter === 'unread' ? '没有未读会话' : '该分类下暂无会话'}
+          </p>
         ) : (
           <ul className="space-y-0.5">
             {shown?.map((c) => (
@@ -397,6 +438,7 @@ export function MessageItem({
   renderCard,
   onQuote,
   onSelect,
+  onStopBot,
   selecting = false,
   selected = false,
   showSender = true,
@@ -408,6 +450,8 @@ export function MessageItem({
   onQuote?(msg: ChatMessage): void;
   /** Starts selecting with this message, or toggles it while selecting. */
   onSelect?(msg: ChatMessage): void;
+  /** Stops one specific streaming bot (used in group chats). */
+  onStopBot?(botId: number): void;
   /** Selection mode: rows toggle on click and hover actions are hidden. */
   selecting?: boolean;
   selected?: boolean;
@@ -494,7 +538,23 @@ export function MessageItem({
       <div
         className={`flex min-w-0 flex-col ${mine ? 'items-end' : 'items-start'} ${wide ? 'w-full' : 'max-w-full sm:max-w-[75%]'}`}
       >
-        {!mine && showSender && <span className="mb-1 ml-1 text-xs text-slate-500">{msg.sender_name}</span>}
+        {!mine && showSender && (
+          <div className="mb-1 ml-1 flex items-center gap-2">
+            <span className="text-xs text-slate-500">{msg.sender_name}</span>
+            {streaming && msg.bot_id !== null && onStopBot && (
+              <button
+                type="button"
+                onClick={() => onStopBot(msg.bot_id!)}
+                aria-label={`停止 ${msg.sender_name}`}
+                title={`停止 ${msg.sender_name}`}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 transition hover:border-red-200 hover:bg-red-50 hover:text-red-700"
+              >
+                <Icon name="stop" size={10} />
+                停止
+              </button>
+            )}
+          </div>
+        )}
         <div
           className={`min-w-0 max-w-full rounded-3xl ${
             mine
@@ -529,7 +589,16 @@ export function MessageItem({
           <span className="mt-1 text-xs text-slate-500">已中断{msg.meta.error && msg.meta.error !== 'interrupted' ? `：${msg.meta.error}` : ''}</span>
         )}
         {hasActions && (
-          <div className="mt-1 mr-1 flex items-center justify-end gap-1 self-end">
+          <div className={`mt-1 flex items-center gap-1 ${mine ? 'mr-1 self-end' : 'ml-1 self-start'}`}>
+            {msg.created_at && (
+              <time
+                dateTime={msg.created_at}
+                title={new Date(msg.created_at).toLocaleString('zh-CN')}
+                className="px-1 text-[11px] tabular-nums text-slate-400 opacity-0 transition-opacity group-hover:opacity-100"
+              >
+                {shortTime(msg.created_at)}
+              </time>
+            )}
             {actions}
           </div>
         )}
@@ -572,10 +641,19 @@ export function namePasted(file: File): File {
   return new File([file], `pasted-${stamp}-${suffix}.${ext}`, {type: file.type});
 }
 
-/** Message input with attachments, Enter-to-send and a stop button. */
+/** An active (running or queued) bot that can be stopped individually. */
+export interface BusyBot {
+  id: number;
+  name: string;
+  avatar_url?: string | null;
+  queued?: boolean;
+}
+
+/** Message input with attachments, Enter-to-send and a single- or multi-bot stop button. */
 export function Composer({
   chatId,
   busy,
+  busyBots,
   onSent,
   onStop,
   placeholder = '输入消息，Enter 发送，Shift+Enter 换行',
@@ -588,8 +666,10 @@ export function Composer({
 }: {
   chatId: number;
   busy: boolean;
+  /** Active bots in a group chat; when >1, clicking Stop opens a picker to stop one or all. */
+  busyBots?: BusyBot[];
   onSent(msg: ChatMessage): void;
-  onStop(): void;
+  onStop(botId?: number): void;
   placeholder?: string;
   mentions?: number[];
   inputRef?: React.RefObject<HTMLTextAreaElement | null>;
@@ -607,9 +687,31 @@ export function Composer({
   const [files, setFiles] = useState<Pending[]>(initial.files);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [stopMenuOpen, setStopMenuOpen] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const localRef = useRef<HTMLTextAreaElement>(null);
+  const stopWrapRef = useRef<HTMLDivElement>(null);
   const area = inputRef ?? localRef;
+  const multiBusy = (busyBots?.length ?? 0) > 1;
+  const showStopMenu = stopMenuOpen && multiBusy;
+
+  useEffect(() => {
+    if (!showStopMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (stopWrapRef.current && !stopWrapRef.current.contains(e.target as Node)) {
+        setStopMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') setStopMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showStopMenu]);
 
   // Keep the unsent message so leaving the chat does not lose it.
   useEffect(() => {
@@ -776,14 +878,98 @@ export function Composer({
           className="max-h-[200px] min-h-[40px] flex-1 resize-none bg-transparent px-1 py-2 text-base outline-none placeholder:text-slate-500 sm:text-[15px]"
         />
         {busy && (
-          <button
-            type="button"
-            aria-label="停止"
-            onClick={onStop}
-            className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full border border-slate-300 text-slate-700 transition-colors hover:bg-slate-100"
-          >
-            <Icon name="stop" />
-          </button>
+          <div ref={stopWrapRef} className="relative shrink-0">
+            {showStopMenu && busyBots && (
+              <div
+                role="menu"
+                aria-label="选择要停止的 Bot"
+                className="absolute right-0 bottom-full z-20 mb-2 w-64 overflow-hidden rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl"
+              >
+                <p className="px-2.5 pt-1 pb-1.5 text-[11px] font-medium text-slate-400">
+                  选择要停止的 Bot
+                </p>
+                <div className="space-y-0.5">
+                  {busyBots.map((bot) => (
+                    <button
+                      key={bot.id}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setStopMenuOpen(false);
+                        onStop(bot.id);
+                      }}
+                      className="group/stop flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-slate-50"
+                    >
+                      {bot.avatar_url ? (
+                        <BotAvatar bot={{avatar_url: bot.avatar_url, name: bot.name}} size={26} />
+                      ) : (
+                        <InitialAvatar name={bot.name} size={26} />
+                      )}
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium text-slate-900">{bot.name}</span>
+                        <span className="flex items-center gap-1 text-[11px] text-slate-500">
+                          {bot.queued ? (
+                            <>
+                              <span aria-hidden className="size-1.5 rounded-full bg-slate-400" />
+                              排队中
+                            </>
+                          ) : (
+                            <>
+                              <Spinner className="size-2.5" />
+                              正在工作…
+                            </>
+                          )}
+                        </span>
+                      </span>
+                      <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 transition-colors group-hover/stop:bg-red-50 group-hover/stop:text-red-700">
+                        停止
+                      </span>
+                    </button>
+                  ))}
+                </div>
+                <div className="my-1 border-t border-slate-100" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setStopMenuOpen(false);
+                    onStop();
+                  }}
+                  className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-medium text-red-600 transition-colors hover:bg-red-50"
+                >
+                  <Icon name="stop" size={13} />
+                  停止全部（{busyBots.length}）
+                </button>
+              </div>
+            )}
+            <button
+              type="button"
+              aria-label="停止"
+              aria-haspopup={multiBusy ? 'menu' : undefined}
+              aria-expanded={multiBusy ? showStopMenu : undefined}
+              title={multiBusy ? `选择要停止的 Bot（${busyBots!.length} 个进行中）` : '停止'}
+              onClick={() => {
+                if (multiBusy) setStopMenuOpen((v) => !v);
+                else if (busyBots?.length === 1) onStop(busyBots[0].id);
+                else onStop();
+              }}
+              className={`relative flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-colors ${
+                showStopMenu
+                  ? 'border-slate-400 bg-slate-100 text-slate-900'
+                  : 'border-slate-300 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <Icon name="stop" />
+              {multiBusy && (
+                <span
+                  aria-hidden
+                  className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-slate-900 px-1 text-[10px] font-semibold tabular-nums text-white ring-2 ring-white"
+                >
+                  {busyBots!.length}
+                </span>
+              )}
+            </button>
+          </div>
         )}
         <button
           type="button"
@@ -931,6 +1117,7 @@ export function MessageList({
   avatars,
   renderCard,
   onQuote,
+  onStopBot,
   onLoadThrough,
   showSender = true,
   jumpRef,
@@ -943,6 +1130,8 @@ export function MessageList({
   avatars: Map<number, string | null>;
   renderCard?(msg: ChatMessage): ReactNode;
   onQuote?(msg: ChatMessage): void;
+  /** Stops one specific streaming bot (used in group chats). */
+  onStopBot?(botId: number): void;
   /** Loads older messages until the given one is present; see `useChatStream`. */
   onLoadThrough?(id: number): Promise<boolean>;
   /** Shows bot avatars and names next to replies; see `MessageItem`. */
@@ -953,6 +1142,7 @@ export function MessageList({
   const {user} = useAuth();
   const box = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const [atBottom, setAtBottom] = useState(true);
   const last = messages[messages.length - 1];
   const [selected, setSelected] = useState<number[] | null>(null);
   const [sharing, setSharing] = useState(false);
@@ -1005,13 +1195,24 @@ export function MessageList({
     };
   });
 
+  const scrollToBottom = () => {
+    const el = box.current;
+    if (!el) return;
+    stick.current = true;
+    setAtBottom(true);
+    el.scrollTo?.({top: el.scrollHeight, behavior: 'smooth'}) ?? (el.scrollTop = el.scrollHeight);
+  };
+
   return (
     <JumpToMessage.Provider value={jumpTo}>
+    <div className="relative flex min-h-0 flex-1 flex-col">
     <div
       ref={box}
       onScroll={(e) => {
         const el = e.currentTarget;
-        stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        const near = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+        stick.current = near;
+        setAtBottom(near);
       }}
       className="min-h-0 flex-1 overflow-y-auto bg-white px-3 py-4 sm:px-6"
     >
@@ -1032,11 +1233,24 @@ export function MessageList({
           renderCard={renderCard}
           onQuote={onQuote}
           onSelect={chatId === undefined ? undefined : toggle}
+          onStopBot={onStopBot}
           selecting={selecting}
           selected={selected?.includes(m.id) ?? false}
           showSender={showSender}
         />
       ))}
+    </div>
+    {!atBottom && messages.length > 0 && (
+      <button
+        type="button"
+        onClick={scrollToBottom}
+        aria-label="回到底部"
+        className="absolute right-4 bottom-3 z-10 inline-flex cursor-pointer items-center gap-1 rounded-full border border-slate-200 bg-white/95 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-md backdrop-blur-xs transition hover:border-slate-300 hover:text-slate-900"
+      >
+        <Icon name="arrowDown" size={14} />
+        回到底部
+      </button>
+    )}
     </div>
     {selecting && chatId !== undefined && (
       <div role="toolbar" aria-label="分享所选消息" className="flex items-center gap-2 border-t border-slate-200 bg-white px-3 py-2 sm:px-5">
@@ -1277,7 +1491,34 @@ export function ChatsPage({
       </section>
       <section className={`min-w-0 flex-1 bg-white ${chatId === null ? 'hidden md:block' : ''}`}>
         {chatId === null ? (
-          <div className="flex h-full items-center justify-center p-6 text-sm text-slate-500">选择一个会话开始聊天</div>
+          <div className="flex h-full flex-col items-center justify-center p-8 text-center">
+            <div className="flex size-12 items-center justify-center rounded-2xl bg-slate-100">
+              <BrandMark size={28} />
+            </div>
+            <p className="mt-4 text-base font-medium text-slate-900">选择一个会话开始聊天</p>
+            <p className="mt-1 max-w-sm text-sm text-slate-500">
+              与 AI 同事私聊委派任务，或在绑定代码仓库的项目群聊里和团队一起协作。
+            </p>
+            <div className="mt-5 flex flex-wrap justify-center gap-2">
+              <Link
+                to="/bots"
+                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3.5 py-1.5 text-sm font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50"
+              >
+                <Icon name="bot" size={15} />
+                逛逛 Bot 市场
+              </Link>
+              <Link
+                to="/projects"
+                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3.5 py-1.5 text-sm font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50"
+              >
+                <Icon name="folder" size={15} />
+                管理项目仓库
+              </Link>
+            </div>
+            <p className="mt-5 text-xs text-slate-400">
+              按 <kbd className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[11px] text-slate-500">⌘K</kbd> 随时快速跳转会话或 Bot
+            </p>
+          </div>
         ) : (
           <ChatPane chatId={chatId} renderGroup={renderGroup} />
         )}

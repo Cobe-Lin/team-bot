@@ -32,8 +32,11 @@
   :root {
     color-scheme: light dark;
   }
+  .theme-light {
+    color-scheme: light;
+  }
   @media (prefers-color-scheme: dark) {
-    :root {
+    :root:not(.theme-light) {
       --color-white: #18181a;
       --color-slate-50: #0d0d0e;
       --color-slate-100: #222225;
@@ -144,7 +147,7 @@
 .md code:not(.openui-block *) {
   @apply rounded bg-slate-200/70 px-1 py-0.5 font-mono text-[0.85em];
 }
-.md pre:not(.openui-block *) {
+.md pre:not(.openui-block *):not(.md-codeblock *) {
   @apply overflow-x-auto rounded-xl border border-slate-200 bg-neutral-950 p-3 text-neutral-100;
 }
 .md pre code:not(.openui-block *) {

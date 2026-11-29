@@ -12,6 +12,7 @@ from team_bot.auth.deps import CurrentUser, SessionDep
 from team_bot.bots.service import can_use_bot, can_view_bot
 from team_bot.chats.service import get_membership, open_dm
 from team_bot.models import Bot, Chat, ChatMember, Schedule, User
+from team_bot.schedules import service as schedule_service
 from team_bot.schedules.service import (
     ParseError,
     make_trigger,
@@ -166,7 +167,12 @@ def list_schedules(session: SessionDep, user: CurrentUser) -> list[ScheduleOut]:
 async def parse(body: ParseIn, request: Request, user: CurrentUser) -> ParseOut:
     """Turns a plain-language description into cron, time zone and instruction."""
     try:
-        result = await parse_description(request.app.state, body.text, body.timezone)
+        if parse_description is schedule_service.parse_description:
+            result = await parse_description(
+                request.app.state, body.text, body.timezone, user_id=user.id
+            )
+        else:
+            result = await parse_description(request.app.state, body.text, body.timezone)
     except ParseError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "schedule_parse_failed") from exc
     return ParseOut(**result, next_run_at=next_run(result["cron"], result["timezone"]))

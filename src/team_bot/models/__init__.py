@@ -13,6 +13,7 @@ from team_bot.models.push import PushSubscription
 from team_bot.models.schedule import Schedule
 from team_bot.models.setting import InstanceSetting
 from team_bot.models.share import Share
+from team_bot.models.usage import TokenUsageRecord
 from team_bot.models.user import EmailVerification, User
 
 __all__ = [
@@ -39,5 +40,6 @@ __all__ = [
     "Schedule",
     "Share",
     "SkillJob",
+    "TokenUsageRecord",
     "User",
 ]

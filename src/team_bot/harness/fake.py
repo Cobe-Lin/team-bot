@@ -118,8 +118,19 @@ class FakeDriver:
             elif word == "!think":
                 yield Thinking(arg)
             elif word == "!usage":
-                used, _, window = arg.partition(" ")
-                yield Usage(context_tokens=int(used), context_window=int(window or 0) or None)
+                parts = arg.split()
+                used = int(parts[0])
+                window = int(parts[1]) if len(parts) > 1 and int(parts[1]) else None
+                inp = int(parts[2]) if len(parts) > 2 else None
+                out_tokens = int(parts[3]) if len(parts) > 3 else None
+                cost = float(parts[4]) if len(parts) > 4 else None
+                yield Usage(
+                    context_tokens=used,
+                    context_window=window,
+                    input_tokens=inp,
+                    output_tokens=out_tokens,
+                    cost_usd=cost,
+                )
             elif word == "!fail":
                 yield TurnError("fake failure")
                 return

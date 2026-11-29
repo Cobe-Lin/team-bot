@@ -119,3 +119,25 @@ def test_private_folders_run_in_parallel(client, alice, bob, fake):
     assert _chat(client, bob, two)["queued_bot_ids"] == []
     client.post(f"/api/chats/{one}/interrupt", json={}, headers=alice)
     settle(client)
+
+
+def test_stop_single_bot_in_multi_bot_group_leaves_other_running(client, alice, fake):
+    bot_a = make_bot(client, alice, name="BotA")
+    bot_b = make_bot(client, alice, name="BotB")
+    project = make_project(client, alice)
+    chat = make_group(client, alice, project["id"], bot_ids=[bot_a["id"], bot_b["id"]])
+    cid = chat["id"]
+
+    send(client, alice, cid, "work a\n!sleep 10", mentions=[bot_a["id"]])
+    send(client, alice, cid, "work b\n!sleep 0.3", mentions=[bot_b["id"]])
+    wait_for(lambda: set(_busy(client, alice, cid)) == {bot_a["id"], bot_b["id"]})
+
+    # Stopping only BotA must interrupt BotA while BotB finishes cleanly.
+    r = client.post(f"/api/chats/{cid}/interrupt", json={"bot_id": bot_a["id"]}, headers=alice)
+    assert r.status_code == 204
+    settle(client)
+
+    replies = {m["bot_id"]: m for m in messages(client, alice, cid) if m["bot_id"] is not None}
+    assert replies[bot_a["id"]]["status"] == "interrupted"
+    assert replies[bot_b["id"]]["status"] == "done"
+    assert "work b" in replies[bot_b["id"]]["content"]
