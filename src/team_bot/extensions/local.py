@@ -1,8 +1,8 @@
 """Discovery of skills and plugins already installed for local agent frameworks.
 
 Scans the server host's home directory for Claude Code, Codex, opencode,
-Cursor and Gemini CLI skill folders (and Claude Code plugins), so an admin can
-import them into the market without zipping them by hand.
+Cursor, Gemini CLI and Antigravity skill folders (and Claude Code plugins), so
+an admin can import them into the market without zipping them by hand.
 """
 
 import json
@@ -40,6 +40,7 @@ SOURCE_LABELS = {
     "opencode": "opencode",
     "cursor": "Cursor",
     "gemini": "Gemini CLI",
+    "antigravity": "Antigravity",
 }
 
 #: Folders skipped while copying, in addition to ``store._SKIP``.
@@ -60,6 +61,7 @@ def _skill_roots(home: Path) -> dict[str, list[Path]]:
         ],
         "cursor": [home / ".cursor" / "skills"],
         "gemini": [home / ".gemini" / "skills"],
+        "antigravity": [home / ".gemini" / "config" / "skills"],
     }
 
 

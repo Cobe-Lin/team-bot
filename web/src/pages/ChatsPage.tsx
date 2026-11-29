@@ -3,22 +3,26 @@
  * streaming bot replies, tool activity, attachments and interrupts.
  */
 import {createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
-import type {KeyboardEvent, ReactNode} from 'react';
+import type {ClipboardEvent, DragEvent, KeyboardEvent, MutableRefObject, ReactNode} from 'react';
 import {Link, useNavigate, useParams} from 'react-router';
 
 import {useAuth} from '../auth';
+import {copyText} from '../clipboard';
 import {loadDraft, saveDraft} from '../drafts';
 import {BypassButton, MessageCard} from '../components/Approvals';
 import {ContextControl} from '../components/ContextControl';
 import {DownloadButton} from '../components/DownloadButton';
+import {MemoryButton} from '../components/MemoryPanel';
+import {MessageSearch} from '../components/MessageSearch';
 import {ImagePreview} from '../components/ImagePreview';
+import {RevealButton} from '../components/RevealButton';
 import {Icon} from '../components/icons';
 import {hasOpenUI, Markdown} from '../components/Markdown';
 import {RunTrace, Spinner} from '../components/RunTrace';
 import {MAX_SHARE, ShareDialog} from '../components/ShareDialog';
 import {Button, EmptyState, Loading, Modal, Notice, SearchField} from '../components/ui';
 import {useApi} from '../hooks';
-import {useRealtime, type RealtimeEvent} from '../realtime';
+import {useRealtime, useRealtimeReconnect, type RealtimeEvent} from '../realtime';
 import {UnreadBadge, useChats, useResync} from '../unread';
 import type {Bot, Chat, ChatDetail, ChatMessage, QuoteRef} from '../types';
 import {BotAvatar} from './BotsPage';
@@ -206,17 +210,36 @@ function ChatList({activeId, extraActions}: {activeId: number | null; extraActio
 type AttachmentInfo = NonNullable<ChatMessage['meta']['attachments']>[number];
 
 /** Images, videos and file chips of a message; `href` gives each file's URL (with a query string). */
-export function AttachmentList({files, href: hrefFor}: {files: AttachmentInfo[]; href(id: number): string}) {
+export function AttachmentList({
+  files,
+  href: hrefFor,
+  chatId,
+}: {
+  files: AttachmentInfo[];
+  href(id: number): string;
+  /** Given only where the viewer may act on the chat (share pages omit it). */
+  chatId?: number;
+}) {
   if (files.length === 0) return null;
   return (
     <ul className="mt-1.5 flex flex-wrap gap-1.5">
       {files.map((f) => {
         const href = hrefFor(f.id);
         const save = `${href}&download=1`;
+        const reveal = (variant: 'plain' | 'overlay' | 'lightbox') =>
+          chatId ? (
+            <RevealButton chatId={chatId} attachmentId={f.id} filename={f.filename} variant={variant} />
+          ) : null;
         return (
           <li key={f.id} className={f.content_type.startsWith('video/') ? 'w-full' : undefined}>
             {f.content_type.startsWith('image/') ? (
-              <ImagePreview src={href} alt={f.filename} className="max-h-48" downloadHref={save} />
+              <ImagePreview
+                src={href}
+                alt={f.filename}
+                className="max-h-48"
+                downloadHref={save}
+                action={(variant) => reveal(variant)}
+              />
             ) : f.content_type.startsWith('video/') ? (
               <div className="w-full max-w-md">
                 <video
@@ -231,6 +254,7 @@ export function AttachmentList({files, href: hrefFor}: {files: AttachmentInfo[];
                   <span className="min-w-0 flex-1 truncate" title={f.filename}>
                     {f.filename}
                   </span>
+                  {reveal('plain')}
                   <DownloadButton href={save} filename={f.filename} />
                 </div>
               </div>
@@ -246,6 +270,7 @@ export function AttachmentList({files, href: hrefFor}: {files: AttachmentInfo[];
                   <Icon name="clip" size={14} />
                   <span className="truncate">{f.filename}</span>
                 </a>
+                {reveal('plain')}
                 <DownloadButton href={save} filename={f.filename} />
               </span>
             )}
@@ -260,6 +285,7 @@ function Attachments({msg, token}: {msg: ChatMessage; token: string | null}) {
   return (
     <AttachmentList
       files={msg.meta.attachments ?? []}
+      chatId={msg.chat_id}
       href={(id) => `/api/chats/${msg.chat_id}/attachments/${id}?token=${encodeURIComponent(token ?? '')}`}
     />
   );
@@ -321,6 +347,48 @@ export function shareable(msg: ChatMessage): boolean {
   return msg.kind === 'text' && msg.status !== 'streaming' && Boolean(msg.content.trim() || msg.meta.attachments?.length);
 }
 
+/** How long after sending a message can still be recalled; matches the server. */
+const RECALL_MS = 24 * 3600 * 1000;
+
+/** Whether a message is still inside the recall window. */
+function recallOpen(msg: ChatMessage): boolean {
+  return Date.now() - new Date(msg.created_at).getTime() < RECALL_MS;
+}
+
+/** One-click copy button for a message's text, with brief check feedback. */
+export function CopyMessageButton({
+  text,
+  sender,
+  className,
+}: {
+  text: string;
+  sender: string;
+  className: string;
+}) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  const copy = async () => {
+    if (!(await copyText(text))) return;
+    setCopied(true);
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setCopied(false), 1500);
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={() => void copy()}
+      aria-label={copied ? '已复制' : `复制 ${sender} 的消息`}
+      title={copied ? '已复制' : '复制'}
+      className={`${className} ${copied ? '!opacity-100 !text-emerald-600' : ''}`}
+    >
+      <Icon name={copied ? 'check' : 'copy'} size={16} />
+    </button>
+  );
+}
+
 /** Renders one message; `renderCard` handles approval/draft cards. */
 export function MessageItem({
   msg,
@@ -346,9 +414,16 @@ export function MessageItem({
   /** Shows the bot's avatar and name; off in a one-on-one chat, where the header says who it is. */
   showSender?: boolean;
 }) {
-  const {token} = useAuth();
+  const {token, authed} = useAuth();
   if (msg.kind === 'system') {
     return <p className="py-3 text-center text-sm text-slate-500">{msg.content}</p>;
+  }
+  if (msg.kind === 'recalled') {
+    return (
+      <p id={`msg-${msg.id}`} className="py-2 text-center text-sm text-slate-500" data-testid="recalled">
+        {mine ? '你' : msg.sender_name} 撤回了一条消息
+      </p>
+    );
   }
   if (msg.kind !== 'text') {
     return <div className="py-1">{renderCard ? renderCard(msg) : <MessageCard msg={msg} />}</div>;
@@ -356,13 +431,25 @@ export function MessageItem({
   const streaming = msg.status === 'streaming';
   // Charts need room, so replies with an OpenUI block use the full width (still in a bubble).
   const wide = !mine && hasOpenUI(msg.content);
+  const copyable = !selecting && !streaming && Boolean(msg.content.trim());
   const quotable = !selecting && onQuote && !streaming && (msg.content.trim() || msg.meta.attachments?.length);
   const pickable = Boolean(onSelect) && shareable(msg);
-  // Chart replies use the full width, so their actions sit beside the sender's name instead;
-  // other replies stack them in one narrow column on phones to leave the bubble room.
-  const actionClass = `shrink-0 cursor-pointer rounded-full p-1.5 text-slate-500 hover:bg-slate-200 hover:text-slate-800 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100`;
+  const recallable = !selecting && mine && msg.user_id !== null && !streaming && recallOpen(msg);
+  const recall = async () => {
+    if (!window.confirm('撤回这条消息？所有人都将看不到它，附件也会删除。已经读过它的 bot 仍记得内容。')) return;
+    try {
+      await authed(`/api/chats/${msg.chat_id}/messages/${msg.id}/recall`, {method: 'POST'});
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : '撤回失败，请稍后再试');
+    }
+  };
+  const hasActions = Boolean(copyable || quotable || recallable || (!selecting && pickable));
+  // Actions sit in a compact row right below each bubble (aligned with it) so
+  // they never collide with the previous message and leave full width on phones.
+  const actionClass = `shrink-0 cursor-pointer rounded-full p-1 text-slate-400 hover:bg-slate-200/80 hover:text-slate-700 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100`;
   const actions = (
     <>
+      {copyable && <CopyMessageButton text={msg.content} sender={msg.sender_name} className={actionClass} />}
       {quotable && (
         <button
           type="button"
@@ -372,6 +459,11 @@ export function MessageItem({
           className={actionClass}
         >
           <Icon name="quote" size={16} />
+        </button>
+      )}
+      {recallable && (
+        <button type="button" onClick={recall} aria-label="撤回这条消息" title="撤回" className={actionClass}>
+          <Icon name="undo" size={16} />
         </button>
       )}
       {!selecting && pickable && (
@@ -390,7 +482,7 @@ export function MessageItem({
   const row = (
     <div
       id={`msg-${msg.id}`}
-      className={`group flex min-w-0 flex-1 gap-2 sm:gap-2.5 rounded-lg py-1 transition-colors ${mine ? 'flex-row-reverse' : ''} ${selecting ? 'pointer-events-none' : ''}`}
+      className={`group flex min-w-0 flex-1 gap-2 sm:gap-2.5 rounded-lg py-0.5 transition-colors ${mine ? 'flex-row-reverse' : ''} ${selecting ? 'pointer-events-none' : ''}`}
     >
       {!mine &&
         showSender &&
@@ -402,15 +494,7 @@ export function MessageItem({
       <div
         className={`flex min-w-0 flex-col ${mine ? 'items-end' : 'items-start'} ${wide ? 'w-full' : 'max-w-full sm:max-w-[75%]'}`}
       >
-        {!mine &&
-          (wide ? (
-            <div className={`flex w-full items-center gap-2 ${showSender ? 'justify-between' : 'justify-end'}`}>
-              {showSender && <span className="mb-0.5 text-xs text-slate-500">{msg.sender_name}</span>}
-              <div className="-my-1 flex">{actions}</div>
-            </div>
-          ) : (
-            showSender && <span className="mb-1 ml-1 text-xs text-slate-500">{msg.sender_name}</span>
-          ))}
+        {!mine && showSender && <span className="mb-1 ml-1 text-xs text-slate-500">{msg.sender_name}</span>}
         <div
           className={`min-w-0 max-w-full rounded-3xl ${
             mine
@@ -444,8 +528,12 @@ export function MessageItem({
         {msg.status === 'interrupted' && (
           <span className="mt-1 text-xs text-slate-500">已中断{msg.meta.error && msg.meta.error !== 'interrupted' ? `：${msg.meta.error}` : ''}</span>
         )}
+        {hasActions && (
+          <div className="mt-1 mr-1 flex items-center justify-end gap-1 self-end">
+            {actions}
+          </div>
+        )}
       </div>
-      {!wide && <div className="mb-1 flex shrink-0 flex-col self-end sm:flex-row">{actions}</div>}
     </div>
   );
   if (!selecting) return row;
@@ -467,6 +555,22 @@ export function MessageItem({
 }
 
 type Pending = {id: number; filename: string};
+
+/**
+ * Gives a pasted screenshot a distinct name; browsers call every one of them
+ * "image.png", so several in one message would be indistinguishable.
+ * @param file File from the clipboard.
+ * @return The file, renamed when it carries the browser's generic name.
+ */
+export function namePasted(file: File): File {
+  if (!/^image\.\w+$/i.test(file.name)) return file;
+  const ext = file.name.split('.').pop()?.toLowerCase() ?? 'png';
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  const suffix = Math.random().toString(36).slice(2, 6);
+  return new File([file], `pasted-${stamp}-${suffix}.${ext}`, {type: file.type});
+}
 
 /** Message input with attachments, Enter-to-send and a stop button. */
 export function Composer({
@@ -524,7 +628,9 @@ export function Composer({
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [text, area]);
 
-  const upload = async (list: FileList | null) => {
+  const [dragging, setDragging] = useState(false);
+
+  const upload = async (list: FileList | File[] | null) => {
     if (!list?.length) return;
     setUploading(true);
     setError(null);
@@ -559,6 +665,34 @@ export function Composer({
     }
   };
 
+  // Pasted screenshots and files copied in the file manager become
+  // attachments. Clipboards from Word, Excel or a web page also carry a
+  // picture of the selection next to its HTML; those paste as text.
+  const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const data = e.clipboardData;
+    const pasted = Array.from(data.files);
+    if (!pasted.length || data.types.includes('text/html')) return;
+    e.preventDefault();
+    void upload(pasted.map(namePasted));
+  };
+
+  const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes('Files');
+  const onDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    setDragging(true);
+  };
+  const onDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+  };
+  const onDrop = (e: DragEvent<HTMLDivElement>) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    setDragging(false);
+    void upload(e.dataTransfer.files);
+  };
+
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Escape' && quote) {
       onQuoteClear?.();
@@ -570,7 +704,16 @@ export function Composer({
 
   return (
     <div className="px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-      <div className="mx-auto max-w-3xl rounded-[28px] border border-slate-200 bg-white p-2 transition focus-within:border-slate-300 focus-within:shadow-sm">
+      <div
+        onDragOver={onDragOver}
+        onDragLeave={onDragLeave}
+        onDrop={onDrop}
+        className={`mx-auto max-w-3xl rounded-[28px] border bg-white p-2 transition focus-within:shadow-sm ${
+          dragging ? 'border-indigo-400 ring-2 ring-indigo-100' : 'border-slate-200 focus-within:border-slate-300'
+        }`}
+      >
+      {dragging && <p className="mb-1 px-2 text-xs text-indigo-700">松开即可添加附件</p>}
+      {uploading && <p role="status" className="mb-1 px-2 text-xs text-slate-500">正在上传附件…</p>}
       {error && (
         <p role="alert" className="mb-1 text-xs text-red-700">
           {error}
@@ -627,6 +770,7 @@ export function Composer({
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKey}
+          onPaste={onPaste}
           placeholder={placeholder}
           aria-label="消息"
           className="max-h-[200px] min-h-[40px] flex-1 resize-none bg-transparent px-1 py-2 text-base outline-none placeholder:text-slate-500 sm:text-[15px]"
@@ -710,11 +854,16 @@ export function useChatStream(chatId: number, initialBusy: number[], initialQueu
   const connected = useRealtime((e: RealtimeEvent) => {
     if (e.chat_id !== chatId && (e.message as ChatMessage | undefined)?.chat_id !== chatId) return;
     if (e.type === 'message.created' || e.type === 'message.updated') {
-      upsert(e.message as ChatMessage);
-      clearTimeout(readTimer.current);
-      readTimer.current = setTimeout(() => {
-        authed(`/api/chats/${chatId}/read`, {method: 'POST'}).catch(() => undefined);
-      }, 800);
+      const updated = e.message as ChatMessage;
+      upsert(updated);
+      // Streaming snapshots do not move the read cursor on the server, so only
+      // mark read on new messages or when a streaming reply finishes.
+      if (e.type === 'message.created' || updated.status !== 'streaming') {
+        clearTimeout(readTimer.current);
+        readTimer.current = setTimeout(() => {
+          authed(`/api/chats/${chatId}/read`, {method: 'POST'}).catch(() => undefined);
+        }, 800);
+      }
     } else if (e.type === 'message.delta') {
       setMessages((ms) =>
         ms?.map((m) => (m.id === e.message_id ? {...m, content: m.content + String(e.text)} : m)) ?? ms,
@@ -784,6 +933,7 @@ export function MessageList({
   onQuote,
   onLoadThrough,
   showSender = true,
+  jumpRef,
 }: {
   /** Chat the messages belong to; enables picking messages for a share link. */
   chatId?: number;
@@ -797,6 +947,8 @@ export function MessageList({
   onLoadThrough?(id: number): Promise<boolean>;
   /** Shows bot avatars and names next to replies; see `MessageItem`. */
   showSender?: boolean;
+  /** Receives the list's jump function, so the header search can use it. */
+  jumpRef?: MutableRefObject<((id: number) => Promise<boolean>) | null>;
 }) {
   const {user} = useAuth();
   const box = useRef<HTMLDivElement>(null);
@@ -845,6 +997,13 @@ export function MessageList({
     }
     return false;
   };
+  useEffect(() => {
+    if (!jumpRef) return;
+    jumpRef.current = jumpTo;
+    return () => {
+      jumpRef.current = null;
+    };
+  });
 
   return (
     <JumpToMessage.Provider value={jumpTo}>
@@ -907,7 +1066,7 @@ export function MessageList({
 }
 
 /** How long the connection must stay down before the header says so. */
-const BANNER_DELAY_MS = 3000;
+const BANNER_DELAY_MS = 5000;
 
 /** Header shared by DM and group views. */
 export function ChatHeader({
@@ -923,6 +1082,7 @@ export function ChatHeader({
   actions?: ReactNode;
   connected?: boolean;
 }) {
+  const reconnect = useRealtimeReconnect();
   const active = chat.members.filter((m) => m.bot_id !== null && busy.includes(m.bot_id));
   const waiting = active.filter((m) => queued.includes(m.bot_id!));
   const working = active.filter((m) => !queued.includes(m.bot_id!));
@@ -967,9 +1127,16 @@ export function ChatHeader({
       {actions}
     </div>
     {!connected && lost && seen.current && (
-      <p role="status" className="flex items-center justify-center gap-1.5 bg-amber-50 px-3 py-1 text-xs text-amber-800">
+      <p role="status" className="flex items-center justify-center gap-2 bg-amber-50 px-3 py-1 text-xs text-amber-800">
         <Spinner className="size-3 border-amber-200 border-t-amber-700" />
-        连接已断开，正在重连…运行状态可能不是最新
+        <span>连接已断开，正在重连…运行状态可能不是最新</span>
+        <button
+          type="button"
+          onClick={reconnect}
+          className="cursor-pointer rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-900 hover:bg-amber-200"
+        >
+          立即重连
+        </button>
       </p>
     )}
     </>
@@ -984,6 +1151,8 @@ function DmView({chat}: {chat: ChatDetail}) {
   const avatars = useMemo(() => new Map(chat.members.filter((m) => m.bot_id).map((m) => [m.bot_id!, m.avatar_url])), [chat]);
   const [confirm, setConfirm] = useState(false);
   const [quote, setQuote] = useState<ChatMessage | null>(null);
+  const [searching, setSearching] = useState(false);
+  const jumpRef = useRef<((id: number) => Promise<boolean>) | null>(null);
 
   const remove = async () => {
     await authed(`/api/chats/${chat.id}`, {method: 'DELETE'});
@@ -1001,7 +1170,17 @@ function DmView({chat}: {chat: ChatDetail}) {
         actions={
           <>
             <ContextControl chatId={chat.id} messages={stream.messages} busy={stream.busy.length > 0} />
+            <MemoryButton chat={chat} />
             <BypassButton chatId={chat.id} />
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setSearching(true)}
+              aria-label="搜索聊天记录"
+              title="搜索聊天记录"
+            >
+              <Icon name="search" size={16} />
+            </Button>
             <Button size="sm" variant="ghost" onClick={() => setConfirm(true)} aria-label="删除会话">
               <Icon name="close" size={16} />
             </Button>
@@ -1019,11 +1198,20 @@ function DmView({chat}: {chat: ChatDetail}) {
           avatars={avatars}
           onQuote={setQuote}
           showSender={false}
+          jumpRef={jumpRef}
         />
       ) : (
         <div className="flex-1">
           <Loading />
         </div>
+      )}
+      {searching && (
+        <MessageSearch
+          chatId={chat.id}
+          chatTitle={chat.title || '私聊'}
+          jump={(id) => jumpRef.current?.(id) ?? Promise.resolve(false)}
+          onClose={() => setSearching(false)}
+        />
       )}
       <Composer
         chatId={chat.id}

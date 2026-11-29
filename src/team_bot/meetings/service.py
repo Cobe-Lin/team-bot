@@ -1,0 +1,483 @@
+"""Registering meetings in chat and fetching their minutes afterwards.
+
+The poll loop is a small state machine driven by one-shot APScheduler jobs:
+wait for the meeting to end (``vc/v1/meetings/list_by_no`` → detail), then
+wait for the 妙记 artifacts, then deliver them as chat attachments and wake
+the bot so it reports what it needs to do. Every check is idempotent and
+persists what it learned, so restarts and manual retries are always safe.
+"""
+
+import logging
+import re
+import uuid
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.date import DateTrigger
+from sqlalchemy import select
+
+from team_bot.chats.service import post_message
+from team_bot.db import utcnow
+from team_bot.instance.settings import get_setting
+from team_bot.meetings.feishu import FeishuClient, FeishuError
+from team_bot.models import Attachment, Chat, Meeting
+
+logger = logging.getLogger(__name__)
+SHANGHAI = ZoneInfo("Asia/Shanghai")
+
+FIRST_CHECK_DELAY = timedelta(minutes=10)
+"""Grace after the expected end before the first poll."""
+
+MEETING_RECHECK = timedelta(minutes=10)
+"""Re-check interval while the meeting has not ended yet."""
+
+MEETING_DEADLINE = timedelta(hours=4)
+"""Give up if the meeting has not ended this long after registration."""
+
+ARTIFACTS_RECHECK = timedelta(minutes=5)
+"""Re-check interval while 妙记 is still generating."""
+
+ARTIFACTS_DEADLINE = timedelta(minutes=30)
+"""Give up this long after the meeting ended if artifacts never appear."""
+
+PLATFORM_LABELS = {"feishu": "飞书", "zoom": "Zoom", "google": "Google Meet"}
+
+_MINUTES_URL = re.compile(r"/?minutes/([A-Za-z0-9]+)")
+
+
+def parse_invite(url: str) -> tuple[str, str, str]:
+    """Classifies a pasted meeting link.
+
+    Returns:
+        ``(platform, meeting_no, minute_token)``; at most one of the last two
+        is set. ``platform`` is ``unknown`` for links we cannot handle.
+    """
+    text = url.strip()
+    match = re.match(r"https?://([^/]+)/?(.*)", text)
+    if not match:
+        return "unknown", "", ""
+    host, path = match.group(1).lower(), match.group(2)
+    if host == "meet.google.com":
+        return "google", "", ""
+    if host.endswith("feishu.cn") or host.endswith("larksuite.com"):
+        minute = _MINUTES_URL.search(path)
+        if minute:
+            return "feishu", "", minute.group(1)
+        # Join links look like /j/<digits> or /a/<digits>; the longest digit
+        # run in the path is the meeting number.
+        digits = re.findall(r"\d+", path)
+        return ("feishu", max(digits, key=len), "") if digits else ("feishu", "", "")
+    if host.endswith("zoom.us") or host.endswith("zoom.com.cn"):
+        digits = re.findall(r"\d+", path)
+        return ("zoom", max(digits, key=len), "") if digits else ("zoom", "", "")
+    return "unknown", "", ""
+
+
+def parse_start(text: str) -> datetime:
+    """Parses a meeting start time the way an agent would pass it in.
+
+    Accepts ISO 8601 (with offset or ``Z``), ``YYYY-MM-DD HH:MM`` and
+    ``YYYY/MM/DD HH:MM``; naive values are read as Asia/Shanghai. Returns a
+    timezone-aware UTC datetime.
+
+    Raises:
+        ValueError: If the text is not a recognizable datetime.
+    """
+    raw = text.strip()
+    candidates = [raw]
+    if " " in raw:
+        date, _, clock = raw.partition(" ")
+        candidates.append(f"{date}T{clock}")
+    for candidate in candidates:
+        try:
+            moment = datetime.fromisoformat(candidate.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=SHANGHAI)
+        return moment.astimezone(UTC)
+    for pattern in ("%Y/%m/%d %H:%M", "%Y-%m-%d %H:%M", "%m-%d %H:%M"):
+        try:
+            moment = datetime.strptime(raw, pattern)
+        except ValueError:
+            continue
+        if pattern == "%m-%d %H:%M":
+            moment = moment.replace(year=utcnow().astimezone(SHANGHAI).year)
+        return moment.replace(tzinfo=SHANGHAI).astimezone(UTC)
+    raise ValueError(f"无法解析会议时间：{raw!r}")
+
+
+def feishu_credentials(state) -> tuple[str, str] | None:
+    """Reads the admin-configured Feishu app credentials, if complete."""
+    with state.session_factory() as session:
+        app_id = get_setting(session, state.cipher, state.settings, "feishu_app_id")
+        secret = get_setting(session, state.cipher, state.settings, "feishu_app_secret")
+    return (app_id, secret) if app_id and secret else None
+
+
+def fmt_time(moment: datetime | None) -> str:
+    """Formats a moment as ``MM-DD HH:MM`` in Asia/Shanghai."""
+    if moment is None:
+        return "—"
+    return moment.astimezone(SHANGHAI).strftime("%m-%d %H:%M")
+
+
+def meeting_line(meeting: Meeting) -> str:
+    """One-line summary of a meeting for agent-facing lists."""
+    label = PLATFORM_LABELS.get(meeting.platform, meeting.platform)
+    status = {
+        "pending": "等待会议结束",
+        "done": "纪要已发到本会话",
+        "unsupported": "该平台暂不支持自动拉取",
+        "cancelled": "已取消",
+    }.get(meeting.status, f"未成功（{meeting.last_error or '未知原因'}）")
+    return (
+        f"- id={meeting.id}「{meeting.topic or meeting.invite_url}」{label}会议"
+        f"（{meeting.meeting_no or '会议号未知'}），"
+        f"时间 {fmt_time(meeting.starts_at)} ~ {fmt_time(meeting.ends_at)}，{status}"
+    )
+
+
+def register_meeting(
+    state,
+    *,
+    owner_id: int,
+    bot_id: int,
+    chat_id: int,
+    invite_url: str,
+    duration_minutes: int,
+    note: str = "",
+    starts_at: datetime | None = None,
+) -> Meeting:
+    """Persists a meeting, announces it in its chat and schedules the poll.
+
+    ``starts_at`` defaults to now; the first poll is armed for the expected
+    end. The caller is responsible for having validated the link
+    (:func:`parse_invite`).
+    """
+    from team_bot.models import Bot, User
+
+    duration = timedelta(minutes=max(5, min(duration_minutes, 24 * 60)))
+    platform, meeting_no, minute_token = parse_invite(invite_url)
+    start = starts_at or utcnow()
+    with state.session_factory() as session:
+        chat = session.get(Chat, chat_id)
+        bot = session.get(Bot, bot_id)
+        owner = session.get(User, owner_id)
+        meeting = Meeting(
+            owner_id=owner_id,
+            bot_id=bot_id,
+            chat_id=chat_id,
+            project_id=chat.project_id,
+            platform=platform,
+            invite_url=invite_url[:500],
+            meeting_no=meeting_no,
+            note=note[:500],
+            minute_token=minute_token,
+            starts_at=start,
+            # A direct 妙记 link means the meeting is already over.
+            ends_at=start if minute_token else start + duration,
+        )
+        session.add(meeting)
+        session.flush()
+        if platform == "feishu":
+            label = meeting.meeting_no or invite_url
+            content = (
+                f"{owner.display_name} 给 {bot.name} 登记了会议（{label}），"
+                f"{fmt_time(meeting.starts_at)} ~ {fmt_time(meeting.ends_at)}，"
+                "结束后自动拉取飞书妙记并发到这里"
+            )
+        else:
+            meeting.status = "unsupported"
+            content = (
+                f"{owner.display_name} 给 {bot.name} 登记了会议（{invite_url}）。"
+                f"{PLATFORM_LABELS.get(platform, platform)} 暂不支持自动拉取纪要，仅作记录"
+            )
+        post_message(
+            session,
+            state.hub,
+            chat,
+            kind="system",
+            content=content,
+            meta={"meeting_id": meeting.id},
+        )
+        session.commit()
+        state.meeting_scheduler.sync(meeting)
+        return meeting
+
+
+async def check_meeting(state, meeting_id: int) -> str:
+    """Runs one poll cycle for a pending meeting, then re-arms or delivers.
+
+    Returns:
+        A short status line, also shown by the ``fetch_meeting_minutes`` tool.
+    """
+    scheduler = state.meeting_scheduler
+    session = state.session_factory()
+    try:
+        meeting = session.get(Meeting, meeting_id)
+        if meeting is None or meeting.status != "pending":
+            return "该会议不在等待纪要的状态"
+        meeting.attempts += 1
+        creds = feishu_credentials(state)
+        if creds is None:
+            return _fail(
+                state, session, meeting, "管理后台还没配置飞书应用凭证（App ID / App Secret）"
+            )
+        client = FeishuClient(*creds)
+        now = utcnow()
+        try:
+            return await _cycle(state, session, scheduler, meeting, client, now)
+        except FeishuError as exc:
+            # Keep whatever the cycle already learned, then retry or give up.
+            deadline = (
+                meeting.ended_at + ARTIFACTS_DEADLINE
+                if meeting.ended_at is not None
+                else meeting.registered_at + MEETING_DEADLINE
+            )
+            if now < deadline:
+                session.commit()
+                scheduler.schedule_check(meeting.id, now + MEETING_RECHECK)
+                return f"飞书接口暂时不可用（{exc.msg}），稍后重试"
+            return _fail(state, session, meeting, exc.msg)
+    finally:
+        session.close()
+
+
+async def _cycle(
+    state, session, scheduler, meeting: Meeting, client: FeishuClient, now: datetime
+) -> str:
+    """One attempt through the state machine; commits and re-arms as it goes."""
+    if not meeting.minute_token:
+        # A 妙记 link carries its token already; otherwise resolve the meeting
+        # number and wait for the platform to report an end time.
+        if not meeting.meeting_id:
+            found = await client.find_meeting(meeting.meeting_no)
+            if found is not None:
+                meeting.meeting_id = str(found.get("meeting_id") or "")
+        if meeting.meeting_id:
+            detail = await client.meeting_detail(meeting.meeting_id)
+            topic = str(detail.get("topic") or "").strip()
+            if topic:
+                meeting.topic = topic[:300]
+            started = FeishuClient.started_at_of(detail)
+            ended = FeishuClient.ended_at_of(detail)
+            if started:
+                meeting.started_at = started
+            if ended:
+                meeting.ended_at = ended
+            if meeting.ended_at:
+                meeting.minute_token = FeishuClient.minute_token_of(detail)
+
+        if meeting.ended_at and not meeting.minute_token:
+            return _fail(
+                state, session, meeting, "会议已结束但没有找到妙记（可能未开启妙记或云录制）"
+            )
+        if not meeting.minute_token:
+            if now < meeting.registered_at + MEETING_DEADLINE:
+                session.commit()
+                scheduler.schedule_check(meeting.id, now + MEETING_RECHECK)
+                return "会议还没结束，稍后再查"
+            return _fail(state, session, meeting, "会议一直没有结束或查不到，已放弃自动拉取")
+
+    artifacts = await client.minutes_artifacts(meeting.minute_token)
+    if not str(artifacts.get("summary") or "").strip() and not (artifacts.get("todos") or []):
+        deadline = (meeting.ended_at or meeting.registered_at) + ARTIFACTS_DEADLINE
+        if now < deadline:
+            session.commit()
+            scheduler.schedule_check(meeting.id, now + ARTIFACTS_RECHECK)
+            return "妙记还在生成，稍后再查"
+        return _fail(state, session, meeting, "妙记生成超时，稍后可用 fetch_meeting_minutes 重试")
+
+    await _deliver(state, session, meeting, client, artifacts)
+    return "纪要已生成并作为附件发到会话，请阅读并汇总需要跟进的事项"
+
+
+def _fail(state, session, meeting: Meeting, reason: str) -> str:
+    """Marks the meeting failed, announces it and stops polling."""
+    from team_bot.models import Bot
+
+    meeting.status = "failed"
+    meeting.last_error = reason[:500]
+    chat = session.get(Chat, meeting.chat_id)
+    bot = session.get(Bot, meeting.bot_id)
+    retry = f"可以让 {bot.name} 用 fetch_meeting_minutes 重试" if bot else "可稍后手动重试"
+    post_message(
+        session,
+        state.hub,
+        chat,
+        kind="system",
+        content=(
+            f"「{meeting.topic or meeting.meeting_no}」的会议纪要没有拉到：{reason}。"
+            f"确认会议开启了妙记后，{retry}"
+        ),
+        meta={"meeting_id": meeting.id},
+    )
+    session.commit()
+    state.meeting_scheduler.remove(meeting.id)
+    return f"拉取失败：{reason}"
+
+
+def _minutes_markdown(meeting: Meeting, artifacts: dict) -> str:
+    """Renders the artifacts as the Markdown file posted to the chat."""
+    lines = [f"# 会议纪要：{meeting.topic or meeting.meeting_no}", ""]
+    lines.append(f"- 平台：飞书会议（{meeting.meeting_no}）")
+    if meeting.started_at or meeting.ended_at:
+        lines.append(f"- 时间：{fmt_time(meeting.started_at)} ~ {fmt_time(meeting.ended_at)}")
+    lines.append(f"- 邀请链接：{meeting.invite_url}")
+    lines.append("")
+    summary = str(artifacts.get("summary") or "").strip()
+    if summary:
+        lines += ["## AI 总结", "", summary, ""]
+    todos = artifacts.get("todos") or []
+    if todos:
+        lines += ["## 待办事项", ""]
+        for todo in todos:
+            if isinstance(todo, dict):
+                text = str(todo.get("content") or todo.get("text") or todo).strip()
+            else:
+                text = str(todo).strip()
+            if text:
+                lines.append(f"- [ ] {text}")
+        lines.append("")
+    chapters = artifacts.get("chapters") or []
+    if chapters:
+        lines += ["## 章节", ""]
+        for chapter in chapters:
+            if isinstance(chapter, dict):
+                title = str(chapter.get("chapter_title") or chapter.get("title") or "").strip()
+                if title:
+                    lines.append(f"- {title}")
+        lines.append("")
+    keywords = artifacts.get("keywords") or []
+    if keywords:
+        words = [str(k.get("keyword") or k) if isinstance(k, dict) else str(k) for k in keywords]
+        lines += ["## 关键词", "", "、".join(w for w in words if w), ""]
+    if not any((summary, todos, chapters, keywords)):
+        lines += ["（平台没有返回 AI 总结或待办，请查看逐字稿附件）", ""]
+    return "\n".join(lines).strip() + "\n"
+
+
+async def _deliver(state, session, meeting: Meeting, client: FeishuClient, artifacts: dict) -> None:
+    """Writes the minutes files, posts them as attachments and wakes the bot."""
+    topic = re.sub(r"[/\\\s:：|*?\"<>]+", "-", meeting.topic or "").strip("-")[:40]
+    base = f"{topic or meeting.meeting_no or 'meeting'}-{meeting.id}"
+    folder = state.settings.home / "uploads" / f"chat-{meeting.chat_id}"
+    folder.mkdir(parents=True, exist_ok=True)
+
+    files: list[tuple[str, str, str]] = [  # (filename, content, content_type)
+        (f"{base}-纪要.md", _minutes_markdown(meeting, artifacts), "text/markdown")
+    ]
+    try:
+        transcript = await client.minutes_transcript(meeting.minute_token)
+    except FeishuError:
+        logger.warning("transcript fetch failed for meeting %s", meeting.id, exc_info=True)
+        transcript = None
+    if transcript:
+        files.append((f"{base}-逐字稿.txt", transcript, "text/plain"))
+
+    chat = session.get(Chat, meeting.chat_id)
+    metas = []
+    for filename, content, content_type in files:
+        path = folder / f"{uuid.uuid4().hex[:12]}-{filename}"
+        path.write_text(content, encoding="utf-8")
+        att = Attachment(
+            chat_id=meeting.chat_id,
+            uploader_id=None,
+            filename=filename,
+            path=str(path),
+            size=path.stat().st_size,
+            content_type=content_type,
+        )
+        session.add(att)
+        session.flush()
+        metas.append(
+            {
+                "id": att.id,
+                "filename": att.filename,
+                "size": att.size,
+                "content_type": att.content_type,
+            }
+        )
+    note = f"（重点关注：{meeting.note}）" if meeting.note else ""
+    msg = post_message(
+        session,
+        state.hub,
+        chat,
+        kind="text",
+        content=(
+            f"[会议纪要] 「{meeting.topic or meeting.meeting_no}」的纪要已生成"
+            f"（{fmt_time(meeting.started_at)} ~ {fmt_time(meeting.ended_at)}）。"
+            f"请阅读附件，汇总需要你跟进执行的事项并回复到本会话{note}"
+        ),
+        meta={"meeting_id": meeting.id, "attachments": metas},
+    )
+    for meta in metas:
+        session.get(Attachment, meta["id"]).message_id = msg.id
+    meeting.status = "done"
+    meeting.last_error = ""
+    meeting.minutes_attachment_id = metas[0]["id"]
+    session.commit()
+    state.meeting_scheduler.remove(meeting.id)
+    state.runner.submit(meeting.chat_id, meeting.bot_id)
+
+
+class MeetingScheduler:
+    """One-shot jobs that poll each pending meeting.
+
+    The ``meetings`` table is the source of truth; ``start()`` re-arms every
+    pending row so restarts never lose a meeting.
+    """
+
+    def __init__(self, state) -> None:
+        """Creates a stopped scheduler bound to the app state."""
+        self._state = state
+        self._scheduler: AsyncIOScheduler | None = None
+
+    def start(self) -> None:
+        """Starts on the running loop and re-checks every pending meeting soon."""
+        self._scheduler = AsyncIOScheduler(timezone="UTC")
+        self._scheduler.start()
+        with self._state.session_factory() as session:
+            for meeting in session.scalars(select(Meeting).where(Meeting.status == "pending")):
+                self.schedule_check(meeting.id, utcnow() + timedelta(minutes=1))
+
+    def shutdown(self) -> None:
+        """Stops firing jobs."""
+        if self._scheduler is not None:
+            self._scheduler.shutdown(wait=False)
+            self._scheduler = None
+
+    def sync(self, meeting: Meeting) -> None:
+        """Arms a pending meeting's job, or removes it for any other status."""
+        if meeting.status != "pending":
+            self.remove(meeting.id)
+            return
+        self.schedule_check(meeting.id, max(utcnow(), meeting.ends_at + FIRST_CHECK_DELAY))
+
+    def schedule_check(self, meeting_id: int, when: datetime) -> None:
+        """(Re-)arms one check at ``when``."""
+        if self._scheduler is None:
+            return
+        self._scheduler.add_job(
+            check_meeting,
+            DateTrigger(run_date=when),
+            args=[self._state, meeting_id],
+            id=f"meeting:{meeting_id}",
+            replace_existing=True,
+            coalesce=True,
+            misfire_grace_time=600,
+        )
+
+    def remove(self, meeting_id: int) -> None:
+        """Removes the job for a meeting, if any."""
+        if self._scheduler is None:
+            return
+        job_id = f"meeting:{meeting_id}"
+        if self._scheduler.get_job(job_id) is not None:
+            self._scheduler.remove_job(job_id)
+
+    def job_ids(self) -> list[str]:
+        """Returns the ids of scheduled jobs."""
+        return [job.id for job in self._scheduler.get_jobs()] if self._scheduler else []

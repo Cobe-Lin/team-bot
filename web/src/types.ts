@@ -238,11 +238,22 @@ export interface ImageTestResult {
   preview: string | null;
 }
 
+/** Result of POST /api/admin/settings/feishu/test. */
+export interface FeishuTestResult {
+  ok: boolean;
+  error: string | null;
+  hint: string | null;
+  elapsed_ms: number;
+  app_name: string | null;
+}
+
 /** Instance-wide admin settings. */
 export interface InstanceSettings {
   image_api_base: string | null;
   image_api_key_set: boolean;
   image_model: string | null;
+  feishu_app_id: string | null;
+  feishu_app_secret_set: boolean;
 }
 
 /** A harness CLI's own login on the server, as last checked. */
@@ -336,7 +347,7 @@ export interface ChatMessage {
   user_id: number | null;
   bot_id: number | null;
   sender_name: string;
-  kind: 'text' | 'system' | 'card' | 'approval' | 'draft';
+  kind: 'text' | 'system' | 'card' | 'approval' | 'draft' | 'recalled';
   content: string;
   meta: {
     attachments?: {id: number; filename: string; size: number; content_type: string}[];
@@ -451,6 +462,38 @@ export interface Schedule {
   created_at: string;
 }
 
+/** A meeting registered in chat whose minutes the bot should fetch. */
+export interface Meeting {
+  id: number;
+  bot_id: number;
+  bot_name: string;
+  /** Who registered the meeting; only they may cancel or retry it. */
+  owner_id: number;
+  owner_name: string;
+  can_manage: boolean;
+  /** Where the minutes are posted. */
+  chat_id: number;
+  chat_kind: 'dm' | 'group';
+  chat_title: string;
+  platform: 'feishu' | 'zoom' | 'google';
+  platform_label: string;
+  invite_url: string;
+  meeting_no: string;
+  note: string;
+  topic: string;
+  status: 'pending' | 'done' | 'failed' | 'unsupported' | 'cancelled';
+  /** Expected start and end; shown on the calendar, the end drives the first check. */
+  starts_at: string;
+  ends_at: string;
+  started_at: string | null;
+  ended_at: string | null;
+  minute_token: string;
+  attempts: number;
+  last_error: string;
+  minutes_attachment_id: number | null;
+  registered_at: string;
+}
+
 /**
  * Builds select options for a harness's models, labelled with the full name
  * and id. Keeps the current value selectable even if the catalog dropped it.
@@ -501,4 +544,37 @@ export interface DirectoryUser {
   id: number;
   email: string;
   display_name: string;
+}
+
+/** One persisted memory entry: project-scoped (groups) or user×bot personal (DMs). */
+export interface Memory {
+  id: number;
+  scope: 'project' | 'bot';
+  project_id: number | null;
+  bot_id: number | null;
+  category: string;
+  title: string;
+  content: string;
+  source: 'manual' | 'bot' | 'auto';
+  created_by_name: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** A memory store with its label, suggested categories and entries. */
+export interface MemoryList {
+  scope: 'project' | 'bot';
+  scope_label: string;
+  project_id: number | null;
+  bot_id: number | null;
+  categories: string[];
+  items: Memory[];
+}
+
+/** Response of `POST /api/chats/:id/memories/extract`. */
+export interface MemoryExtractResult {
+  added: number;
+  updated: number;
+  deleted: number;
+  items: Memory[];
 }

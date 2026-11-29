@@ -184,7 +184,11 @@ def view_share(token: str, session: SessionDep, user: MaybeUser) -> SharedView:
     chat = session.get(Chat, share.chat_id)
     rows = session.scalars(
         select(Message)
-        .where(Message.id.in_(share.message_ids), Message.chat_id == share.chat_id)
+        .where(
+            Message.id.in_(share.message_ids),
+            Message.chat_id == share.chat_id,
+            Message.kind != "recalled",
+        )
         .order_by(Message.id)
     )
     creator = session.get(User, share.creator_id) if share.creator_id else None

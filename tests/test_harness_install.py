@@ -127,13 +127,20 @@ def test_install_is_admin_only_and_recipe_bound(client, alice, bob):
     assert client.get("/api/harnesses/fake/install", headers=alice).status_code == 404
 
 
-def test_every_builtin_harness_has_a_fixed_npm_recipe():
+def test_every_builtin_harness_has_a_fixed_recipe():
     from team_bot.harness.registry import default_registry
 
     names = default_registry().names()
     assert set(install_module.RECIPES) == set(names)
-    for recipe in install_module.RECIPES.values():
-        assert recipe.argv[:3] == ("npm", "install", "-g") and len(recipe.argv) == 4
+    for name, recipe in install_module.RECIPES.items():
+        if name == "antigravity":
+            assert (
+                recipe.argv[:2] == ("bash", "-c")
+                and "antigravity.google/cli/install.sh" in recipe.argv[2]
+            )
+            assert recipe.command == "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+        else:
+            assert recipe.argv[:3] == ("npm", "install", "-g") and len(recipe.argv) == 4
         assert recipe.login
 
 

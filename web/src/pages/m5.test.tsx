@@ -111,20 +111,29 @@ test('allow_reference shows a credential warning', async () => {
   expect(screen.getByText(/可能产生费用或泄露凭据/)).toBeInTheDocument();
 });
 
+const settingsOut = {
+  image_api_base: null,
+  image_api_key_set: false,
+  image_model: null,
+  feishu_app_id: null,
+  feishu_app_secret_set: false,
+};
+
 test('admin settings saves without echoing the key', async () => {
   let put: Record<string, unknown> = {};
   mockApi({
     ...common,
-    'GET /api/admin/settings': () => [200, {image_api_base: null, image_api_key_set: false, image_model: null}],
+    'GET /api/admin/settings': () => [200, settingsOut],
     'PUT /api/admin/settings': (body) => {
       put = body as Record<string, unknown>;
-      return [200, {image_api_base: 'http://x', image_api_key_set: true, image_model: null}];
+      return [200, {...settingsOut, image_api_base: 'http://x', image_api_key_set: true}];
     },
   });
   renderAt('/admin/settings');
   await userEvent.type(await screen.findByLabelText('接口地址'), 'http://x');
   await userEvent.type(screen.getByLabelText('API Key'), 'secret');
-  await userEvent.click(screen.getByRole('button', {name: '保存'}));
+  // The image card's save is the first of the two cards on the page.
+  await userEvent.click(screen.getAllByRole('button', {name: '保存'})[0]);
   await waitFor(() => expect(put.image_api_key).toBe('secret'));
   expect(await screen.findByPlaceholderText('已设置（留空保持不变）')).toHaveValue('');
 });
@@ -133,7 +142,10 @@ test('admins test the image API with unsaved form values', async () => {
   let sent: Record<string, unknown> = {};
   mockApi({
     ...common,
-    'GET /api/admin/settings': () => [200, {image_api_base: 'http://saved', image_api_key_set: true, image_model: 'm'}],
+    'GET /api/admin/settings': () => [
+      200,
+      {...settingsOut, image_api_base: 'http://saved', image_api_key_set: true, image_model: 'm'},
+    ],
     'POST /api/admin/settings/image/test': (body) => {
       sent = body as Record<string, unknown>;
       return sent.image_api_key === 'bad'
@@ -142,15 +154,46 @@ test('admins test the image API with unsaved form values', async () => {
     },
   });
   renderAt('/admin/settings');
-  await userEvent.click(await screen.findByRole('button', {name: '测试连接'}));
+  await userEvent.click((await screen.findAllByRole('button', {name: '测试连接'}))[0]);
   expect(await screen.findByText(/连接正常，用时 4.2 秒/)).toBeInTheDocument();
   expect(sent).toEqual({image_api_base: 'http://saved', image_model: 'm'});
   expect(screen.getByAltText('测试生成的图片')).toBeInTheDocument();
   await userEvent.type(screen.getByLabelText('API Key'), 'bad');
-  await userEvent.click(screen.getByRole('button', {name: '测试连接'}));
+  await userEvent.click(screen.getAllByRole('button', {name: '测试连接'})[0]);
   expect(await screen.findByText(/连接失败：HTTP 401/)).toBeInTheDocument();
   expect(sent.image_api_key).toBe('bad');
   expect(screen.getByText('Key 无效或没有这个模型的权限。')).toBeInTheDocument();
+});
+
+test('admins configure and test the Feishu meeting credentials', async () => {
+  let put: Record<string, unknown> = {};
+  let tested: Record<string, unknown> | undefined;
+  mockApi({
+    ...common,
+    'GET /api/admin/settings': () => [200, settingsOut],
+    'PUT /api/admin/settings': (body) => {
+      put = body as Record<string, unknown>;
+      return [200, {...settingsOut, feishu_app_id: 'cli_x', feishu_app_secret_set: true}];
+    },
+    'POST /api/admin/settings/feishu/test': (body) => {
+      tested = body as Record<string, unknown>;
+      return tested.feishu_app_secret
+        ? [200, {ok: true, error: null, hint: null, elapsed_ms: 300, app_name: 'team-bot 会议'}]
+        : [200, {ok: false, error: 'app_id invalid', hint: 'App ID 或 App Secret 不正确，去飞书开放平台的应用「凭证与基础信息」页核对。', elapsed_ms: 200, app_name: null}];
+    },
+  });
+  renderAt('/admin/settings');
+  await userEvent.type(await screen.findByLabelText('App ID'), 'cli_x');
+  await userEvent.click(screen.getAllByRole('button', {name: '测试连接'})[1]);
+  expect(await screen.findByText(/App ID 或 App Secret 不正确/)).toBeInTheDocument();
+
+  await userEvent.type(screen.getByLabelText('App Secret'), 'leak-me');
+  await userEvent.click(screen.getAllByRole('button', {name: '测试连接'})[1]);
+  expect(await screen.findByText(/连接正常，用时 0.3 秒，应用「team-bot 会议」/)).toBeInTheDocument();
+
+  await userEvent.click(screen.getAllByRole('button', {name: '保存'})[1]);
+  await waitFor(() => expect(put).toEqual({feishu_app_id: 'cli_x', feishu_app_secret: 'leak-me'}));
+  expect(await screen.findByPlaceholderText('已设置（留空保持不变）')).toHaveValue('');
 });
 
 test('admins edit a system bot persona and its own runtime', async () => {

@@ -18,12 +18,20 @@ from team_bot.db import utcnow
 from team_bot.envvars.service import bound_env_vars, decrypt_value
 from team_bot.extensions.service import mounted, plugin_dirs, plugin_mcp, skills_prompt
 from team_bot.harness.base import McpServerSpec
+from team_bot.memories.service import (
+    list_memories,
+    memory_digest,
+    memory_prompt_section,
+    memory_update_snapshot,
+    scope_for_chat,
+)
 from team_bot.models import Bot, Chat, ChatMember, Project, Repo
 
 API_KEY_ENV = {
     "claude": "ANTHROPIC_API_KEY",
     "codex": "OPENAI_API_KEY",
     "gemini": "GEMINI_API_KEY",
+    "antigravity": "GEMINI_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
 }
 """Environment variable each harness reads its API key from."""
@@ -57,6 +65,9 @@ class TurnContext:
             that cannot load plugins.
         persona_digest: Hash of what defines the bot (name, role, skills),
             leaving out per-turn details such as the current time.
+        memory_digest: Hash of the chat's current memory entries, so resumed
+            ACP sessions know when to receive a fresh snapshot.
+        memory_snapshot: Concise memory update text for resumed ACP sessions.
     """
 
     cwd: str
@@ -70,6 +81,8 @@ class TurnContext:
     skills_prompt: str = ""
     plugin_mcp: list[McpServerSpec] = field(default_factory=list)
     persona_digest: str = ""
+    memory_digest: str = ""
+    memory_snapshot: str = ""
 
 
 def persona_digest(bot: Bot, skills: str) -> str:
@@ -153,10 +166,17 @@ def build_context(
     resume = member.driver_session if member.driver_key == driver_key else None
     exts = mounted(session, bot)
     skills = skills_prompt(home, exts)
+    mem_scope = scope_for_chat(session, chat)
+    mem_items = list_memories(session, mem_scope) if mem_scope else []
+    mem_section = memory_prompt_section(session, mem_scope, mem_items) if mem_scope else ""
+    mem_digest = memory_digest(mem_items)
+    mem_snapshot = memory_update_snapshot(mem_scope, mem_items) if mem_scope else ""
     return TurnContext(
         cwd=cwd,
         writable_roots=roots,
-        system_prompt=system_prompt(session, bot, chat, project, repos, secrets, trees),
+        system_prompt=system_prompt(
+            session, bot, chat, project, repos, secrets, trees, memory_section=mem_section
+        ),
         env=env,
         secret_names=sorted(secrets),
         resume=resume,
@@ -165,6 +185,8 @@ def build_context(
         skills_prompt=skills,
         plugin_mcp=plugin_mcp(home, exts, env),
         persona_digest=persona_digest(bot, skills),
+        memory_digest=mem_digest,
+        memory_snapshot=mem_snapshot,
     )
 
 
@@ -210,6 +232,8 @@ def system_prompt(
     repos: list[Repo],
     secrets: list[str],
     trees: list[Worktree] | None = None,
+    *,
+    memory_section: str = "",
 ) -> str:
     """Composes the persona prompt appended to the CLI's own system prompt."""
     parts = [f"你是「{bot.name}」，一个在 team-bot 平台上与人协作的 Bot。"]
@@ -237,6 +261,8 @@ def system_prompt(
     elif repos:
         info += "\n可操作的仓库：" + "、".join(f"{r.name}（{r.path}）" for r in repos)
     parts.append(f"## 会话信息\n{info}")
+    if memory_section:
+        parts.append(memory_section)
     parts.append(
         "## 查看聊天记录\n你看到的只是发给你的新消息。缺少上下文时（比如有人说「按上面说的」"
         "「帮他看看」、提到你没见过的文件或结论，或者你是中途被叫进来的），"
@@ -253,14 +279,23 @@ def system_prompt(
         f"\n当前时间：{utcnow().astimezone(SHANGHAI):%Y-%m-%d %H:%M %A}（Asia/Shanghai）"
     )
     parts.append(
+        "## 会议纪要\n有人发来会议邀请链接（飞书、Zoom、Google Meet）让你参会、要会议纪要、"
+        "或让你跟进会上事项时，调用 team-bot MCP 的 register_meeting 工具登记；飞书会议"
+        "结束后妙记会作为附件自动发到本会话，届时阅读附件，汇总需要你跟进执行的事项并回复。"
+        "用户说了会议开始时间就传 starts_at（如 2026-11-15 15:00），没说或已经开始了就不传；"
+        "不知道会议时长时先问发链接的人（默认 60 分钟）。"
+        "手动催取用 fetch_meeting_minutes，查看已登记的会议用 list_meetings。"
+    )
+    parts.append(
         "## 发送文件\n要把你生成的图片、视频、图表或文档给用户看，调用 team-bot MCP 的"
         " send_file 工具（路径相对工作目录），文件会作为附件显示在你这条回复里；"
         "不要只贴本地路径，用户打不开。"
     )
     parts.append(
-        "## 优化自己\n用户让你改进自己时（比如「以后回复简短点」「记住我们的代码规范」"
-        "「换个模型」「加上某个 Skill」），先用 team-bot MCP 的 get_self 查看当前配置，"
-        "在原人设上修改、保留用户没提到的内容，把完整的新人设传给 update_self。"
+        "## 优化自己\n用户明确让你修改自身配置时（比如「改一下你的人设」「换个模型」"
+        "「加上某个 Skill」；如果只是记住个人偏好或项目规范约定，优先用上面的记忆工具即可），"
+        "先用 team-bot MCP 的 get_self 查看当前配置，在原人设上修改、保留用户没提到的内容，"
+        "把完整的新人设传给 update_self。"
         "它会生成一张确认卡片，用户确认后从下一轮对话起生效；没确认前不要说已经改好了。"
         "只有你的所有者（或在所有者允许编辑时的其他用户）能修改你，工具会告诉你该找谁。"
     )

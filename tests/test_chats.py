@@ -221,8 +221,40 @@ def test_websocket_events(client, alice, fake):
 def test_websocket_rejects_bad_token(client):
     from starlette.websockets import WebSocketDisconnect
 
-    with pytest.raises(WebSocketDisconnect), client.websocket_connect("/api/ws?token=bad") as ws:
+    with (
+        pytest.raises(WebSocketDisconnect) as exc,
+        client.websocket_connect("/api/ws?token=bad") as ws,
+    ):
         ws.receive_text()
+    assert exc.value.code == 4401
+
+
+def test_slim_broadcast_drops_older_finished_tool_payloads():
+    from team_bot.chats.service import slim_broadcast
+
+    tools = [
+        {
+            "id": f"t{i}",
+            "name": "Bash",
+            "summary": f"cmd {i}",
+            "ok": True,
+            "input": "x",
+            "output": "y",
+        }
+        for i in range(5)
+    ]
+    tools.append({"id": "t5", "name": "Bash", "summary": "running", "ok": None, "input": "z"})
+    msg = {"status": "streaming", "meta": {"tools": tools, "thinking": "abc"}}
+    slim = slim_broadcast(msg)["meta"]["tools"]
+    # Older finished tools drop bulky input/output; the last 3 keep full details.
+    assert "input" not in slim[0] and "output" not in slim[0]
+    assert "input" not in slim[2] and "output" not in slim[2]
+    assert slim[3]["output"] == "y"
+    assert slim[4]["output"] == "y"
+    assert slim[5]["input"] == "z"
+
+    done = {"status": "done", "meta": {"tools": tools[:1], "thinking": "abc"}}
+    assert slim_broadcast(done)["meta"]["trimmed"] is True
 
 
 def test_delete_chat(client, alice, fake):
@@ -294,3 +326,53 @@ def test_attachment_disposition(client, alice, fake, name, kind, download, dispo
     resp = client.get(f"/api/chats/{chat['id']}/attachments/{up['id']}{query}", headers=alice)
     assert resp.headers["content-disposition"].startswith(disposition)
     assert resp.headers["x-content-type-options"] == "nosniff"
+
+
+def test_reveal_attachment_opens_folder(client, alice, bob, fake, monkeypatch):
+    from team_bot.chats import routes as chat_routes
+
+    bot = make_bot(client, alice)
+    chat = open_dm(client, alice, bot["id"])
+    up = client.post(
+        f"/api/chats/{chat['id']}/attachments",
+        files={"file": ("demo.txt", b"hello", "text/plain")},
+        headers=alice,
+    ).json()
+    url = f"/api/chats/{chat['id']}/attachments/{up['id']}/reveal"
+
+    revealed = []
+    monkeypatch.setattr(chat_routes, "reveal_in_file_manager", lambda path: revealed.append(path))
+    # Only chat members may reveal; the file is opened with its full path.
+    assert client.post(url, headers=bob).status_code == 404
+    assert client.post(url, headers=alice).json() == {"ok": True}
+    assert len(revealed) == 1 and revealed[0].name.endswith("demo.txt")
+
+    # A missing file manager surfaces as a readable message, not a crash.
+    def boom(path):
+        raise RuntimeError("没有可用的文件管理器命令")
+
+    monkeypatch.setattr(chat_routes, "reveal_in_file_manager", boom)
+    out = client.post(url, headers=alice).json()
+    assert out == {"ok": False, "error": "没有可用的文件管理器命令"}
+
+
+def test_message_search(client, alice, bob, fake):
+    bot = make_bot(client, alice)
+    chat = open_dm(client, alice, bot["id"])
+    send(client, alice, chat["id"], "周报已经发给张三了")
+    settle(client)
+    send(client, alice, chat["id"], "下周的主题是 QUARTERLY review")
+    settle(client)
+    url = f"/api/chats/{chat['id']}/messages/search"
+
+    assert client.get(url, params={"q": "周报"}, headers=bob).status_code == 404
+    hits = client.get(url, params={"q": "周报"}, headers=alice).json()
+    assert [m for m in hits if m["user_id"]][0]["content"] == "周报已经发给张三了"
+    # ASCII matching is case-insensitive in SQLite.
+    assert any(
+        "QUARTERLY" in m["content"]
+        for m in client.get(url, params={"q": "quarterly"}, headers=alice).json()
+    )
+    # % and _ are matched literally, not as wildcards.
+    assert client.get(url, params={"q": "%"}, headers=alice).json() == []
+    assert client.get(url, params={"q": "QUARTER_Y"}, headers=alice).json() == []

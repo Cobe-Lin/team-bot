@@ -116,7 +116,15 @@ def start(
         typer.secho(f"Public URL: {url}", fg="green")
     typer.echo(f"team-bot {__version__} listening on http://{host}:{port}")
     try:
-        uvicorn.run("team_bot.app:create_app", factory=True, host=host, port=port, reload=reload)
+        uvicorn.run(
+            "team_bot.app:create_app",
+            factory=True,
+            host=host,
+            port=port,
+            reload=reload,
+            ws_ping_interval=25.0,
+            ws_ping_timeout=45.0,
+        )
     finally:
         if proc is not None:
             proc.terminate()

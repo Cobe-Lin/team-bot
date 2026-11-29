@@ -247,6 +247,49 @@ async def cancel_schedule(schedule_id: int) -> str:
 
 
 @server.tool()
+async def register_meeting(
+    invite_url: str,
+    duration_minutes: int = 60,
+    starts_at: str = "",
+    note: str = "",
+) -> str:
+    """Registers a meeting invite link so its minutes are fetched afterwards.
+
+    Use when someone pastes a Zoom, Google Meet or Feishu (飞书) meeting link
+    and wants you to join or to follow up. For 飞书, once the meeting ends the
+    server fetches the 妙记 minutes and posts them as attachments in this
+    chat; you will then be woken to read them and report what you should do.
+    Other platforms are recorded but not auto-fetched yet.
+
+    Args:
+        invite_url: The meeting link the user sent.
+        duration_minutes: Expected length. Ask the user if unknown (default 60).
+        starts_at: When the meeting starts, e.g. "2026-11-15 15:00" or ISO 8601;
+            naive times are Asia/Shanghai. Empty means it starts now.
+        note: What the user wants you to look for in the minutes.
+    """
+    args = {"invite_url": invite_url, "duration_minutes": duration_minutes}
+    args |= {"starts_at": starts_at, "note": note}
+    return await _forward("register_meeting", args)
+
+
+@server.tool()
+async def fetch_meeting_minutes(meeting_id: int) -> str:
+    """Checks one registered meeting now and fetches its minutes if ready.
+
+    Use when a user asks for the minutes right away, or after a delivery
+    failed and they asked you to retry. Get ids from ``list_meetings``.
+    """
+    return await _forward("fetch_meeting_minutes", {"meeting_id": meeting_id})
+
+
+@server.tool()
+async def list_meetings() -> str:
+    """Lists your registered meetings that post to this chat, with their ids."""
+    return await _forward("list_meetings", {})
+
+
+@server.tool()
 async def read_chat_history(before_id: int | None = None, limit: int = 20) -> str:
     """Reads earlier messages of the current chat, like scrolling up.
 
@@ -277,6 +320,60 @@ async def read_message(message_id: int) -> str:
     the process: tool calls with their input and output, and reasoning.
     """
     return await _forward("read_message", {"message_id": message_id})
+
+
+@server.tool()
+async def list_memories(query: str = "") -> str:
+    """Lists or searches long-term memories for the current chat.
+
+    In a group chat this reads the shared project-level memories; in a DM it
+    reads the private personal memories between you and this user. Pass
+    space-separated keywords in ``query`` to filter, or leave it empty to list
+    every memory in scope.
+    """
+    return await _forward("list_memories", {"query": query})
+
+
+@server.tool()
+async def save_memory(title: str, content: str, category: str = "") -> str:
+    """Saves a high-bar, long-term memory for the current chat (project in groups, personal in DMs).
+
+    Use sparingly — when unsure whether future unrelated topics will actually
+    need it, DO NOT save. Prefer updating an existing memory over creating a
+    new one. Never save:
+    - One-off task progress, deliverables, document outlines or links
+    - Temporary TODOs, one-time reconciliation figures or debugging details
+    - Per-PR/commit changelogs or implementation details already in the repo
+    - Habits/preferences over-inferred from a single turn
+    - Passwords, API keys, tokens or private keys
+
+    If a memory with the same ``title`` already exists in this scope it is
+    updated in place.
+
+    Args:
+        title: Concise heading (<= 120 chars).
+        content: Short, self-contained note (2-4 sentences or tight bullets).
+        category: Optional short tag (e.g. 架构决策, 项目约定, 用户偏好, 环境与部署).
+    """
+    return await _forward("save_memory", {"title": title, "content": content, "category": category})
+
+
+@server.tool()
+async def update_memory(
+    memory_id: int,
+    content: str,
+    title: str | None = None,
+    category: str | None = None,
+) -> str:
+    """Updates an existing memory entry in the current chat's scope by its id."""
+    args = {"memory_id": memory_id, "content": content, "title": title, "category": category}
+    return await _forward("update_memory", args)
+
+
+@server.tool()
+async def delete_memory(memory_id: int) -> str:
+    """Deletes an outdated or incorrect memory entry in the current chat's scope."""
+    return await _forward("delete_memory", {"memory_id": memory_id})
 
 
 if __name__ == "__main__":

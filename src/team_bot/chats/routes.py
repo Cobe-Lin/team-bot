@@ -3,7 +3,7 @@
 import logging
 import re
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -18,7 +18,7 @@ from fastapi import (
 )
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import String, cast, func, select
 from sqlalchemy.orm import Session
 
 from team_bot.auth.deps import CurrentUser, SessionDep
@@ -28,6 +28,7 @@ from team_bot.bots.service import can_use_bot
 from team_bot.chats import worktree
 from team_bot.chats.service import (
     bot_members,
+    broadcast_update,
     get_membership,
     member_user_ids,
     message_dict,
@@ -36,6 +37,7 @@ from team_bot.chats.service import (
     quote_meta,
     trim_trace,
 )
+from team_bot.db import utcnow
 from team_bot.envvars.service import clean_group
 from team_bot.models import (
     Attachment,
@@ -212,6 +214,8 @@ def _summary(session: Session, chat: Chat, membership: ChatMember) -> ChatOut:
         preview = last.content.strip().splitlines()[0][:80] if last.content.strip() else ""
         if not preview and last.meta.get("attachments"):
             preview = "[附件]"
+        if last.kind == "recalled":
+            preview = "[消息已撤回]"
     return ChatOut(
         id=chat.id,
         kind=chat.kind,
@@ -606,6 +610,34 @@ def list_messages(
     return [trim_trace(message_dict(session, m)) for m in reversed(rows)]
 
 
+@router.get("/{chat_id}/messages/search")
+def search_messages(
+    chat_id: int,
+    session: SessionDep,
+    user: CurrentUser,
+    q: str = Query(min_length=1, max_length=100),
+    limit: int = Query(default=30, ge=1, le=100),
+) -> list[dict]:
+    """Searches the chat's history by keyword, newest first.
+
+    Only finished text messages match; ``%`` and ``_`` in the query are
+    matched literally.
+    """
+    get_member_chat(session, chat_id, user)
+    pattern = f"%{q.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')}%"
+    rows = session.scalars(
+        select(Message)
+        .where(
+            Message.chat_id == chat_id,
+            Message.kind == "text",
+            Message.content.like(pattern, escape="\\"),
+        )
+        .order_by(Message.id.desc())
+        .limit(limit)
+    )
+    return [trim_trace(message_dict(session, m)) for m in rows]
+
+
 @router.get("/{chat_id}/messages/{message_id}")
 def get_message(chat_id: int, message_id: int, session: SessionDep, user: CurrentUser) -> dict:
     """Returns one message in full, including the process left out of pages."""
@@ -613,6 +645,64 @@ def get_message(chat_id: int, message_id: int, session: SessionDep, user: Curren
     msg = session.get(Message, message_id)
     if msg is None or msg.chat_id != chat_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="message_not_found")
+    return message_dict(session, msg)
+
+
+RECALL_WINDOW = timedelta(hours=24)
+"""How long after sending a user may still recall a message."""
+
+RECALLED_EXCERPT = "该消息已撤回"
+
+
+@router.post("/{chat_id}/messages/{message_id}/recall")
+def recall_message(
+    chat_id: int, message_id: int, request: Request, session: SessionDep, user: CurrentUser
+) -> dict:
+    """Recalls the caller's own message: its text and files are removed for everyone.
+
+    The message stays in place as a ``recalled`` marker so the timeline keeps
+    its shape; bots never get it again, quotes of it are blanked and its
+    attachments are deleted from disk. Bots that already read it keep what
+    they read.
+
+    Raises:
+        HTTPException: 404 if the message is not in the chat; 403 if it is not
+            the caller's; 409 if it is no longer a text message or is older
+            than ``RECALL_WINDOW``.
+    """
+    chat, _ = get_member_chat(session, chat_id, user)
+    msg = session.get(Message, message_id)
+    if msg is None or msg.chat_id != chat.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="message_not_found")
+    if msg.user_id != user.id or msg.bot_id is not None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="not_your_message")
+    if msg.kind != "text":
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="not_recallable")
+    if utcnow() - msg.created_at > RECALL_WINDOW:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="recall_expired")
+    for att in session.scalars(select(Attachment).where(Attachment.message_id == msg.id)):
+        Path(att.path).unlink(missing_ok=True)
+        session.delete(att)
+    msg.kind = "recalled"
+    msg.content = ""
+    msg.meta = {"recalled_at": utcnow().isoformat()}
+    hub = request.app.state.hub
+    quoting = session.scalars(
+        select(Message).where(
+            Message.chat_id == chat.id,
+            Message.id > msg.id,
+            cast(Message.meta, String).like(f'%"id": {msg.id}%'),
+        )
+    )
+    changed = []
+    for other in quoting:
+        quote = (other.meta or {}).get("quote")
+        if quote and quote.get("id") == msg.id:
+            other.meta = {**other.meta, "quote": {**quote, "excerpt": RECALLED_EXCERPT}}
+            changed.append(other)
+    session.commit()
+    for m in [msg, *changed]:
+        broadcast_update(session, hub, m)
     return message_dict(session, msg)
 
 
@@ -746,6 +836,52 @@ def viewable(content_type: str) -> bool:
     return kind.startswith(("image/", "video/", "audio/")) or kind == "application/pdf"
 
 
+def reveal_in_file_manager(path: Path) -> None:
+    """Opens the server's file manager with ``path`` selected (its folder on Linux).
+
+    Raises:
+        RuntimeError: If the manager command is missing or fails.
+    """
+    import subprocess
+    import sys
+
+    if sys.platform == "darwin":
+        command = ["open", "-R", str(path)]
+    elif sys.platform == "win32":
+        command = ["explorer", f"/select,{path}"]
+    else:
+        command = ["xdg-open", str(path.parent)]
+    try:
+        subprocess.run(command, check=True, capture_output=True, timeout=5)
+    except FileNotFoundError as exc:
+        raise RuntimeError("服务器上没有可用的文件管理器命令") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("打开文件管理器超时") from exc
+    except subprocess.CalledProcessError as exc:
+        detail = exc.stderr.decode(errors="replace").strip() if exc.stderr else ""
+        raise RuntimeError(detail or "文件管理器返回了错误") from exc
+
+
+@router.post("/{chat_id}/attachments/{attachment_id}/reveal")
+def reveal_attachment(
+    chat_id: int, attachment_id: int, session: SessionDep, user: CurrentUser
+) -> dict:
+    """Reveals one of the chat's attachments in the server's file manager.
+
+    Useful on self-hosted installs where the server runs on the machine in
+    front of you; on a remote server the folder opens there, not for you.
+    """
+    get_member_chat(session, chat_id, user)
+    att = session.get(Attachment, attachment_id)
+    if att is None or att.chat_id != chat_id or not Path(att.path).is_file():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="attachment_not_found")
+    try:
+        reveal_in_file_manager(Path(att.path))
+    except RuntimeError as exc:
+        return {"ok": False, "error": str(exc)}
+    return {"ok": True}
+
+
 @router.post("/{chat_id}/interrupt", status_code=status.HTTP_204_NO_CONTENT)
 def interrupt(
     chat_id: int, body: InterruptIn, request: Request, session: SessionDep, user: CurrentUser
@@ -791,9 +927,12 @@ def reset_context(
         m.driver_session = None
         m.driver_key = None
         m.driver_prompt = None
+        m.memory_digest = None
         m.context_start = note.id
         m.last_seen_message_id = max(m.last_seen_message_id, note.id)
     session.commit()
+    if extractor := getattr(request.app.state, "memory_extractor", None):
+        extractor.schedule(chat.id, immediate=True)
 
 
 @router.post("/{chat_id}/compact", status_code=status.HTTP_202_ACCEPTED)
@@ -862,8 +1001,11 @@ async def realtime(ws: WebSocket, token: str | None = None) -> None:
     with state.session_factory() as session:
         user = user_from_token(session, state.tokens, token)
         user_id = user.id if user else None
+    # Accept before closing with 4401: closing prior to accept makes Uvicorn
+    # reject the HTTP handshake with 403, which browsers surface only as 1006
+    # and never match the client's 4401 token-refresh handler.
+    await ws.accept()
     if user_id is None:
         await ws.close(code=4401)
         return
-    await ws.accept()
     await state.hub.serve(user_id, ws)

@@ -22,8 +22,10 @@ there, a Coding Plan API key is written to the bridge's owner-only
 ``v2/acp-accounts.json`` and selected with ``ZCODE_PROVIDER``.
 """
 
+import contextlib
 import json
 import os
+import secrets
 import shutil
 from pathlib import Path
 
@@ -140,7 +142,26 @@ def zcode_home(home: Path, account_id: int) -> Path:
     (path / "v2").mkdir(parents=True, exist_ok=True)
     for p in (account_dir(home, account_id), path.parent, path, path / "v2"):
         p.chmod(0o700)
+    _credential_secret(path / "v2" / "credential-secret")
     return path
+
+
+def _credential_secret(path: Path) -> None:
+    """Gives the account's ZCode login its own encryption key file.
+
+    ZCode CLI 0.17+ encrypts ``credentials.json`` with a key from the OS
+    credential store. A service has none to unlock (macOS Keychain from a
+    background process, Linux without Secret Service), so login fails with
+    "System credential storage is unavailable". A ``credential-secret`` file
+    (mode 600, 32-4096 bytes) next to ``credentials.json`` is the CLI's own
+    fallback; it is never overwritten, since that would orphan the login.
+    """
+    if path.exists():
+        return
+    with contextlib.suppress(FileExistsError):
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(secrets.token_urlsafe(48))
 
 
 def zcode_logged_in(home: Path, account_id: int) -> bool:
@@ -248,3 +269,24 @@ def account_env(cipher: Cipher, home: Path, account: HarnessAccount) -> dict[str
     if account.model:
         env["ANTHROPIC_MODEL"] = account.model
     return env
+
+
+def catalog_env(session: Session, cipher: Cipher, home: Path, harness: str) -> dict[str, str]:
+    """Environment for probing ``harness``'s model catalog via its shared account.
+
+    Uses the harness's default account when logged in, falling back to any
+    logged-in shared account for that harness, or ``{}`` (server login) when
+    none is ready. Account-level model overrides are omitted so the CLI reports
+    its own default.
+    """
+    rows = session.scalars(
+        select(HarnessAccount)
+        .where(HarnessAccount.harness == harness)
+        .order_by(HarnessAccount.is_default.desc(), HarnessAccount.id)
+    )
+    for account in rows:
+        if logged_in(home, account, bool(account.encrypted_secret)):
+            env = account_env(cipher, home, account)
+            env.pop("ZCODE_MODEL", None)
+            return env
+    return {}

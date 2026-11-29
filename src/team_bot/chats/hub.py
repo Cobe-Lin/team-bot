@@ -70,21 +70,33 @@ class Hub:
     async def serve(self, user_id: int, ws: WebSocket) -> None:
         """Pumps events to an accepted socket until it closes."""
         queue: asyncio.Queue[str] = asyncio.Queue(maxsize=1000)
+        send_lock = asyncio.Lock()
         with self._lock:
             self._queues[user_id].add(queue)
 
+        async def send_text(payload: str) -> None:
+            async with send_lock:
+                await ws.send_text(payload)
+
         async def pump() -> None:
-            while True:
-                await ws.send_text(await queue.get())
+            try:
+                while True:
+                    await send_text(await queue.get())
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - writer failed; unblock reader
+                logger.debug("ws send failed for user=%s: %r", user_id, exc)
+                with contextlib.suppress(Exception):
+                    await ws.close()
 
         sender = asyncio.create_task(pump())
         try:
             while True:
                 msg = await ws.receive_text()
                 if msg == "ping":
-                    await ws.send_text('{"type":"pong"}')
-        except Exception:  # noqa: BLE001, S110 - any receive failure means the client is gone
-            pass
+                    await send_text('{"type":"pong"}')
+        except Exception as exc:  # noqa: BLE001 - any receive failure means the client is gone
+            logger.debug("ws closed for user=%s: %r", user_id, exc)
         finally:
             sender.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):

@@ -15,6 +15,7 @@ import {Icon, type IconName} from './icons';
 /** Navigation entries; `admin` ones are hidden from regular users. */
 export const NAV: {to: string; label: string; icon: IconName; admin?: boolean}[] = [
   {to: '/chats', label: '聊天', icon: 'chat'},
+  {to: '/calendar', label: '日历', icon: 'calendar'},
   {to: '/projects', label: '项目', icon: 'folder'},
   {to: '/bots', label: 'Bot 市场', icon: 'bot'},
   {to: '/skills', label: 'Skill 与插件', icon: 'blocks'},

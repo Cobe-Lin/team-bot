@@ -79,7 +79,7 @@
 |---|---|---|---|
 | claude | Claude Agent SDK（Python）驱动 `claude` CLI | SDK session id / `--resume` | `can_use_tool` 回调 → broker |
 | codex | `codex app-server`（stdio JSON-RPC） | codex thread id | app-server 发来的 approval 请求 → broker；沙箱 `workspace-write` |
-| acp | Agent Client Protocol（stdio JSON-RPC），覆盖 gemini / qwen / opencode / kimi / deepseek（`dsh acp`）/ codebuddy / zcode | ACP session id | `session/request_permission` → broker |
+| acp | Agent Client Protocol（stdio JSON-RPC），覆盖 gemini / antigravity（`agy acp`）/ qwen / opencode / kimi / deepseek（`dsh acp`）/ codebuddy / zcode | ACP session id | `session/request_permission` → broker |
 
 - 启动时探测本机已安装 CLI 及登录状态；下拉只列可用 harness，不可用的置灰并给出原因。
 - 一键安装：每个内置驱动有固定的安装配方（`harness/install.py`，均为 `npm install -g <包>`，不拼接用户输入）。管理员在「系统设置 → Harness」或 Bot 编辑页点安装，服务器后台执行并保留日志，前端轮询进度；完成后重新探测，并提示剩余的登录步骤。没有 npm、EACCES、装完仍不在 PATH 等情况给出具体修复建议。
@@ -159,6 +159,11 @@
 - **翻聊天记录**：bot 每轮只收到上次之后的新消息（最近 30 条、3 万字以内全文给出，更早的只给编号区间）。缺上下文时（中途被拉进来、「按上面说的」等），bot 用 team-bot MCP 工具自己找：`search_chat`（关键词）、`read_chat_history`（按 `before_id` 往前翻页）、`read_message`（单条全文、附件、其他 bot 的工具调用与思考过程）。可见范围与群里的真人一致：整个会话，包括 bot 入群前和「新话题」之前的消息；`get_secret` 等私密工具的输入输出本就不落库，也不会读到。系统提示词里写明了先翻记录、再追问。
 - **图表回复（OpenUI）**：bot 的回复涉及数据统计和分析时，可以在 Markdown 里写一个 ```` ```openui-lang ```` 代码块，前端用 [OpenUI](https://github.com/thesysdev/openui)（`@openuidev/react-lang` + `react-ui`）渲染成图表、指标卡和表格。只开放展示类组件（去掉表单、按钮等可交互组件）；写法说明放在每个 bot 的系统提示词里（约 1 万字），由 `node web/scripts/gen-openui-prompt.mjs` 从组件库生成到 `src/team_bot/chats/openui_prompt.md`，升级 OpenUI 后重新生成。渲染代码按需加载（约 530 kB gzip），只有含图表的回复才会下载；解析失败时退回显示源码。提示词要求图表纵向排列，适配手机。
 - **分享链接**：聊天里勾选多条消息（最多 200 条）生成只读链接 `/s/<token>`，可选「登录用户可见」或「任何人可见」（公开链接连同附件免登录可看）。链接只包含选中消息的文字、附件和图表，不含 bot 的工具调用与思考过程；原消息删除后从分享页消失。创建者可在分享页随时停止分享，之后链接返回 404。
+- **自动长期记忆**：按场景自动隔离并注入系统提示词，跨「新话题」、上下文压缩与会话重启持久保留：
+  - **群聊 → 项目级记忆**（`scope=project`）：自动关联当前群的项目，同一项目下所有群聊与群内所有 bot 共享同一份项目记忆（架构决策、规范约定、环境/部署流程、踩坑结论等）。
+  - **个人私聊 → bot 级记忆**（`scope=bot`）：按「用户 × Bot」严格隔离，仅当前用户与该 bot 的私聊可见（偏好、习惯、背景、长期事项等），多人共用公开或系统 bot 时互不泄露。
+  - **双保险沉淀**：bot 可在对话中通过 team-bot MCP 工具（`save_memory`、`update_memory`、`delete_memory`、`list_memories`）自主维护；同时每轮对话结束后（防抖合并）以及压缩上下文、开启新话题时，由「后台助手」异步检查新增对话并补提炼遗漏的长期记忆。ACP 驱动续接会话且记忆变更时自动下发 `<memory_update>` 同步。
+  - **界面管理**：聊天顶栏「记忆」按钮（含手动「从对话提炼」）、项目页「项目记忆」按钮、Bot 详情页「个人私聊记忆」卡片均支持查看、搜索、新增、编辑与删除，并随 WebSocket `memory.updated` 实时刷新。
 
 ## 10. 定时任务（Q21=A）
 
@@ -184,7 +189,7 @@
 
 ## 14. 数据模型（概要）
 
-`users`、`email_verifications`、`bots`（owner、visibility、allow_reference、harness、model、effort、api_key_override、prompt…）、`bot_specs`（多对多）、`specs`、`env_vars`（scope、encrypted_value、sensitive）、`bot_env_bindings`、`projects`、`repos`、`chats`（type=dm/group、project_id）、`chat_members`（user 或 bot）、`chat_bot_bindings`（repos、项目级 env、driver_session_id）、`messages`、`attachments`、`approvals`、`bypass_grants`、`danger_rules`、`schedules`、`audit_logs`、`push_subscriptions`、`shares`（token、visibility、message_ids、revoked_at）、`settings`。
+`users`、`email_verifications`、`bots`（owner、visibility、allow_reference、harness、model、effort、api_key_override、prompt…）、`bot_specs`（多对多）、`specs`、`env_vars`（scope、encrypted_value、sensitive）、`bot_env_bindings`、`projects`、`repos`、`chats`（type=dm/group、project_id、memory_cursor）、`chat_members`（user 或 bot、memory_digest）、`chat_bot_bindings`（repos、项目级 env、driver_session_id）、`messages`、`attachments`、`memories`（scope=project/bot、project_id、user_id、bot_id、category、title、content、source）、`approvals`、`bypass_grants`、`danger_rules`、`schedules`、`audit_logs`、`push_subscriptions`、`shares`（token、visibility、message_ids、revoked_at）、`settings`。
 
 ## 15. 里程碑（各在 `feat/*` 分支，带 pytest / vitest，确认后合并）
 

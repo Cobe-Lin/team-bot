@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from team_bot import __version__, logredact
 from team_bot.accounts.cli import Logins
 from team_bot.accounts.routes import router as accounts_router
+from team_bot.accounts.service import catalog_env as account_catalog_env
 from team_bot.auth.ratelimit import LoginLimiter
 from team_bot.auth.routes import admin_router, users_router
 from team_bot.auth.routes import router as auth_router
@@ -45,6 +46,11 @@ from team_bot.harness.routes import router as harness_router
 from team_bot.instance.settings import get_setting
 from team_bot.instance.settings import router as instance_router
 from team_bot.mailer import Mailer, mailer_from_settings
+from team_bot.meetings.routes import bot_router as bot_meetings_router
+from team_bot.meetings.routes import router as meetings_router
+from team_bot.meetings.service import MeetingScheduler
+from team_bot.memories.extractor import MemoryExtractor
+from team_bot.memories.routes import router as memories_router
 from team_bot.projects.clone import Cloner
 from team_bot.projects.routes import router as projects_router
 from team_bot.push.routes import router as push_router
@@ -80,10 +86,14 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     loop = asyncio.get_running_loop()
     app.state.hub.bind(loop)
     app.state.runner.bind(loop)
+    app.state.memory_extractor.bind(loop)
     app.state.cloner.bind(loop)
     app.state.scheduler.start()
+    app.state.meeting_scheduler.start()
     yield
+    app.state.meeting_scheduler.shutdown()
     app.state.scheduler.shutdown()
+    await app.state.memory_extractor.shutdown()
     await app.state.skill_jobs.shutdown()
     await app.state.cloner.shutdown()
     await app.state.installer.aclose()
@@ -122,13 +132,20 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
     app.state.login_limiter = LoginLimiter(settings.login_rate_limit)
     app.state.mailer = mailer or mailer_from_settings(settings)
     app.state.cipher = Cipher(load_master_key(settings.encryption_key, settings.home))
-    app.state.harnesses = default_registry(fake=settings.fake_harness)
+
+    def _catalog_env(harness: str) -> dict[str, str]:
+        with app.state.session_factory() as session:
+            return account_catalog_env(session, app.state.cipher, app.state.settings.home, harness)
+
+    app.state.harnesses = default_registry(fake=settings.fake_harness, catalog_env=_catalog_env)
     app.state.installer = Installer()
     app.state.image_generator = generate_image
     app.state.hub = Hub()
     app.state.runner = ChatRunner(app.state)
+    app.state.memory_extractor = MemoryExtractor(app.state)
     app.state.broker = Broker(app.state)
     app.state.scheduler = Scheduler(app.state)
+    app.state.meeting_scheduler = MeetingScheduler(app.state)
     app.state.pusher = Pusher(app.state)
     app.state.skill_jobs = SkillJobRunner(app.state)
     app.state.logins = Logins()
@@ -157,6 +174,9 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
         danger_router,
         schedules_router,
         bot_schedules_router,
+        meetings_router,
+        bot_meetings_router,
+        memories_router,
         drafts_router,
         push_router,
         shares_router,

@@ -233,11 +233,22 @@ def test_delete(client, alice):
 
 def test_instance_settings_admin_only(client, alice, bob):
     assert client.get("/api/admin/settings", headers=bob).status_code == 403
-    out = client.put("/api/admin/settings", json={"image_api_key": "secret"}, headers=alice).json()
-    assert out["image_api_key_set"] is True and "secret" not in str(out)
-    assert client.get("/api/admin/settings/features", headers=bob).json() == {"ai_avatar": False}
+    out = client.put("/api/admin/settings", json={"image_api_key": "leak-me"}, headers=alice).json()
+    assert out["image_api_key_set"] is True and "leak-me" not in str(out)
+    features = client.get("/api/admin/settings/features", headers=bob).json()
+    assert features == {"ai_avatar": False, "meeting_minutes": False}
     client.put("/api/admin/settings", json={"image_api_base": "http://x"}, headers=alice)
-    assert client.get("/api/admin/settings/features", headers=bob).json() == {"ai_avatar": True}
+    features = client.get("/api/admin/settings/features", headers=bob).json()
+    assert features == {"ai_avatar": True, "meeting_minutes": False}
+    client.put(
+        "/api/admin/settings",
+        json={"feishu_app_id": "cli_x", "feishu_app_secret": "leak-me"},
+        headers=alice,
+    )
+    out = client.get("/api/admin/settings", headers=alice).json()
+    assert out["feishu_app_id"] == "cli_x" and out["feishu_app_secret_set"] is True
+    assert "leak-me" not in str(out)
+    assert client.get("/api/admin/settings/features", headers=bob).json()["meeting_minutes"] is True
     out = client.put("/api/admin/settings", json={"image_api_key": ""}, headers=alice).json()
     assert out["image_api_key_set"] is False
 
@@ -330,6 +341,18 @@ def test_known_acp_agents_include_kimi_deepseek_zcode_codebuddy(monkeypatch, tmp
     monkeypatch.setattr(acp, "ZCODE_BUNDLED", tmp_path / "missing.cjs")
     monkeypatch.setattr(acp.zcode_cli, "HOME", tmp_path / "none")
     drivers = {d.name: d for d in acp.known_acp_drivers()}
+    agy = drivers["antigravity"]
+    assert agy.argv == ["agy", "acp"]
+    assert agy.version_argv == ["agy", "--version"]
+    assert agy.session_catalog and agy.mode == "default"
+    assert agy.command_for(TurnRequest("hi", str(tmp_path), writable_roots=["/r1", "/r2"])) == [
+        "agy",
+        "acp",
+        "--add-dir",
+        "/r1",
+        "--add-dir",
+        "/r2",
+    ]
     assert drivers["kimi"].argv == ["kimi", "acp"]
     assert drivers["deepseek"].argv == ["dsh", "acp"]
     assert drivers["zcode"].argv == ["zcode-acp-server"]

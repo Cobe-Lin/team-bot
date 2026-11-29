@@ -33,6 +33,8 @@ export interface RegisterResponse {
 
 /** Human-readable messages for the server's error codes. */
 const ERROR_MESSAGES: Record<string, string> = {
+  recall_expired: '超过 24 小时的消息不能撤回',
+  not_recallable: '这条消息已撤回或不能撤回',
   invalid_credentials: '邮箱或密码错误',
   email_not_verified: '邮箱尚未验证，请先查收验证邮件',
   too_many_attempts: '登录失败次数过多，请 15 分钟后再试',
@@ -114,12 +116,21 @@ const ERROR_MESSAGES: Record<string, string> = {
   approval_closed: '该审批已被处理',
   grant_not_found: '授权不存在或已撤销',
   schedule_not_found: '定时任务不存在',
+  meeting_not_found: '会议不存在',
+  meeting_not_pending: '该会议不在等待纪要的状态',
+  meeting_unsupported_platform: '该平台暂不支持自动拉取纪要',
   invalid_cron: 'cron 表达式或时区无效',
   bot_not_in_chat: '该 Bot 不在目标群聊中',
   draft_not_found: '草稿不存在',
   draft_not_pending: '这份草稿已经处理过了',
   invalid_draft: '草稿内容不完整，请检查后再确认',
   schedule_parse_failed: '没能理解这段描述，请换个说法或直接填写 cron',
+  memory_not_found: '记忆不存在或无权访问',
+  memory_limit_reached: '该记忆空间已达条数上限，请先编辑或清理旧记忆',
+  memory_extract_failed: '从对话提炼记忆失败，请检查后台助手配置后重试',
+  memory_unavailable: '当前会话不支持记忆，或后台助手引擎不可用',
+  title_required: '请填写记忆标题',
+  content_required: '请填写记忆内容',
 };
 
 /** Error raised for non-2xx API responses. */

@@ -7,6 +7,7 @@ import type {FormEvent} from 'react';
 
 import {useAuth} from '../auth';
 import {DangerRulesEditor, toDangerConfig, toDangerValue} from '../components/DangerRules';
+import {MemoryModal} from '../components/MemoryPanel';
 import {Icon} from '../components/icons';
 import {Badge, Button, Card, EmptyState, Loading, Modal, Notice, PageHeader, TextInput} from '../components/ui';
 import {useApi} from '../hooks';
@@ -26,6 +27,7 @@ export function ProjectsPage() {
   const [creating, setCreating] = useState(false);
   const [addingTo, setAddingTo] = useState<Project | null>(null);
   const [rulesFor, setRulesFor] = useState<Project | null>(null);
+  const [memoryFor, setMemoryFor] = useState<Project | null>(null);
   const [error, setError] = useState<string | null>(null);
   const {authed} = useAuth();
   const cloning = projects.data?.some((p) => p.repos.some((r) => r.status === 'cloning')) ?? false;
@@ -99,6 +101,10 @@ export function ProjectsPage() {
                     {p.path}
                   </p>
                 </div>
+                <Button size="sm" variant="ghost" onClick={() => setMemoryFor(p)} aria-label={`${p.name} 的项目记忆`}>
+                  <Icon name="brain" size={16} />
+                  <span className="hidden sm:inline">项目记忆</span>
+                </Button>
                 {p.is_owner && (
                   <>
                     <Button size="sm" variant="ghost" onClick={() => setRulesFor(p)} aria-label={`${p.name} 的安全规则`}>
@@ -161,6 +167,16 @@ export function ProjectsPage() {
             setRulesFor(null);
             projects.reload();
           }}
+        />
+      )}
+      {memoryFor && (
+        <MemoryModal
+          open
+          title={`${memoryFor.name} 的项目记忆`}
+          path={`/api/projects/${memoryFor.id}/memories`}
+          hint="项目级记忆对本项目下的所有群聊与 Bot 自动生效。群聊中 Bot 会自主维护，后台也会自动提炼长期要点。"
+          emptyHint="还没有项目记忆。在项目群聊里交流即可自动沉淀，也可以点击上方手动添加。"
+          onClose={() => setMemoryFor(null)}
         />
       )}
     </section>
