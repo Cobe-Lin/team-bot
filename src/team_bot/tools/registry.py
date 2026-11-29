@@ -722,6 +722,151 @@ async def cancel_schedule(state, run, args: dict) -> str:
     return f"已取消定时任务 id={schedule_id}"
 
 
+# --- Meetings ---------------------------------------------------------------
+#
+# A user pastes a meeting invite link; the bot registers it, and once the
+# meeting ends the server fetches the minutes (飞书妙记 for now), posts them as
+# attachments and wakes the bot to report what it should do.
+
+
+@tool("register_meeting")
+async def register_meeting(state, run, args: dict) -> str:
+    """Registers a meeting invite link so its minutes are fetched afterwards.
+
+    The human who sent the link becomes the owner. For 飞书 meetings the server
+    polls after the expected end and posts the 妙记 as attachments in this
+    chat; other platforms are recorded but not auto-fetched yet.
+    """
+    from team_bot.meetings.service import (
+        PLATFORM_LABELS,
+        fmt_time,
+        parse_invite,
+        parse_start,
+    )
+    from team_bot.meetings.service import (
+        register_meeting as add,
+    )
+
+    if run.trigger_user_id is None:
+        raise ToolError("只能在有人发起的对话中登记会议")
+    url = str(args.get("invite_url", "")).strip()
+    if not url or len(url) > 500:
+        raise ToolError("缺少会议邀请链接，或链接过长")
+    try:
+        duration = int(args.get("duration_minutes") or 60)
+    except (TypeError, ValueError) as exc:
+        raise ToolError("duration_minutes 无效") from exc
+    if not 5 <= duration <= 24 * 60:
+        raise ToolError("duration_minutes 要在 5 到 1440 分钟之间")
+    starts_raw = str(args.get("starts_at") or "").strip()
+    starts_at = None
+    if starts_raw:
+        try:
+            starts_at = parse_start(starts_raw)
+        except ValueError as exc:
+            raise ToolError(
+                "starts_at 无效；用 ISO 8601（如 2026-11-15T15:00:00+08:00）"
+                "或 2026-11-15 15:00 这样的写法"
+            ) from exc
+    note = str(args.get("note") or "").strip()[:500]
+    platform, meeting_no, minute_token = parse_invite(url)
+    if platform == "unknown":
+        raise ToolError(
+            "无法识别这个会议链接；支持飞书（vc.feishu.cn / 妙记链接）、"
+            "Zoom（zoom.us/j/…）和 Google Meet（meet.google.com/…）"
+        )
+    if platform != "feishu":
+        label = PLATFORM_LABELS[platform]
+        meeting = add(
+            state,
+            owner_id=run.trigger_user_id,
+            bot_id=run.bot_id,
+            chat_id=run.chat_id,
+            invite_url=url,
+            duration_minutes=duration,
+            note=note,
+            starts_at=starts_at,
+        )
+        return f"已登记 {label} 会议 id={meeting.id}，但该平台暂不支持自动拉取纪要，仅作记录"
+    if not meeting_no and not minute_token:
+        raise ToolError("飞书链接里没有会议号；直接发 vc.feishu.cn 的入会链接或妙记链接")
+    meeting = add(
+        state,
+        owner_id=run.trigger_user_id,
+        bot_id=run.bot_id,
+        chat_id=run.chat_id,
+        invite_url=url,
+        duration_minutes=duration,
+        note=note,
+        starts_at=starts_at,
+    )
+    with state.session_factory() as session:
+        audit(
+            session,
+            "meeting.registered",
+            actor_id=run.trigger_user_id,
+            bot_id=run.bot_id,
+            chat_id=run.chat_id,
+            meeting_id=meeting.id,
+        )
+        session.commit()
+    if minute_token:
+        return (
+            f"已登记妙记链接 id={meeting.id}，会议已结束的话马上就能拉到纪要；"
+            "稍等片刻它会作为附件发到本会话"
+        )
+    return (
+        f"已登记飞书会议 id={meeting.id}（会议号 {meeting_no}），"
+        f"时间 {fmt_time(meeting.starts_at)} ~ {fmt_time(meeting.ends_at)}；"
+        "会议结束后妙记会作为附件自动发到本会话，届时请阅读并汇总需要你跟进的事项"
+    )
+
+
+@tool("fetch_meeting_minutes")
+async def fetch_meeting_minutes(state, run, args: dict) -> str:
+    """Checks one registered meeting now and fetches its minutes if ready."""
+    from team_bot.meetings.service import check_meeting
+    from team_bot.models import Meeting
+
+    try:
+        meeting_id = int(args.get("meeting_id"))
+    except (TypeError, ValueError) as exc:
+        raise ToolError("meeting_id 无效") from exc
+    with state.session_factory() as session:
+        meeting = session.get(Meeting, meeting_id)
+        if meeting is None or meeting.bot_id != run.bot_id or meeting.chat_id != run.chat_id:
+            raise ToolError("本会话里没有这个会议")
+        if meeting.status == "done":
+            return f"会议「{meeting.topic or meeting.meeting_no}」的纪要已经发到本会话了（附件里）"
+        if meeting.status == "unsupported":
+            raise ToolError("该平台暂不支持自动拉取纪要")
+        if meeting.status == "failed":
+            meeting.status = "pending"
+            meeting.last_error = ""
+            session.commit()
+        status = meeting.status
+    if status != "pending":
+        return f"该会议当前状态是 {status}，不能拉取"
+    result = await check_meeting(state, meeting_id)
+    return result
+
+
+@tool("list_meetings")
+async def list_meetings(state, run, args: dict) -> str:
+    """Lists this bot's registered meetings that deliver to the current chat."""
+    from team_bot.meetings.service import meeting_line
+    from team_bot.models import Meeting
+
+    with state.session_factory() as session:
+        rows = session.scalars(
+            select(Meeting)
+            .where(Meeting.bot_id == run.bot_id, Meeting.chat_id == run.chat_id)
+            .order_by(Meeting.id)
+        ).all()
+        lines = [meeting_line(m) for m in rows]
+    return "\n".join(lines) if lines else "本会话里你还没有登记过会议"
+
+
 # --- Chat history -----------------------------------------------------------
 #
 # Bots get the same view of their chat as its human members: the whole history,
@@ -773,7 +918,8 @@ def _label(session, msg) -> str:
     when = msg.created_at.astimezone(_SHANGHAI).strftime("%m-%d %H:%M")
     head = f"#{msg.id} {when} {sender_name(session, msg)}"
     if msg.kind != "text":
-        head += f"（{'系统消息' if msg.kind == 'system' else '卡片'}）"
+        kinds = {"system": "系统消息", "recalled": "已撤回"}
+        head += f"（{kinds.get(msg.kind, '卡片')}）"
     if msg.status == "streaming":
         head += "（正在回复）"
     return head
@@ -898,3 +1044,152 @@ async def read_message(state, run, args: dict) -> str:
         if error := meta.get("error"):
             parts.append(f"出错：{error}")
         return "\n\n".join(parts)
+
+
+# --- Long-term memory -------------------------------------------------------
+#
+# Group chats automatically share project-level memory; personal DMs get
+# private (user, bot) memory. Tools are strictly confined to the current
+# chat's scope so bots can never read or mutate another scope.
+
+
+def _run_memory_scope(session, run):
+    from team_bot.memories.service import scope_for_chat
+
+    chat = session.get(Chat, run.chat_id)
+    scope = scope_for_chat(session, chat) if chat else None
+    if scope is None:
+        raise ToolError("当前会话没有可用的记忆空间")
+    return scope
+
+
+def _memory_id(args: dict) -> int:
+    raw = args.get("memory_id")
+    if raw in (None, ""):
+        raise ToolError("需要 memory_id")
+    try:
+        return int(str(raw).lstrip("#"))
+    except ValueError as exc:
+        raise ToolError("memory_id 无效") from exc
+
+
+@tool("list_memories")
+async def list_memories_tool(state, run, args: dict) -> str:
+    """Lists or searches memories in the current chat's scope."""
+    from team_bot.memories.service import format_entry, scope_label, search_memories
+
+    query = str(args.get("query") or "").strip()
+    with state.session_factory() as session:
+        scope = _run_memory_scope(session, run)
+        items = search_memories(session, scope, query)
+        label = scope_label(session, scope)
+        if not items:
+            return f"{label}里没有匹配的记忆" if query else f"{label}目前为空"
+        lines = [f"{label}（共 {len(items)} 条）："]
+        size = 0
+        for item in items:
+            line = format_entry(item)
+            if size + len(line) > 20000:
+                lines.append(f"…（还有 {len(items) - len(lines) + 1} 条未展开，请用关键词筛选）")
+                break
+            lines.append(line)
+            size += len(line)
+        return "\n".join(lines)
+
+
+@tool("save_memory")
+async def save_memory_tool(state, run, args: dict) -> str:
+    """Creates or updates (by title) a memory in the current chat's scope."""
+    from team_bot.memories.service import (
+        MemoryLimitError,
+        notify_memory_updated,
+        save_memory,
+    )
+
+    title = str(args.get("title") or "").strip()
+    content = str(args.get("content") or "").strip()
+    category = str(args.get("category") or "").strip()
+    if not title:
+        raise ToolError("缺少记忆标题 title")
+    if not content:
+        raise ToolError("缺少记忆内容 content")
+    with state.session_factory() as session:
+        scope = _run_memory_scope(session, run)
+        try:
+            mem, created = save_memory(
+                session,
+                scope,
+                title=title,
+                content=content,
+                category=category,
+                source="bot",
+                user_id=run.trigger_user_id,
+                bot_id=run.bot_id,
+                chat_id=run.chat_id,
+            )
+        except ValueError as exc:
+            raise ToolError(f"记忆参数无效：{exc}") from exc
+        except MemoryLimitError as exc:
+            raise ToolError(
+                f"{exc}，请先用 update_memory 合并或用 delete_memory 清理旧记忆"
+            ) from exc
+        session.commit()
+        notify_memory_updated(session, state.hub, scope, chat_id=run.chat_id)
+        kind = "项目记忆" if scope.scope == "project" else "个人记忆"
+        verb = "已保存到" if created else "已更新同名"
+        return f"{verb}{kind}：#{mem.id} {mem.title}"
+
+
+@tool("update_memory")
+async def update_memory_tool(state, run, args: dict) -> str:
+    """Updates an existing memory entry in the current chat's scope."""
+    from team_bot.memories.service import notify_memory_updated, update_memory
+    from team_bot.models import Memory
+
+    mid = _memory_id(args)
+    content = str(args.get("content") or "").strip()
+    title = str(args["title"]).strip() if args.get("title") is not None else None
+    category = str(args["category"]).strip() if args.get("category") is not None else None
+    if not content and not title:
+        raise ToolError("需要提供新的 content 或 title")
+    with state.session_factory() as session:
+        scope = _run_memory_scope(session, run)
+        mem = session.get(Memory, mid)
+        if mem is None or not scope.matches(mem):
+            raise ToolError(f"当前记忆空间里没有记忆 #{mid}")
+        try:
+            update_memory(
+                session,
+                mem,
+                title=title or None,
+                content=content or None,
+                category=category,
+                source="bot",
+                user_id=run.trigger_user_id,
+                bot_id=run.bot_id,
+                chat_id=run.chat_id,
+            )
+        except ValueError as exc:
+            raise ToolError(f"记忆参数无效：{exc}") from exc
+        session.commit()
+        notify_memory_updated(session, state.hub, scope, chat_id=run.chat_id)
+        return f"已更新记忆 #{mem.id} {mem.title}"
+
+
+@tool("delete_memory")
+async def delete_memory_tool(state, run, args: dict) -> str:
+    """Deletes a memory entry in the current chat's scope."""
+    from team_bot.memories.service import delete_memory, notify_memory_updated
+    from team_bot.models import Memory
+
+    mid = _memory_id(args)
+    with state.session_factory() as session:
+        scope = _run_memory_scope(session, run)
+        mem = session.get(Memory, mid)
+        if mem is None or not scope.matches(mem):
+            raise ToolError(f"当前记忆空间里没有记忆 #{mid}")
+        title = mem.title
+        delete_memory(session, mem)
+        session.commit()
+        notify_memory_updated(session, state.hub, scope, chat_id=run.chat_id)
+        return f"已删除记忆 #{mid}（{title}）"

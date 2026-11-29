@@ -51,6 +51,9 @@ class TurnRequest:
             or an agent that cannot reload one).
         persona_changed: The persona differs from the one the resumed session
             got; drivers that only send it on a new session resend it.
+        memory_update: Fresh memory snapshot sent ahead of ``prompt`` on a
+            resumed session when memories changed (for drivers without a
+            per-turn system prompt, such as ACP).
     """
 
     prompt: str
@@ -65,6 +68,7 @@ class TurnRequest:
     plugins: list[str] = field(default_factory=list)
     history: str = ""
     persona_changed: bool = False
+    memory_update: str = ""
 
     def fresh_prompt(self) -> str:
         """Returns the prompt for a new native session, with history ahead."""

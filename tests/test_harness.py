@@ -116,6 +116,19 @@ async def test_acp_driver(tmp_path):
     assert events[-1] == TurnDone("chose=no;has_instr=True;cfg=m-a/low;mode=-")
 
 
+async def test_acp_end_of_turn_replay_is_deduped(tmp_path):
+    """ZCode re-sends each finished message as one full chunk after streaming it.
+
+    The streamed text and the finished reply must each contain it once.
+    """
+    drv = AcpDriver("t", "T", f"{sys.executable} {FAKES / 'fake_acp.py'}")
+    events = await collect(drv.run(TurnRequest("do it", str(tmp_path)), allow(), TurnControl()))
+    streamed = "".join(e.text for e in events if isinstance(e, TextDelta))
+    done = next(e for e in events if isinstance(e, TurnDone))
+    assert streamed.count("chose=yes") == 1
+    assert done.text.count("chose=yes") == 1
+
+
 async def test_acp_session_catalog_and_selection(tmp_path):
     """Models come from the session's config options and are set per turn.
 
@@ -159,6 +172,80 @@ async def test_acp_stale_resumed_session_falls_back_to_a_new_one(tmp_path):
     events = await collect(drv.run(req, allow([]), TurnControl()))
     assert [e for e in events if isinstance(e, SessionId)] == [SessionId("old"), SessionId("s-1")]
     assert events[-1] == TurnDone("chose=yes;has_instr=True;cfg=m-a/low;mode=-")
+
+
+async def test_acp_dynamic_config_mode_and_raw_output(tmp_path):
+    """Antigravity narrows effort options per model, enforces mode, and sends rawOutput."""
+    drv = AcpDriver(
+        "antigravity",
+        "Antigravity",
+        f"{sys.executable} {FAKES / 'fake_acp.py'}",
+        session_catalog=True,
+        mode="default",
+    )
+    req = TurnRequest(
+        "hi",
+        str(tmp_path),
+        model="m-b",
+        effort="max",
+        env={"FAKE_DYNAMIC_EFFORT": "1", "FAKE_INITIAL_MODE": "auto", "FAKE_RAW_OUTPUT": "1"},
+    )
+    events = await collect(drv.run(req, allow([]), TurnControl()))
+    finished = next(e for e in events if isinstance(e, ToolFinished))
+    assert finished.ok and finished.output == "raw-ok"
+    # Model switched to m-b, unsupported effort "max" was skipped, and mode reset to default.
+    assert events[-1] == TurnDone("chose=yes;has_instr=False;cfg=m-b/low;mode=default")
+
+
+def test_acp_tool_request_normalizes_antigravity_tools():
+    from team_bot.danger.rules import BUILTIN_RULES, MatchContext, match_rules
+    from team_bot.harness.acp import _tool_request
+
+    shell = _tool_request(
+        {
+            "name": "run_command",
+            "kind": "execute",
+            "title": "Run shell",
+            "rawInput": {"CommandLine": "rm -rf /tmp/x"},
+        }
+    )
+    assert shell.kind == "shell" and shell.command == "rm -rf /tmp/x"
+    assert [r.id for r in match_rules(shell, BUILTIN_RULES, MatchContext())] == ["delete_files"]
+
+    edit = _tool_request(
+        {
+            "name": "write_file",
+            "kind": "edit",
+            "title": "File out.txt",
+            "rawInput": {"Path": "/etc/hosts"},
+        }
+    )
+    assert edit.kind == "write" and edit.paths == ["/etc/hosts"]
+    assert [r.id for r in match_rules(edit, BUILTIN_RULES, MatchContext(("/repo",)))] == [
+        "write_outside_repo"
+    ]
+
+    secret = _tool_request(
+        {
+            "name": "mcp_team-bot_get_secret",
+            "kind": "other",
+            "title": "Run mcp_team-bot_get_secret",
+            "rawInput": {"name": "TOKEN"},
+        }
+    )
+    assert secret.kind == "mcp" and secret.tool == "mcp__team-bot__get_secret"
+    assert [r.id for r in match_rules(secret, BUILTIN_RULES, MatchContext())] == ["read_secret"]
+
+    mail = _tool_request(
+        {
+            "name": "mcp_team-bot_send_email",
+            "kind": "other",
+            "title": "Run mcp_team-bot_send_email",
+            "rawInput": {"to": "a@b.c"},
+        }
+    )
+    assert mail.kind == "mcp" and mail.tool == "mcp__team-bot__send_email"
+    assert [r.id for r in match_rules(mail, BUILTIN_RULES, MatchContext())] == ["send_email"]
 
 
 def test_parse_session_catalog_legacy_models():
@@ -247,3 +334,60 @@ def test_fresh_prompt_prepends_history():
     """Only a fresh native session gets the handed-over history."""
     assert TurnRequest("hi", ".").fresh_prompt() == "hi"
     assert TurnRequest("hi", ".", history="H").fresh_prompt() == "H\n\nhi"
+
+
+def test_acp_match_offered_handles_zcode_provider_migration():
+    from team_bot.harness.acp import _match_offered
+
+    offered = [
+        "account:zai-individual-coding-plan\\GLM-5.4",
+        "account:zai-individual-coding-plan\\GLM-5.3",
+    ]
+    assert (
+        _match_offered("model", "builtin:bigmodel-coding-plan\\GLM-5.3", offered)
+        == "account:zai-individual-coding-plan\\GLM-5.3"
+    )
+    assert (
+        _match_offered("model", "account:bigmodel-individual-coding-plan\\GLM-5.4", offered)
+        == "account:zai-individual-coding-plan\\GLM-5.4"
+    )
+    # Official prefix breaks ties over a custom provider offering the same model id.
+    mixed = ["custom\\GLM-5.4", "account:zai-individual-coding-plan\\GLM-5.4"]
+    assert (
+        _match_offered("model", "builtin:bigmodel-coding-plan\\GLM-5.4", mixed)
+        == "account:zai-individual-coding-plan\\GLM-5.4"
+    )
+    assert _match_offered("model", "other\\GLM-5.4", mixed) is None
+    assert _match_offered("effort", "max", ["low", "high"]) is None
+
+
+async def test_registry_passes_catalog_env_to_acp_driver_and_invalidates():
+    seen: list[tuple[dict[str, str] | None, bool]] = []
+
+    class ProbeAcp(AcpDriver):
+        async def detect(self):
+            from team_bot.harness.base import DriverStatus
+
+            return DriverStatus(True, "0.18.0", "/fake/zcode", found=True)
+
+        async def catalog(self, env=None, *, refresh=False):
+            from team_bot.harness.base import Catalog, Option
+
+            seen.append((env, refresh))
+            tag = (env or {}).get("ZCODE_PROVIDER", "none")
+            return Catalog([Option(f"{tag}\\GLM-5.4", "GLM-5.4")], [], f"{tag}\\GLM-5.4")
+
+    provider = ["builtin:zai-coding-plan"]
+    reg = HarnessRegistry(
+        [ProbeAcp("zcode", "ZCode", "zcode-acp-server", session_catalog=True)],
+        catalog_env=lambda name: {"ZCODE_PROVIDER": provider[0]} if name == "zcode" else {},
+    )
+    [first] = await reg.describe()
+    assert first["models"][0]["id"] == "builtin:zai-coding-plan\\GLM-5.4"
+    assert seen == [({"ZCODE_PROVIDER": "builtin:zai-coding-plan"}, False)]
+
+    provider[0] = "builtin:bigmodel-coding-plan"
+    reg.invalidate()
+    [second] = await reg.describe(refresh=True)
+    assert second["models"][0]["id"] == "builtin:bigmodel-coding-plan\\GLM-5.4"
+    assert seen[-1] == ({"ZCODE_PROVIDER": "builtin:bigmodel-coding-plan"}, True)

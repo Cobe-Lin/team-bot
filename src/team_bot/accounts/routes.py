@@ -319,6 +319,7 @@ async def create_account(
     if body.is_default:
         make_default(session, account, True)
     session.commit()
+    request.app.state.harnesses.invalidate()
     return _out(request, session, account, user)
 
 
@@ -355,6 +356,7 @@ async def update_account(
         await _store_secret(request, account, body.secret.strip())
     account.updated_by = user.id
     session.commit()
+    request.app.state.harnesses.invalidate()
     return _out(request, session, account, user)
 
 
@@ -372,6 +374,7 @@ async def delete_account(
     session.delete(account)
     session.commit()
     remove_files(request.app.state.settings.home, account_id)
+    request.app.state.harnesses.invalidate()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -384,6 +387,7 @@ def set_default(
     make_default(session, account, body.on)
     account.updated_by = user.id
     session.commit()
+    request.app.state.harnesses.invalidate()
     return _out(request, session, account, user)
 
 
@@ -402,6 +406,8 @@ async def test_account(
         driver = state.harnesses.get(account.harness)
         ok, detail = await cli.check(account.harness, env, [secret] if secret else [], driver)
         _set_status(account, ok, detail)
+        if ok:
+            state.harnesses.invalidate()
     session.commit()
     return _out(request, session, account, user)
 

@@ -182,3 +182,113 @@ def test_zcode_home_has_a_private_credential_secret(tmp_path: Path) -> None:
     assert secret.stat().st_mode & 0o077 == 0
     zcode_home(tmp_path, 1)
     assert secret.read_text() == first
+
+
+def _builtin_json(revision: int, models: list[str]) -> str:
+    import json
+
+    return json.dumps(
+        {
+            "revision": revision,
+            "config": {
+                "providerConfigRules": {
+                    "providerRules": [
+                        {
+                            "providerId": "account:zai-individual-coding-plan",
+                            "config": {"builtinModelIds": models},
+                        }
+                    ]
+                }
+            },
+        }
+    )
+
+
+def test_app_cli_migrates_symlink_provider_to_writable_copy(tmp_path: Path) -> None:
+    cli = _app(tmp_path)
+    dest = tmp_path / "shim"
+    # Simulate an older shim where glm/provider was a symlink to the read-only bundle.
+    (dest / "glm").mkdir(parents=True)
+    import shutil
+
+    shutil.copy2(cli, dest / "glm" / "zcode.cjs")
+    (dest / "glm" / "provider").symlink_to(tmp_path / "Resources" / "config" / "provider")
+
+    out = zcode_cli.app_cli(cli, dest)
+    assert out == dest / "glm" / "zcode.cjs"
+    provider_dir = dest / "glm" / "provider"
+    assert provider_dir.is_dir() and not provider_dir.is_symlink()
+    assert (provider_dir / "zcode-builtin.json").is_file()
+
+
+def test_sync_from_runtime_cache_applies_higher_revision(tmp_path: Path) -> None:
+    target = tmp_path / "zcode-builtin.json"
+    target.write_text(_builtin_json(44, ["GLM-5.3"]))
+    cache = tmp_path / "runtime" / "darwin-aarch64" / "3.19.1" / "endpoint-abc"
+    cache.mkdir(parents=True)
+    (cache / "zcode-builtin.json").write_text(_builtin_json(47, ["GLM-5.4", "GLM-5.3"]))
+
+    assert zcode_cli.sync_from_runtime_cache(target, runtime_root=tmp_path / "runtime") == 47
+    assert "GLM-5.4" in target.read_text()
+    # A second run with the same revision is a no-op.
+    assert zcode_cli.sync_from_runtime_cache(target, runtime_root=tmp_path / "runtime") is None
+
+
+async def test_refresh_builtin_config_fetches_newer_cdn_release(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import httpx
+
+    home = tmp_path / "zcode"
+    (home / "glm").mkdir(parents=True)
+    (home / "config" / "provider").mkdir(parents=True)
+    cli = home / "glm" / "zcode.cjs"
+    cli.write_text("cli")
+    target = home / "config" / "provider" / "zcode-builtin.json"
+    target.write_text(_builtin_json(44, ["GLM-5.3"]))
+    (home / ".app-version").write_text("3.19.1\n")
+
+    remote_body = _builtin_json(47, ["GLM-5.4", "GLM-5.3"])
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        if request.url.path == "/api/v1/client/configs":
+            assert request.url.params["app_version"] == "3.19.1"
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "configs": {
+                            "builtin_provider_config_json": (
+                                "https://cdn-zcode.z.ai/zcode/config/zcode-builtin-production-23131.json"
+                            )
+                        }
+                    },
+                },
+            )
+        return httpx.Response(200, text=remote_body)
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        zcode_cli.httpx,
+        "AsyncClient",
+        lambda **kw: real(transport=httpx.MockTransport(handler), **kw),
+    )
+    zcode_cli._LAST_REFRESH.clear()
+    logs: list[str] = []
+    updated = await zcode_cli.refresh_builtin_config(
+        cli, log_fn=logs.append, force=True, runtime_root=tmp_path / "empty-runtime"
+    )
+    assert updated is True
+    assert "GLM-5.4" in target.read_text()
+    assert any("44 → 47" in line for line in logs)
+    assert len(calls) == 2
+
+    # Throttled when called again without force.
+    assert (
+        await zcode_cli.refresh_builtin_config(cli, runtime_root=tmp_path / "empty-runtime")
+        is False
+    )
+    assert len(calls) == 2

@@ -24,6 +24,8 @@ class Chat(Base):
     Attributes:
         project_id: Required for groups; optional for DMs, where it sets the
             bot's working directory to the project root.
+        memory_cursor: Newest message id already scanned by background memory
+            extraction.
     """
 
     __tablename__ = "chats"
@@ -37,6 +39,7 @@ class Chat(Base):
     created_by: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), default=None
     )
+    memory_cursor: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
 
@@ -57,6 +60,8 @@ class ChatMember(Base):
         driver_key: ``harness@toolset:cwd`` the session belongs to; a mismatch starts fresh.
         driver_prompt: Digest of the persona the session last received; a
             mismatch tells drivers that cannot update it in place to resend it.
+        memory_digest: Digest of the memory entries the session last received;
+            a mismatch lets ACP drivers receive updated memories in place.
         context_start: Messages up to this id belong to an earlier topic and
             are never handed to the bot again.
         last_seen_message_id: For bots, the newest message already given as
@@ -89,6 +94,7 @@ class ChatMember(Base):
     driver_session: Mapped[str | None] = mapped_column(String(255), default=None)
     driver_key: Mapped[str | None] = mapped_column(String(1100), default=None)
     driver_prompt: Mapped[str | None] = mapped_column(String(64), default=None)
+    memory_digest: Mapped[str | None] = mapped_column(String(64), default=None)
     context_start: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     last_seen_message_id: Mapped[int] = mapped_column(Integer, default=0)
     pending_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")

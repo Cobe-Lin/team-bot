@@ -566,8 +566,8 @@ def _local_url(item: local.LocalItem) -> str:
 def list_local(session: SessionDep, admin: AdminUser) -> list[LocalItemOut]:
     """Lists skills and plugins installed for local agent frameworks.
 
-    Covers Claude Code, Codex, opencode, Cursor and Gemini CLI on the server
-    host. Admin only, because it reads the host's home directory.
+    Covers Claude Code, Codex, opencode, Cursor, Gemini CLI and Antigravity on
+    the server host. Admin only, because it reads the host's home directory.
     """
     items = local.scan()
     urls = [_local_url(i) for i in items]

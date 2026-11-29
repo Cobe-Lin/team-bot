@@ -3,6 +3,7 @@
  * page on click, instead of a new tab.
  */
 import {useEffect, useState} from 'react';
+import type {ReactNode} from 'react';
 import {createPortal} from 'react-dom';
 
 import {DownloadButton} from './DownloadButton';
@@ -13,17 +14,20 @@ const roundBtn =
 
 /**
  * Full-screen overlay showing one image; Esc or a click outside closes it.
- * `downloadHref`, when given, adds a button that saves the file.
+ * `downloadHref`, when given, adds a button that saves the file; `action`
+ * adds one more control beside it.
  */
 export function Lightbox({
   src,
   alt,
   downloadHref,
+  action,
   onClose,
 }: {
   src: string;
   alt: string;
   downloadHref?: string;
+  action?: ReactNode;
   onClose(): void;
 }) {
   useEffect(() => {
@@ -52,6 +56,7 @@ export function Lightbox({
         className="max-h-full max-w-full rounded-lg object-contain shadow-2xl"
       />
       <div className="absolute top-3 right-3 flex gap-2">
+        {action}
         {downloadHref && (
           <DownloadButton href={downloadHref} filename={alt} variant="lightbox" />
         )}
@@ -81,11 +86,14 @@ export function ImagePreview({
   alt = '',
   className = '',
   downloadHref,
+  action,
 }: {
   src: string;
   alt?: string;
   className?: string;
   downloadHref?: string;
+  /** Renders an extra control beside the corner download button and in the viewer. */
+  action?: (variant: 'overlay' | 'lightbox') => ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -99,7 +107,16 @@ export function ImagePreview({
         <img src={src} alt={alt} loading="lazy" className={`max-w-full rounded-lg border border-slate-200 ${className}`} />
       </button>
       {downloadHref && <DownloadButton href={downloadHref} filename={alt} variant="overlay" />}
-      {open && <Lightbox src={src} alt={alt} downloadHref={downloadHref} onClose={() => setOpen(false)} />}
+      {action?.('overlay')}
+      {open && (
+        <Lightbox
+          src={src}
+          alt={alt}
+          downloadHref={downloadHref}
+          action={action?.('lightbox')}
+          onClose={() => setOpen(false)}
+        />
+      )}
     </span>
   );
 }

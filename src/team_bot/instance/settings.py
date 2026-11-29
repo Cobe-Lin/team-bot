@@ -36,6 +36,9 @@ KEYS = {
         _Key("image_api_base", env_attr="image_api_base"),
         _Key("image_api_key", secret=True, env_attr="image_api_key"),
         _Key("image_model", env_attr="image_model"),
+        # Feishu app credentials for the meeting-minutes feature.
+        _Key("feishu_app_id"),
+        _Key("feishu_app_secret", secret=True),
         # Legacy 工具 Bot settings, only read to seed the 后台助手 system bot.
         _Key("tool_harness"),
         _Key("tool_model"),
@@ -87,6 +90,8 @@ class InstanceSettingsOut(BaseModel):
     image_api_base: str | None
     image_model: str | None
     image_api_key_set: bool
+    feishu_app_id: str | None
+    feishu_app_secret_set: bool
 
 
 class InstanceSettingsIn(BaseModel):
@@ -95,6 +100,8 @@ class InstanceSettingsIn(BaseModel):
     image_api_base: Annotated[str | None, Field(max_length=500)] = None
     image_model: Annotated[str | None, Field(max_length=100)] = None
     image_api_key: Annotated[str | None, Field(max_length=500)] = None
+    feishu_app_id: Annotated[str | None, Field(max_length=100)] = None
+    feishu_app_secret: Annotated[str | None, Field(max_length=200)] = None
 
 
 router = APIRouter(prefix="/api/admin/settings", tags=["admin"])
@@ -110,6 +117,8 @@ def _read(request: Request, session: Session) -> InstanceSettingsOut:
         image_api_base=get("image_api_base"),
         image_model=get("image_model"),
         image_api_key_set=bool(get("image_api_key")),
+        feishu_app_id=get("feishu_app_id"),
+        feishu_app_secret_set=bool(get("feishu_app_secret")),
     )
 
 
@@ -135,7 +144,10 @@ def update_settings(
 def features(request: Request, session: SessionDep, _: CurrentUser) -> dict:
     """Tells any user which optional features are configured."""
     s = _read(request, session)
-    return {"ai_avatar": bool(s.image_api_base and s.image_api_key_set)}
+    return {
+        "ai_avatar": bool(s.image_api_base and s.image_api_key_set),
+        "meeting_minutes": bool(s.feishu_app_id and s.feishu_app_secret_set),
+    }
 
 
 class ImageTestIn(BaseModel):
@@ -204,3 +216,62 @@ async def test_image(
         return ImageTestOut(ok=False, error="接口返回的内容不是图片。", elapsed_ms=elapsed)
     preview = f"data:{_MIME[ext]};base64,{base64.b64encode(data).decode()}"
     return ImageTestOut(ok=True, elapsed_ms=elapsed, format=ext, size=len(data), preview=preview)
+
+
+class FeishuTestIn(BaseModel):
+    """Values to test; omitted or empty fields use the saved settings."""
+
+    feishu_app_id: Annotated[str | None, Field(max_length=100)] = None
+    feishu_app_secret: Annotated[str | None, Field(max_length=200)] = None
+
+
+class FeishuTestOut(BaseModel):
+    """Result of one tenant-access-token call."""
+
+    ok: bool
+    error: str | None = None
+    hint: str | None = None
+    elapsed_ms: int
+    app_name: str | None = None
+
+
+def _feishu_hint(error: str) -> str | None:
+    if "app_access_token" in error or "10003" in error or "10014" in error:
+        return "App ID 或 App Secret 不正确，去飞书开放平台的应用「凭证与基础信息」页核对。"
+    if "ConnectError" in error or "Timed out" in error or "connect" in error.lower():
+        return "连不上 open.feishu.cn，检查服务器网络或代理设置。"
+    return None
+
+
+@router.post("/feishu/test", response_model=FeishuTestOut)
+async def test_feishu(
+    body: FeishuTestIn, request: Request, session: SessionDep, _: AdminUser
+) -> FeishuTestOut:
+    """Fetches one tenant access token with the given or saved credentials."""
+    import time as _time
+
+    from team_bot.meetings.feishu import FeishuClient, FeishuError
+
+    cipher, settings = request.app.state.cipher, request.app.state.settings
+
+    def pick(name: str) -> str | None:
+        value = (getattr(body, name) or "").strip()
+        return value or get_setting(session, cipher, settings, name)
+
+    app_id, secret = pick("feishu_app_id"), pick("feishu_app_secret")
+    if not app_id or not secret:
+        return FeishuTestOut(ok=False, error="App ID 和 App Secret 都要填写。", elapsed_ms=0)
+    start = _time.monotonic()
+    try:
+        payload = await FeishuClient(app_id, secret).test()
+    except FeishuError as exc:
+        elapsed = int((_time.monotonic() - start) * 1000)
+        return FeishuTestOut(
+            ok=False, error=exc.msg, hint=_feishu_hint(exc.msg), elapsed_ms=elapsed
+        )
+    except Exception as exc:  # noqa: BLE001 - shown to the admin
+        elapsed = int((_time.monotonic() - start) * 1000)
+        error = str(exc) or type(exc).__name__
+        return FeishuTestOut(ok=False, error=error, hint=_feishu_hint(error), elapsed_ms=elapsed)
+    elapsed = int((_time.monotonic() - start) * 1000)
+    return FeishuTestOut(ok=True, elapsed_ms=elapsed, app_name=payload.get("name"))

@@ -25,7 +25,8 @@ what is missing.
 ### Installing harnesses
 
 Bots run on agent CLIs installed on the server ("harnesses"): Claude Code, Codex, Gemini CLI,
-Qwen Code, OpenCode, Kimi Code, DeepSeek Harness (`dsh`), CodeBuddy Code and ZCode. At least
+Antigravity (`agy`), Qwen Code, OpenCode, Kimi Code, DeepSeek Harness (`dsh`), CodeBuddy Code and
+ZCode. At least
 one is needed. An admin can install any missing one from **系统设置 → Harness** (system
 settings): click 安装 (install) and team-bot runs its `npm install -g …` on the server, showing
 the log, then the one sign-in step left for that CLI (for example running `claude` once, or

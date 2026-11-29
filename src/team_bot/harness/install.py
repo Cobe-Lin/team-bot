@@ -28,17 +28,20 @@ class Recipe:
             when that is not just the npm PATH (e.g. a desktop app it needs).
         then: Extra step run after the command succeeds, with the job (for
             log lines) and the registry; raises ``RuntimeError`` to fail.
+        display: Human-readable command shown in the UI, when ``argv`` wraps
+            a pipeline such as ``curl ... | bash``.
     """
 
     argv: tuple[str, ...]
     login: str
     unusable: str | None = None
     then: "Callable[[InstallJob, HarnessRegistry], Awaitable[None]] | None" = None
+    display: str | None = None
 
     @property
     def command(self) -> str:
         """The command as it would be typed in a terminal."""
-        return shlex.join(self.argv)
+        return self.display or shlex.join(self.argv)
 
 
 def _npm(package: str, login: str, unusable: str | None = None, then=None) -> Recipe:
@@ -73,6 +76,15 @@ RECIPES: dict[str, Recipe] = {
     "gemini": _npm(
         "@google/gemini-cli",
         "在服务器终端运行一次 gemini 用 Google 账号登录；或在 Bot 设置里填 Gemini API Key。",
+    ),
+    "antigravity": Recipe(
+        ("bash", "-c", "curl -fsSL https://antigravity.google/cli/install.sh | bash"),
+        "在服务器终端运行一次 agy 用 Google 账号登录；或在 Bot 设置里填 Gemini API Key。",
+        unusable=(
+            "安装命令已完成，但 team-bot 仍找不到 agy，"
+            "可能 ~/.local/bin 不在服务器的 PATH 中。把它加入 PATH 后重启 team-bot。"
+        ),
+        display="curl -fsSL https://antigravity.google/cli/install.sh | bash",
     ),
     "qwen": _npm("@qwen-code/qwen-code", "在服务器终端运行一次 qwen 按提示登录。"),
     "opencode": _npm("opencode-ai", "在服务器终端运行 opencode auth login 配置模型服务商。"),

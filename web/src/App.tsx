@@ -12,6 +12,7 @@ import {AdminSettingsPage} from './pages/AdminSettingsPage';
 import {AdminUsersPage} from './pages/AdminUsersPage';
 import {BotEditorPage} from './pages/BotEditorPage';
 import {BotsPage} from './pages/BotsPage';
+import {CalendarPage} from './pages/CalendarPage';
 import {EnvVarsPage} from './pages/EnvVarsPage';
 import {ExtensionDetailPage} from './pages/ExtensionDetailPage';
 import {ExtensionsPage} from './pages/ExtensionsPage';
@@ -67,6 +68,7 @@ export function AppRoutes() {
           <Route index element={<Navigate to="/chats" replace />} />
           <Route path="/chats" element={<ChatsRoute />} />
           <Route path="/chats/:id" element={<ChatsRoute />} />
+          <Route path="/calendar" element={<CalendarPage />} />
           <Route path="/projects" element={<ProjectsPage />} />
           <Route path="/schedules" element={<Navigate to="/bots" replace />} />
           <Route path="/status" element={<Home />} />

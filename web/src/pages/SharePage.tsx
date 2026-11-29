@@ -12,7 +12,7 @@ import {Icon} from '../components/icons';
 import {Markdown} from '../components/Markdown';
 import {CopyLink, shareUrl} from '../components/ShareDialog';
 import {Badge, Button, Loading, Modal} from '../components/ui';
-import {AttachmentList, InitialAvatar} from './ChatsPage';
+import {AttachmentList, CopyMessageButton, InitialAvatar} from './ChatsPage';
 
 interface SharedMessage {
   id: number;
@@ -42,7 +42,7 @@ function fullTime(iso: string): string {
 /** One shared message: people's text as written, bots' replies as Markdown. */
 function SharedItem({msg, href}: {msg: SharedMessage; href(id: number): string}) {
   return (
-    <article className="flex gap-2.5 py-3 sm:gap-3">
+    <article className="group flex gap-2.5 py-3 sm:gap-3">
       <InitialAvatar name={msg.sender_name} size={32} />
       <div className="min-w-0 flex-1">
         <p className="mb-1 flex flex-wrap items-baseline gap-x-2 text-xs text-slate-500">
@@ -57,6 +57,15 @@ function SharedItem({msg, href}: {msg: SharedMessage; href(id: number): string})
         )}
         <AttachmentList files={msg.attachments} href={href} />
         {msg.status === 'interrupted' && <p className="mt-1 text-xs text-slate-500">（回复已中断）</p>}
+        {msg.content.trim() && (
+          <div className="mt-1.5 flex items-center justify-end">
+            <CopyMessageButton
+              text={msg.content}
+              sender={msg.sender_name}
+              className="shrink-0 cursor-pointer rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+            />
+          </div>
+        )}
       </div>
     </article>
   );

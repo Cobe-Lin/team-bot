@@ -119,11 +119,44 @@ def post_message(session: Session, hub, chat: Chat, **fields) -> Message:
     return msg
 
 
+LIVE_TOOL_TAIL = 3
+"""Recent streaming tools whose full input/output stays in live WS updates."""
+
+
+def slim_broadcast(data: dict) -> dict:
+    """Keeps ``message.updated`` WebSocket frames compact.
+
+    Finished replies reuse :func:`trim_trace` (the UI fetches full process
+    details on demand when expanded). Streaming replies keep full input/output
+    on still-running tools and the most recent :data:`LIVE_TOOL_TAIL` tools,
+    dropping bulky input/output from older finished tools so long multi-tool
+    runs do not resend hundreds of kilobytes on every step.
+    """
+    if data["status"] != "streaming":
+        return trim_trace(data)
+    meta = data["meta"]
+    tools = meta.get("tools") or []
+    cutoff = len(tools) - LIVE_TOOL_TAIL
+    if cutoff <= 0:
+        return data
+    changed = False
+    slim_tools = []
+    for idx, t in enumerate(tools):
+        if idx < cutoff and t.get("ok") is not None and ("input" in t or "output" in t):
+            changed = True
+            slim_tools.append({k: v for k, v in t.items() if k not in ("input", "output")})
+        else:
+            slim_tools.append(t)
+    if not changed:
+        return data
+    return dict(data, meta=dict(meta, tools=slim_tools))
+
+
 def broadcast_update(session: Session, hub, msg: Message) -> None:
-    """Broadcasts ``message.updated`` with the full message."""
+    """Broadcasts ``message.updated`` with a bandwidth-friendly payload."""
     hub.publish(
         member_user_ids(session, msg.chat_id),
-        {"type": "message.updated", "message": message_dict(session, msg)},
+        {"type": "message.updated", "message": slim_broadcast(message_dict(session, msg))},
     )
 
 

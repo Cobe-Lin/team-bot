@@ -521,9 +521,12 @@ class ChatRunner:
             member.driver_session = None
             member.driver_key = None
             member.driver_prompt = None
+            member.memory_digest = None
             member.pending_ids = []
             member.context_start = reply.id - 1
             session.commit()
+            if extractor := getattr(state, "memory_extractor", None):
+                extractor.schedule(chat_id, immediate=True)
             user = session.get(User, by)
             who = user.display_name if user else "有人"
             post_message(
@@ -618,6 +621,7 @@ class ChatRunner:
         member.driver_session = saved["id"]
         member.driver_key = saved.get("key")
         member.driver_prompt = saved.get("persona")
+        member.memory_digest = saved.get("memory")
         member.context_start = saved["topic"]
         member.pending_ids = []
         bot = session.get(Bot, member.bot_id)
@@ -758,7 +762,11 @@ class ChatRunner:
             meta["compact"] = True
         # Which native session and topic this reply belongs to, so quoting it
         # later can switch back to that conversation (see _restore_session).
-        saved = {"key": run.context.driver_key, "persona": run.context.persona_digest}
+        saved = {
+            "key": run.context.driver_key,
+            "persona": run.context.persona_digest,
+            "memory": run.context.memory_digest,
+        }
         saved["topic"] = member.context_start
         if run.context.resume:
             meta["session"] = {**saved, "id": run.context.resume}
@@ -776,6 +784,7 @@ class ChatRunner:
         prompt_text = ctx.system_prompt
         if not native and ctx.skills_prompt:
             prompt_text = f"{prompt_text}\n\n{ctx.skills_prompt}"
+        memory_changed = bool(ctx.resume and (member.memory_digest or "") != ctx.memory_digest)
         req = TurnRequest(
             prompt=prompt,
             cwd=ctx.cwd,
@@ -791,6 +800,7 @@ class ChatRunner:
             persona_changed=bool(
                 ctx.resume and member.driver_prompt and member.driver_prompt != ctx.persona_digest
             ),
+            memory_update=ctx.memory_snapshot if memory_changed else "",
         )
         if req.persona_changed:
             meta["persona_updated"] = True
@@ -807,11 +817,11 @@ class ChatRunner:
         narration = ""
         last_save = time.monotonic()
 
-        def snapshot() -> None:
+        def snapshot(*, broadcast: bool = True) -> None:
             nonlocal last_save
             if thinking:
                 meta["thinking"] = thinking[:_THINKING_MAX]
-            self._save(session, reply, text, meta)
+            self._save(session, reply, text, meta, broadcast=broadcast)
             last_save = time.monotonic()
 
         try:
@@ -843,6 +853,7 @@ class ChatRunner:
                     member.driver_session = event.value
                     member.driver_key = ctx.driver_key
                     member.driver_prompt = ctx.persona_digest
+                    member.memory_digest = ctx.memory_digest
                     meta["session"] = {**saved, "id": event.value}
                     session.commit()
                 elif isinstance(event, Usage):
@@ -888,6 +899,8 @@ class ChatRunner:
                 elif isinstance(event, TurnDone):
                     reply.content = text if text.strip() else (narration or event.text)
                     self._finish(session, reply, "done", meta, thinking=thinking)
+                    if not compact and (extractor := getattr(state, "memory_extractor", None)):
+                        extractor.schedule(run.chat_id)
                     return
                 elif isinstance(event, TurnError):
                     reply.content = text
@@ -897,9 +910,14 @@ class ChatRunner:
                     )
                     return
                 if time.monotonic() - last_save >= SAVE_EVERY:
-                    snapshot()
+                    # Connected clients already receive message.delta and
+                    # message.thinking live; periodic snapshots only persist
+                    # progress to SQLite for reloads without flooding WS frames.
+                    snapshot(broadcast=False)
             reply.content = text
             self._finish(session, reply, "done", meta, thinking=thinking)
+            if not compact and (extractor := getattr(state, "memory_extractor", None)):
+                extractor.schedule(run.chat_id)
         except Exception as exc:
             log.exception("driver crashed")
             runlog.write("crash", error=repr(exc))
@@ -913,7 +931,15 @@ class ChatRunner:
                 thinking=thinking,
             )
 
-    def _save(self, session: Session, reply: Message, text: str, meta: dict) -> None:
+    def _save(
+        self,
+        session: Session,
+        reply: Message,
+        text: str,
+        meta: dict,
+        *,
+        broadcast: bool = True,
+    ) -> None:
         reply.content = text
         saved = {**meta, "tools": [dict(t) for t in meta["tools"]]}
         files = saved.pop("attachments", None)
@@ -921,7 +947,8 @@ class ChatRunner:
             saved["attachments"] = [dict(f) for f in files]
         reply.meta = saved
         session.commit()
-        broadcast_update(session, self._state.hub, reply)
+        if broadcast:
+            broadcast_update(session, self._state.hub, reply)
 
     def _finish(
         self,

@@ -1,7 +1,7 @@
 """Driver for agents speaking the Agent Client Protocol (ACP) over stdio.
 
-ACP agents include ``gemini --experimental-acp``, ``qwen --acp``,
-``opencode acp``, ``kimi acp`` (Kimi Code), ``dsh acp``
+ACP agents include ``gemini --experimental-acp``, ``agy acp`` (Antigravity),
+``qwen --acp``, ``opencode acp``, ``kimi acp`` (Kimi Code), ``dsh acp``
 (DeepSeek Harness), ``codebuddy --acp`` (Tencent CodeBuddy Code, the agent inside
 WorkBuddy) and ``zcode-acp-server`` (community bridge for Zhipu ZCode).
 The bot's system prompt is prepended to the first prompt of a session, since
@@ -59,6 +59,10 @@ _KIND_MAP: dict[str, ToolKind] = {
 ZCODE_BUNDLED = Path("/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs")
 """The ZCode CLI shipped inside the macOS desktop app (not on PATH)."""
 
+ANTIGRAVITY_HINT = (
+    "安装 Antigravity CLI：curl -fsSL https://antigravity.google/cli/install.sh | bash，"
+    "再运行一次 agy 登录"
+)
 CODEBUDDY_HINT = (
     "安装 CodeBuddy Code：npm i -g @tencent-ai/codebuddy-code，"
     "再运行一次 codebuddy 用 WorkBuddy 同一账号登录"
@@ -116,6 +120,17 @@ def _known_agents() -> list[dict]:
         zcode_env["ZCODE_BIN"] = zcode
     return [
         {"name": "gemini", "label": "Gemini CLI", "command": "gemini --experimental-acp"},
+        {
+            "name": "antigravity",
+            "label": "Antigravity",
+            "command": "agy acp",
+            "install_hint": ANTIGRAVITY_HINT,
+            "add_dir_flag": "--add-dir",
+            "session_catalog": True,
+            # Force "default" so a user's auto/accept-edits setting cannot skip
+            # session/request_permission and bypass team-bot's danger rules.
+            "mode": "default",
+        },
         {"name": "qwen", "label": "Qwen Code", "command": "qwen --acp"},
         {"name": "opencode", "label": "OpenCode", "command": "opencode acp"},
         {"name": "kimi", "label": "Kimi Code", "command": "kimi acp"},
@@ -162,22 +177,24 @@ def _flatten(options: list) -> list[dict]:
 
 
 def _config_options(session: dict) -> dict[str, dict]:
-    """Model and effort selectors from a ``session/new`` result.
+    """Model, effort and mode selectors from a ``session/new`` result.
 
-    Reads ACP ``configOptions`` (category ``model`` / ``thought_level``) and
-    falls back to the older ``models.availableModels`` field.
+    Reads ACP ``configOptions`` (category ``model`` / ``thought_level`` /
+    ``mode``) and falls back to the older ``models.availableModels`` field.
 
     Args:
-        session: Result of ``session/new``.
+        session: Result of ``session/new`` or ``session/load``.
 
     Returns:
-        ``{"model": opt, "effort": opt}`` with whichever were found, where
-        ``opt`` has ``id``, ``current`` and ``options`` as ``(value, label)``.
-        A legacy model list has ``id`` ``None``.
+        ``{"model": opt, "effort": opt, "mode": opt}`` with whichever were
+        found, where ``opt`` has ``id``, ``current`` and ``options`` as
+        ``(value, label)``. A legacy model list has ``id`` ``None``.
     """
     found: dict[str, dict] = {}
     for opt in session.get("configOptions") or []:
-        role = {"model": "model", "thought_level": "effort"}.get(opt.get("category"))
+        role = {"model": "model", "thought_level": "effort", "mode": "mode"}.get(
+            opt.get("category")
+        )
         if role and role not in found and opt.get("type") == "select":
             choices = [
                 (str(o["value"]), str(o.get("name") or o["value"]))
@@ -264,16 +281,32 @@ def _tool_request(tool_call: dict) -> ToolRequest:
         native = ((tool_call.get("_meta") or {}).get("claudeCode") or {}).get("toolName")
         if native:
             kind = classify_tool(str(native), raw).kind
-        if kind == "other" and isinstance(raw.get("command"), str):
+        if kind == "other" and isinstance(raw.get("command") or raw.get("CommandLine"), str):
             kind = "shell"
     paths = [loc["path"] for loc in tool_call.get("locations") or [] if loc.get("path")]
+    if not paths:
+        paths = [
+            str(raw[k])
+            for k in ("file_path", "path", "Path", "TargetFile", "notebook_path")
+            if isinstance(raw.get(k), str) and raw[k]
+        ]
     command = None
     if kind == "shell":
-        command = str(raw.get("command") or tool_call.get("title") or "")
+        command = str(raw.get("command") or raw.get("CommandLine") or tool_call.get("title") or "")
     title = str(tool_call.get("title") or "")
+    name = str(tool_call.get("name") or "")
+    tool = title or name or "tool"
     if title.startswith("mcp__team-bot__") or str(raw.get("server", "")) == "team-bot":
         kind = "mcp"
-    return ToolRequest(title or "tool", kind, raw, command=command, paths=paths, summary=title)
+    elif name.startswith("mcp__team-bot__"):
+        kind = "mcp"
+        tool = name
+    elif name.startswith("mcp_team-bot_"):
+        # Antigravity names MCP tools ``mcp_<server>_<tool>`` with single
+        # underscores; normalize so danger rules (``rsplit("__", 1)``) match.
+        kind = "mcp"
+        tool = f"mcp__team-bot__{name.removeprefix('mcp_team-bot_')}"
+    return ToolRequest(tool, kind, raw, command=command, paths=paths, summary=title)
 
 
 def _content_text(content: object) -> str:
@@ -284,6 +317,22 @@ def _content_text(content: object) -> str:
         if isinstance(inner, dict) and inner.get("type") == "text":
             out.append(inner.get("text", ""))
     return "\n".join(out)
+
+
+def _tool_output(upd: dict) -> str:
+    """Extracts display text from an ACP ``tool_call_update``."""
+    text = _content_text(upd.get("content"))
+    if text:
+        return text
+    raw = upd.get("rawOutput")
+    if isinstance(raw, str):
+        return raw
+    if isinstance(raw, dict):
+        for key in ("output", "text", "content", "result", "error", "message"):
+            val = raw.get(key)
+            if isinstance(val, str) and val:
+                return val
+    return ""
 
 
 class AcpDriver:
@@ -301,9 +350,13 @@ class AcpDriver:
         effort_flag: CLI flag selecting a reasoning effort.
         plugin_flag: CLI flag loading a Claude Code plugin directory; given
             once per mounted plugin (and the bundle of mounted skills).
+        add_dir_flag: CLI flag granting access to an extra workspace directory;
+            given once per entry in ``req.writable_roots``.
         session_catalog: Read models and efforts from the selectors a new
             ACP session offers, and pick them through
             ``session/set_config_option`` (or ``session/set_model``).
+        mode: ACP ``mode`` config option value to enforce on every session
+            (e.g. ``default`` so tool calls still ask for permission).
         env: Environment the agent always gets; wins over the bot's.
     """
 
@@ -318,7 +371,9 @@ class AcpDriver:
         model_flag: str | None = None,
         effort_flag: str | None = None,
         plugin_flag: str | None = None,
+        add_dir_flag: str | None = None,
         session_catalog: bool = False,
+        mode: str | None = None,
         env: dict[str, str] | None = None,
     ) -> None:
         """Creates a driver for ``command``."""
@@ -330,7 +385,9 @@ class AcpDriver:
         self.model_flag = model_flag
         self.effort_flag = effort_flag
         self.plugin_flag = plugin_flag
+        self.add_dir_flag = add_dir_flag
         self.session_catalog = session_catalog
+        self.mode = mode
         self.env = env or {}
 
     async def detect(self) -> DriverStatus:
@@ -345,7 +402,7 @@ class AcpDriver:
             )
         return status
 
-    async def catalog(self) -> Catalog:
+    async def catalog(self, env: dict[str, str] | None = None, *, refresh: bool = False) -> Catalog:
         """Reads models from ``--help`` when the CLI takes a model flag.
 
         ACP itself has no portable model list, so other agents just use
@@ -361,8 +418,13 @@ class AcpDriver:
             out, _ = await asyncio.wait_for(proc.communicate(), 30)
             return parse_help_catalog(out.decode(errors="replace"))
         if self.session_catalog and shutil.which(self.argv[0]):
+            if self.name == "zcode":
+                cli = self.env.get("ZCODE_BIN") or find_zcode_cli()
+                if cli and cli != "zcode":
+                    await zcode_cli.refresh_builtin_config(Path(cli), force=refresh)
+            probe_env = {**(env or {}), **self.env}
             with tempfile.TemporaryDirectory() as cwd:
-                rpc = JsonRpcProcess(self.argv, cwd=cwd, env=self.env)
+                rpc = JsonRpcProcess(self.argv, cwd=cwd, env=probe_env)
                 try:
                     await rpc.start()
                     await asyncio.wait_for(rpc.request("initialize", _INIT_PARAMS), 30)
@@ -377,35 +439,48 @@ class AcpDriver:
     async def _select(
         self, rpc: JsonRpcProcess, session_id: str, session: dict, req: TurnRequest
     ) -> None:
-        """Applies the requested model and effort through session config options."""
+        """Applies the requested model, effort and mode through session config options."""
         found = _config_options(session)
-        for role, value in (("model", req.model), ("effort", req.effort)):
+        steps: list[tuple[str, str | None]] = [("model", req.model), ("effort", req.effort)]
+        if self.mode:
+            steps.append(("mode", self.mode))
+        for role, value in steps:
             opt = found.get(role)
             if not opt:
                 continue
             offered = [v for v, _ in opt["options"]]
-            if value and value != "default" and value not in offered:
-                log.warning("%s: %s %r not offered", self.name, role, value)
-                value = None
-            if not value or value == "default":
-                # Agents such as ZCode refuse to run without a current model
-                # ("Select a model before continuing"), e.g. right after a bot
-                # switched harness and its model was cleared.
-                if role != "model" or opt["current"] in offered or not offered:
+            if value and value != "default":
+                matched = _match_offered(role, value, offered)
+                if matched is None:
+                    log.warning("%s: %s %r not offered", self.name, role, value)
+                value = matched
+            if role == "mode":
+                if not value or value not in offered or value == opt["current"]:
                     continue
-                value = offered[0]
-            if value == opt["current"]:
-                continue
+            else:
+                if not value or value == "default":
+                    # Agents such as ZCode refuse to run without a current model
+                    # ("Select a model before continuing"), e.g. right after a bot
+                    # switched harness and its model was cleared.
+                    if role != "model" or opt["current"] in offered or not offered:
+                        continue
+                    value = offered[0]
+                if value == opt["current"]:
+                    continue
             if opt["id"] is None:
                 await rpc.request("session/set_model", {"sessionId": session_id, "modelId": value})
             else:
-                await rpc.request(
+                updated = await rpc.request(
                     "session/set_config_option",
                     {"sessionId": session_id, "configId": opt["id"], "value": value},
                 )
+                # Switching model can narrow the offered thought levels (e.g.
+                # Antigravity drops xhigh on models that do not support it).
+                if isinstance(updated, dict) and updated.get("configOptions"):
+                    found = _config_options(updated)
 
     def command_for(self, req: TurnRequest) -> list[str]:
-        """The agent command line, with model, effort and plugin flags when supported."""
+        """The agent command line, with model, effort, plugin and dir flags when supported."""
         argv = list(self.argv)
         if self.model_flag and req.model and req.model != "default":
             argv += [self.model_flag, req.model]
@@ -414,6 +489,9 @@ class AcpDriver:
         if self.plugin_flag:
             for path in req.plugins:
                 argv += [self.plugin_flag, path]
+        if self.add_dir_flag:
+            for path in req.writable_roots:
+                argv += [self.add_dir_flag, path]
         return argv
 
     async def run(
@@ -422,6 +500,7 @@ class AcpDriver:
         """Runs one turn, streaming events."""
         queue: asyncio.Queue[Event] = asyncio.Queue()
         text: list[str] = []
+        message_texts: dict[str, str] = {}
         open_tools: set[str] = set()
         calls: dict[str, dict] = {}
 
@@ -447,8 +526,20 @@ class AcpDriver:
             if kind == "agent_message_chunk":
                 content = upd.get("content") or {}
                 if content.get("type") == "text":
-                    text.append(content.get("text", ""))
-                    queue.put_nowait(TextDelta(content.get("text", "")))
+                    chunk = content.get("text", "")
+                    mid = str(upd.get("messageId") or "")
+                    if mid and chunk and chunk == message_texts.get(mid, ""):
+                        # ZCode re-sends each finished message of the turn as
+                        # one complete chunk after streaming it; without this
+                        # check every reply would appear twice.
+                        return
+                    if mid:
+                        message_texts[mid] = message_texts.get(mid, "") + chunk
+                    elif chunk and chunk == "".join(text):
+                        # The same replay from an agent that sends no ids.
+                        return
+                    text.append(chunk)
+                    queue.put_nowait(TextDelta(chunk))
             elif kind == "usage_update":
                 cost = upd.get("cost") or {}
                 queue.put_nowait(
@@ -478,7 +569,7 @@ class AcpDriver:
                         ToolFinished(
                             tid,
                             upd["status"] == "completed",
-                            _content_text(upd.get("content"))[:4000],
+                            _tool_output(upd)[:4000],
                         )
                     )
 
@@ -519,6 +610,9 @@ class AcpDriver:
                         )
                         session_id = resume
                     text.clear()
+                    message_texts.clear()
+                    open_tools.clear()
+                    calls.clear()
                     while not queue.empty():  # drop replayed history
                         queue.get_nowait()
                 loaded = session_id is not None
@@ -533,6 +627,8 @@ class AcpDriver:
                     persona = True
                 if persona and req.system_prompt:
                     prompt = f"<instructions>\n{req.system_prompt}\n</instructions>\n\n{prompt}"
+                elif loaded and req.memory_update:
+                    prompt = f"<memory_update>\n{req.memory_update}\n</memory_update>\n\n{prompt}"
                 if self.session_catalog:
                     await self._select(rpc, session_id, session, req)
                 yield SessionId(session_id)
@@ -603,6 +699,29 @@ async def _stale_session(task: asyncio.Task, queue: asyncio.Queue, control: Turn
         return False
     exc = task.exception()
     return exc is not None and any(m in str(exc) for m in _SETUP_ERRORS)
+
+
+def _match_offered(role: str, value: str, offered: list[str]) -> str | None:
+    r"""Matches a saved option value against the session's offered values.
+
+    ZCode encodes model ids as ``<provider>\<modelId>``, and the provider
+    prefix changes between legacy ``builtin:`` and ``account:`` ids or when a
+    bot switches between Z.ai and BigModel accounts. Fall back to matching the
+    ``<modelId>`` suffix when that identifies a single offered option.
+    """
+    if value in offered:
+        return value
+    if role != "model" or "\\" not in value:
+        return None
+    req_provider, req_model = value.rsplit("\\", 1)
+    matches = [cand for cand in offered if "\\" in cand and cand.rsplit("\\", 1)[1] == req_model]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1 and req_provider.startswith(("account:", "builtin:")):
+        official = [cand for cand in matches if cand.startswith(("account:", "builtin:"))]
+        if len(official) == 1:
+            return official[0]
+    return None
 
 
 def _int(value: object) -> int | None:

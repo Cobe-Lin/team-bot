@@ -10,6 +10,8 @@ import {useAuth} from '../auth';
 import {loadDraft} from '../drafts';
 import {BypassButton} from '../components/Approvals';
 import {ContextControl} from '../components/ContextControl';
+import {MemoryButton} from '../components/MemoryPanel';
+import {MessageSearch} from '../components/MessageSearch';
 import {EnvBindingPicker} from '../components/EnvBindingPicker';
 import {Icon} from '../components/icons';
 import {Badge, Button, EmptyState, Loading, Modal, Notice, SearchField, Select, TextInput} from '../components/ui';
@@ -481,6 +483,8 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
   const stream = useChatStream(chat.id, chat.busy_bot_ids, chat.queued_bot_ids);
   const avatars = useMemo(() => new Map(chat.members.filter((m) => m.bot_id).map((m) => [m.bot_id!, m.avatar_url])), [chat]);
   const [panel, setPanel] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const jumpRef = useRef<((id: number) => Promise<boolean>) | null>(null);
   const [text, setText] = useState(() => loadDraft(user?.id, chat.id).text);
   const [caret, setCaret] = useState(0);
   const [quote, setQuote] = useState<ChatMessage | null>(null);
@@ -546,7 +550,17 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
                 busyBotIds={stream.busy}
                 bots={chat.members.flatMap((m) => (m.bot_id === null ? [] : [{id: m.bot_id, name: m.name}]))}
               />
+              <MemoryButton chat={chat} />
               <BypassButton chatId={chat.id} />
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setSearching(true)}
+                aria-label="搜索聊天记录"
+                title="搜索聊天记录"
+              >
+                <Icon name="search" size={16} />
+              </Button>
               <Button
                 size="sm"
                 variant="ghost"
@@ -573,11 +587,20 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
             avatars={avatars}
             renderCard={renderCard}
             onQuote={setQuote}
+            jumpRef={jumpRef}
           />
         ) : (
           <div className="flex-1">
             <Loading />
           </div>
+        )}
+        {searching && (
+          <MessageSearch
+            chatId={chat.id}
+            chatTitle={chat.title}
+            jump={(id) => jumpRef.current?.(id) ?? Promise.resolve(false)}
+            onClose={() => setSearching(false)}
+          />
         )}
         <div className="relative" onKeyDownCapture={onKeyDownCapture} onKeyUp={syncCaret} onClick={syncCaret}>
           {matches.length > 0 && (

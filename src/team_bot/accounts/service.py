@@ -269,3 +269,24 @@ def account_env(cipher: Cipher, home: Path, account: HarnessAccount) -> dict[str
     if account.model:
         env["ANTHROPIC_MODEL"] = account.model
     return env
+
+
+def catalog_env(session: Session, cipher: Cipher, home: Path, harness: str) -> dict[str, str]:
+    """Environment for probing ``harness``'s model catalog via its shared account.
+
+    Uses the harness's default account when logged in, falling back to any
+    logged-in shared account for that harness, or ``{}`` (server login) when
+    none is ready. Account-level model overrides are omitted so the CLI reports
+    its own default.
+    """
+    rows = session.scalars(
+        select(HarnessAccount)
+        .where(HarnessAccount.harness == harness)
+        .order_by(HarnessAccount.is_default.desc(), HarnessAccount.id)
+    )
+    for account in rows:
+        if logged_in(home, account, bool(account.encrypted_secret)):
+            env = account_env(cipher, home, account)
+            env.pop("ZCODE_MODEL", None)
+            return env
+    return {}

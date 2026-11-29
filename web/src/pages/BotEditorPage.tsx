@@ -11,6 +11,7 @@ import {BotSchedules} from '../components/BotSchedules';
 import {DangerRulesEditor} from '../components/DangerRules';
 import {EnvBindingPicker} from '../components/EnvBindingPicker';
 import {HarnessInstallHint} from '../components/HarnessList';
+import {BotMemories} from '../components/MemoryPanel';
 import {Icon} from '../components/icons';
 import {Markdown} from '../components/Markdown';
 import {Badge, Button, Card, Loading, Notice, PageHeader, SearchField, Select, TextArea, TextInput, Toggle} from '../components/ui';
@@ -499,6 +500,9 @@ function ReadOnlyBot({bot}: {bot: Bot}) {
       <div className="mt-4">
         <BotSchedules botId={bot.id} botName={bot.name} />
       </div>
+      <div className="mt-4">
+        <BotMemories botId={bot.id} botName={bot.name} />
+      </div>
     </section>
   );
 }
@@ -649,8 +653,9 @@ export function BotEditorPage() {
       <Notice tone="error">{error}</Notice>
       <Notice tone="info">{message}</Notice>
       {bot && !background && (
-        <div className="mb-4">
+        <div className="mb-4 space-y-4">
           <BotSchedules botId={bot.id} botName={bot.name} />
+          <BotMemories botId={bot.id} botName={bot.name} />
         </div>
       )}
       <form onSubmit={onSubmit} className="space-y-4">

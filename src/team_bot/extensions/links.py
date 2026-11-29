@@ -6,6 +6,7 @@ the harnesses scan on their own:
 * ``~/.claude/skills``: Claude Code (and CodeBuddy).
 * ``~/.agents/skills``: the shared location read by Codex, ZCode, CodeBuddy,
   OpenCode and Gemini CLI.
+* ``~/.gemini/config/skills``: Antigravity.
 
 Links are reconciled against the extension store, so creating, updating or
 deleting a skill keeps them current. Only symlinks that point into the store
@@ -25,7 +26,11 @@ from team_bot.extensions import store
 log = logging.getLogger(__name__)
 
 LINK_HOME_ENV = "TEAM_BOT_SKILL_LINK_HOME"
-SKILL_DIRS = (Path(".claude") / "skills", Path(".agents") / "skills")
+SKILL_DIRS = (
+    Path(".claude") / "skills",
+    Path(".agents") / "skills",
+    Path(".gemini") / "config" / "skills",
+)
 
 
 def link_home() -> Path | None:

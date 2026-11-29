@@ -226,3 +226,11 @@ prd/
 node_modules/
 web/dist/
 *.tsbuildinfo
+
+# projects
+projects
+
+# local artifacts
+.DS_Store
+.playwright-mcp/
+.zcode/
