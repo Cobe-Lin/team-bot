@@ -1,10 +1,18 @@
 # team-bot
 
+English | [简体中文](README.zh-CN.md)
+
 Human-like bots that join your team's daily work: chat with them one-on-one or in project
 group chats, and let them work directly in your repos using the agent CLIs you already have
 (`claude`, `codex`, and ACP-compatible agents).
 
 > Status: early development. See [docs/design.md](docs/design.md) for the v1 design.
+
+![Project group chat with multiple bots and tool run trace](docs/screenshots/chat.png)
+
+| Bot market across multiple agent CLIs | Shared project memory |
+| :---: | :---: |
+| ![Bot market](docs/screenshots/bots.png) | ![Project memory](docs/screenshots/memory.png) |
 
 ## Quick start
 
