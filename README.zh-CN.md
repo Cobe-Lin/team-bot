@@ -4,8 +4,6 @@
 
 像真人同事一样加入团队日常协作的 AI Bot：支持单聊和项目群聊，并直接调用你本机或服务器上已有的 Agent CLI（`claude`、`codex` 以及各类 ACP 兼容 Agent）在代码仓库中干活。
 
-> 当前状态：早期开发阶段。v1 设计文档见 [docs/design.md](docs/design.md)。
-
 ![项目群聊多 Bot 协作与工具调用轨迹](docs/screenshots/chat.png)
 
 | 多 Agent CLI 的 Bot 市场 | 项目级共享长期记忆 |
