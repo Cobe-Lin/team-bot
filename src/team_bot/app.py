@@ -60,6 +60,7 @@ from team_bot.schedules.routes import router as schedules_router
 from team_bot.schedules.service import Scheduler
 from team_bot.shares.routes import router as shares_router
 from team_bot.tools.registry import mcp_specs
+from team_bot.usage.routes import router as usage_router
 
 
 def _legacy_tool_bot(app: FastAPI, session) -> dict[str, dict]:
@@ -180,6 +181,7 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
         drafts_router,
         push_router,
         shares_router,
+        usage_router,
         ws_router,
     )
     for router in routers:

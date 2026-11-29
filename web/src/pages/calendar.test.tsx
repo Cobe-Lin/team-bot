@@ -215,3 +215,33 @@ test('the day view shows one wide column and opens details', async () => {
   await userEvent.click(block);
   expect(await screen.findByRole('dialog')).toBeInTheDocument();
 });
+
+test('bot filter reset button restores hidden calendars and month overflow opens day view', async () => {
+  mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/meetings': () => [
+      200,
+      [
+        meeting(1, {topic: '早会', bot_id: 5, bot_name: '小王', starts_at: monday(9), ends_at: monday(10)}),
+        meeting(2, {topic: '需求评审', bot_id: 6, bot_name: '小李', starts_at: monday(10), ends_at: monday(11)}),
+        meeting(3, {topic: '技术方案', bot_id: 6, bot_name: '小李', starts_at: monday(13), ends_at: monday(14)}),
+        meeting(4, {topic: '复盘会', bot_id: 6, bot_name: '小李', starts_at: monday(15), ends_at: monday(16)}),
+      ],
+    ],
+  });
+  renderAt('/calendar');
+  expect(await screen.findByRole('button', {name: /早会/})).toBeInTheDocument();
+
+  // Hide one bot, then restore all via 全部显示.
+  await userEvent.click(screen.getByRole('checkbox', {name: '小王'}));
+  expect(screen.queryByRole('button', {name: /早会/})).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', {name: '全部显示'}));
+  expect(await screen.findByRole('button', {name: /早会/})).toBeInTheDocument();
+
+  // In month view, 4 meetings on Monday collapse into "+ 还有 1 个…", clicking it drills into day view.
+  await userEvent.click(screen.getByRole('button', {name: '月'}));
+  const more = await screen.findByRole('button', {name: '还有 1 个…'});
+  await userEvent.click(more);
+  expect(await screen.findByText('08:00')).toBeInTheDocument();
+  expect(screen.getByRole('button', {name: /复盘会/})).toBeInTheDocument();
+});

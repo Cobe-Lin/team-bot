@@ -667,6 +667,8 @@ class AcpDriver:
                     yield Usage(
                         input_tokens=_int(tokens.get("inputTokens")),
                         output_tokens=_int(tokens.get("outputTokens")),
+                        cache_read_tokens=_int(tokens.get("cachedReadTokens")),
+                        cache_creation_tokens=_int(tokens.get("cachedWriteTokens")),
                     )
                 stop = result.get("stopReason")
                 if stop == "cancelled" or cancelled:

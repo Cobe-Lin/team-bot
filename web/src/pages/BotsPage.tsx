@@ -1,14 +1,14 @@
 /**
  * @fileoverview Bot market: browse public bots, fork them, manage your own.
  */
-import {useRef, useState} from 'react';
+import {useMemo, useRef, useState} from 'react';
 import {Link, useNavigate, useSearchParams} from 'react-router';
 
 import {useAuth} from '../auth';
 import {Icon} from '../components/icons';
-import {Badge, Button, Card, EmptyState, Loading, Notice, PageHeader, SearchField, Segmented} from '../components/ui';
+import {Badge, Button, Card, EmptyState, Loading, Notice, PageHeader, PillSelect, SearchField, Segmented} from '../components/ui';
 import {useApi} from '../hooks';
-import type {Bot} from '../types';
+import type {Bot, ChatDetail} from '../types';
 
 type Scope = 'market' | 'mine';
 
@@ -35,11 +35,36 @@ export function BotsPage() {
   const scope: Scope = search.get('scope') === 'mine' ? 'mine' : 'market';
   const setScope = (s: Scope) => setSearch(s === 'mine' ? {scope: 'mine'} : {}, {replace: true});
   const [q, setQ] = useState('');
+  const [harnessFilter, setHarnessFilter] = useState('');
+  const [chattingId, setChattingId] = useState<number | null>(null);
   const params = new URLSearchParams({scope});
   if (q) params.set('q', q);
   const bots = useApi<Bot[]>(`/api/bots?${params}`);
   const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  const harnesses = useMemo(() => {
+    const set = new Set((bots.data ?? []).map((b) => b.harness).filter(Boolean));
+    return [...set].sort();
+  }, [bots.data]);
+
+  const shown = useMemo(
+    () => (bots.data ?? []).filter((b) => !harnessFilter || b.harness === harnessFilter),
+    [bots.data, harnessFilter],
+  );
+
+  async function startChat(bot: Bot) {
+    setError(null);
+    setChattingId(bot.id);
+    try {
+      const chat = await authed<ChatDetail>('/api/chats', {body: {bot_id: bot.id}});
+      navigate(`/chats/${chat.id}`);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setChattingId(null);
+    }
+  }
 
   async function fork(bot: Bot) {
     setError(null);
@@ -108,19 +133,33 @@ export function BotsPage() {
           onChange={(e) => setQ(e.target.value)}
           className="flex-1 basis-48 sm:max-w-xs"
         />
+        {harnesses.length > 1 && (
+          <PillSelect
+            aria-label="按引擎筛选"
+            value={harnessFilter}
+            onChange={(e) => setHarnessFilter(e.target.value)}
+          >
+            <option value="">全部引擎</option>
+            {harnesses.map((h) => (
+              <option key={h} value={h}>
+                {h}
+              </option>
+            ))}
+          </PillSelect>
+        )}
       </div>
       <Notice tone="error">{error ?? bots.error}</Notice>
       {!bots.data ? (
         <Loading />
-      ) : bots.data.length === 0 ? (
-        <EmptyState title={scope === 'mine' ? '还没有 Bot' : '市场里还没有公开的 Bot'}>
-          {scope === 'mine' ? '新建一个，或去市场 Fork 一个。' : '把你的 Bot 设为公开即可出现在这里。'}
+      ) : shown.length === 0 ? (
+        <EmptyState title={harnessFilter ? '该引擎下暂无 Bot' : scope === 'mine' ? '还没有 Bot' : '市场里还没有公开的 Bot'}>
+          {harnessFilter ? '切换引擎筛选试试。' : scope === 'mine' ? '新建一个，或去市场 Fork 一个。' : '把你的 Bot 设为公开即可出现在这里。'}
         </EmptyState>
       ) : (
         <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {bots.data.map((bot) => (
+          {shown.map((bot) => (
             <li key={bot.id}>
-              <Card className="flex h-full flex-col p-4">
+              <Card className="flex h-full flex-col p-4 transition-colors hover:border-slate-300">
                 <div className="flex items-start gap-3">
                   <BotAvatar bot={bot} />
                   <div className="min-w-0 flex-1">
@@ -152,14 +191,26 @@ export function BotsPage() {
                     ))}
                   </div>
                 )}
-                <div className="mt-3 flex gap-2">
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {bot.can_use && bot.system_kind !== 'tool' && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={chattingId === bot.id}
+                      onClick={() => void startChat(bot)}
+                      className="hover:border-slate-900 hover:bg-slate-900 hover:text-white"
+                    >
+                      <Icon name="chat" size={14} />
+                      {chattingId === bot.id ? '打开中…' : '去对话'}
+                    </Button>
+                  )}
                   {bot.can_edit && (
-                    <Button size="sm" onClick={() => navigate(`/bots/${bot.id}`)}>
+                    <Button size="sm" variant="ghost" onClick={() => navigate(`/bots/${bot.id}`)}>
                       编辑
                     </Button>
                   )}
                   {!bot.is_owner && !bot.system_kind && (
-                    <Button size="sm" onClick={() => void fork(bot)}>
+                    <Button size="sm" variant="ghost" onClick={() => void fork(bot)}>
                       Fork
                     </Button>
                   )}

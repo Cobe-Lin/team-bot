@@ -45,7 +45,8 @@ from team_bot.harness.base import (
     Usage,
 )
 from team_bot.harness.runlog import RunLog
-from team_bot.models import Attachment, Bot, Chat, ChatMember, Message, User
+from team_bot.models import Attachment, Bot, Chat, ChatMember, Meeting, Message, Schedule, User
+from team_bot.usage.service import record_usage
 
 log = logging.getLogger(__name__)
 
@@ -140,6 +141,8 @@ class Run:
     message_id: int
     trigger_user_id: int | None
     context: TurnContext
+    source: str = "dm"
+    project_id: int | None = None
     control: TurnControl = field(default_factory=TurnControl)
     token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
     attachments: list[dict] = field(default_factory=list)
@@ -300,10 +303,13 @@ class ChatRunner:
                 continue
             if by_user is None:
                 lane.requesters.clear()
+                lane.compact_by = None
             else:
                 lane.requesters.discard(by_user)
+                if lane.compact_by == by_user:
+                    lane.compact_by = None
                 lane.dropped[by_user] = max(upto, lane.dropped.get(by_user, 0))
-            lane.pending = bool(lane.requesters)
+            lane.pending = bool(lane.requesters) or lane.compact_by is not None
             if lane.queued and not lane.pending:
                 lane.queued.set()  # nobody else is waiting for it: give up the wait
             if lane.run:
@@ -461,8 +467,17 @@ class ChatRunner:
             reply = post_message(
                 session, state.hub, chat, bot_id=bot_id, content="", status="streaming"
             )
-            trigger = next((m.user_id for m in reversed(inbound) if m.user_id), None)
-            run = Run(uuid.uuid4().hex, chat_id, bot_id, reply.id, trigger, ctx)
+            trigger, source = self._attribution(session, chat, inbound)
+            run = Run(
+                uuid.uuid4().hex,
+                chat_id,
+                bot_id,
+                reply.id,
+                trigger,
+                ctx,
+                source=source,
+                project_id=chat.project_id,
+            )
             lane.run = run
             self._runs[run.token] = run
             self._status(session, chat_id, bot_id, "running")
@@ -503,7 +518,16 @@ class ChatRunner:
             reply = post_message(
                 session, state.hub, chat, bot_id=bot_id, content="", status="streaming"
             )
-            run = Run(uuid.uuid4().hex, chat_id, bot_id, reply.id, by, ctx)
+            run = Run(
+                uuid.uuid4().hex,
+                chat_id,
+                bot_id,
+                reply.id,
+                by,
+                ctx,
+                source="compact",
+                project_id=chat.project_id,
+            )
             lane.run = run
             self._runs[run.token] = run
             self._status(session, chat_id, bot_id, "running")
@@ -537,6 +561,31 @@ class ChatRunner:
                 content=f"{who} 压缩了 {bot.name} 的上下文，{bot.name} 之后从上面的摘要继续",
                 meta={"reset": True, "bot_id": bot.id, "compacted": reply.id},
             )
+
+    @staticmethod
+    def _attribution(
+        session: Session, chat: Chat, inbound: list[Message]
+    ) -> tuple[int | None, str]:
+        """Resolves ``(user_id, source)`` responsible for waking the bot."""
+        default_source = "group" if chat.kind == "group" else "dm"
+        for msg in reversed(inbound):
+            if msg.user_id is not None:
+                return msg.user_id, default_source
+            meta = msg.meta or {}
+            if (sid := meta.get("schedule_id")) is not None:
+                sched = session.get(Schedule, sid)
+                return (sched.owner_id if sched else None), "schedule"
+            if (mid := meta.get("meeting_id")) is not None:
+                mtg = session.get(Meeting, mid)
+                return (mtg.owner_id if mtg else None), "meeting"
+        if chat.kind == "dm":
+            human = session.scalar(
+                select(ChatMember.user_id).where(
+                    ChatMember.chat_id == chat.id, ChatMember.user_id.is_not(None)
+                )
+            )
+            return human, "dm"
+        return None, default_source
 
     @staticmethod
     def _ready(session: Session, member: ChatMember, new: list[Message]) -> list[Message]:
@@ -815,7 +864,8 @@ class ChatRunner:
         # the answer: it moves into the trace so only the text after the last
         # tool call stays as the reply.
         narration = ""
-        last_save = time.monotonic()
+        started_mono = time.monotonic()
+        last_save = started_mono
 
         def snapshot(*, broadcast: bool = True) -> None:
             nonlocal last_save
@@ -823,6 +873,24 @@ class ChatRunner:
                 meta["thinking"] = thinking[:_THINKING_MAX]
             self._save(session, reply, text, meta, broadcast=broadcast)
             last_save = time.monotonic()
+
+        def finish_run(status_out: str, error: str | None = None) -> None:
+            elapsed_ms = int((time.monotonic() - started_mono) * 1000)
+            record_usage(
+                session,
+                user_id=run.trigger_user_id,
+                bot_id=run.bot_id,
+                chat_id=run.chat_id,
+                project_id=run.project_id,
+                message_id=reply.id,
+                source=run.source,
+                harness=harness,
+                model=model,
+                usage=meta.get("usage"),
+                duration_ms=elapsed_ms,
+                status=status_out,
+            )
+            self._finish(session, reply, status_out, meta, error=error, thinking=thinking)
 
         try:
             async for event in driver.run(req, approver, run.control):
@@ -863,6 +931,8 @@ class ChatRunner:
                         "context_window",
                         "input_tokens",
                         "output_tokens",
+                        "cache_read_tokens",
+                        "cache_creation_tokens",
                         "cost_usd",
                     ):
                         if (value := getattr(event, name)) is not None:
@@ -898,16 +968,14 @@ class ChatRunner:
                     continue
                 elif isinstance(event, TurnDone):
                     reply.content = text if text.strip() else (narration or event.text)
-                    self._finish(session, reply, "done", meta, thinking=thinking)
+                    finish_run("done")
                     if not compact and (extractor := getattr(state, "memory_extractor", None)):
                         extractor.schedule(run.chat_id)
                     return
                 elif isinstance(event, TurnError):
                     reply.content = text
                     status = "interrupted" if event.interrupted else "error"
-                    self._finish(
-                        session, reply, status, meta, error=event.message, thinking=thinking
-                    )
+                    finish_run(status, error=event.message)
                     return
                 if time.monotonic() - last_save >= SAVE_EVERY:
                     # Connected clients already receive message.delta and
@@ -915,21 +983,14 @@ class ChatRunner:
                     # progress to SQLite for reloads without flooding WS frames.
                     snapshot(broadcast=False)
             reply.content = text
-            self._finish(session, reply, "done", meta, thinking=thinking)
+            finish_run("done")
             if not compact and (extractor := getattr(state, "memory_extractor", None)):
                 extractor.schedule(run.chat_id)
         except Exception as exc:
             log.exception("driver crashed")
             runlog.write("crash", error=repr(exc))
             reply.content = text
-            self._finish(
-                session,
-                reply,
-                "error",
-                meta,
-                error=str(exc) or type(exc).__name__,
-                thinking=thinking,
-            )
+            finish_run("error", error=str(exc) or type(exc).__name__)
 
     def _save(
         self,

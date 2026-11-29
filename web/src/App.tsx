@@ -9,6 +9,7 @@ import {AuthProvider, useAuth} from './auth';
 import {AuditPage} from './components/Approvals';
 import {Shell} from './components/Shell';
 import {AdminSettingsPage} from './pages/AdminSettingsPage';
+import {AdminUsagePage} from './pages/AdminUsagePage';
 import {AdminUsersPage} from './pages/AdminUsersPage';
 import {BotEditorPage} from './pages/BotEditorPage';
 import {BotsPage} from './pages/BotsPage';
@@ -83,6 +84,7 @@ export function AppRoutes() {
           <Route path="/models" element={<ModelsPage />} />
           <Route path="/accounts" element={<Navigate to="/models" replace />} />
           <Route element={<RequireAuth admin />}>
+            <Route path="/admin/usage" element={<AdminUsagePage />} />
             <Route path="/admin/users" element={<AdminUsersPage />} />
             <Route path="/admin/settings" element={<AdminSettingsPage />} />
             <Route path="/admin/audit" element={<AuditPage />} />

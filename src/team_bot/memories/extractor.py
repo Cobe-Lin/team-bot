@@ -432,7 +432,9 @@ class MemoryExtractor:
             return False
         return self._state.harnesses.get(rt.harness) is not None
 
-    async def extract_chat(self, chat_id: int, *, force_recent: bool = False) -> ExtractResult:
+    async def extract_chat(
+        self, chat_id: int, *, force_recent: bool = False, user_id: int | None = None
+    ) -> ExtractResult:
         """Scans newly finished messages in ``chat_id`` and updates its memories.
 
         Args:
@@ -440,6 +442,7 @@ class MemoryExtractor:
             force_recent: When ``True`` and ``memory_cursor`` is already at the
                 latest message, re-scan the newest messages against existing
                 memories (used by the manual "提炼记忆" button).
+            user_id: Optional member who triggered manual extraction.
 
         Returns:
             Counts of added, updated and deleted memories, or skip/error status.
@@ -510,9 +513,27 @@ class MemoryExtractor:
 
                 existing = list_memories(session, scope)
                 prompt = _build_prompt(session, scope, existing, transcript)
+                attr_user = (
+                    user_id
+                    if user_id is not None
+                    else scope.user_id
+                    or next((m.user_id for m in reversed(rows) if m.user_id is not None), None)
+                )
+                attr_project = chat.project_id
 
             try:
-                reply = await self.complete_fn(self._state, prompt, "")
+                if self.complete_fn is complete:
+                    reply = await complete(
+                        self._state,
+                        prompt,
+                        "",
+                        user_id=attr_user,
+                        chat_id=chat_id,
+                        project_id=attr_project,
+                        source="memory_extract",
+                    )
+                else:
+                    reply = await self.complete_fn(self._state, prompt, "")
             except OneShotError as exc:
                 log.warning("memory extraction failed for chat %s: %s", chat_id, exc)
                 return ExtractResult(error="memory_extract_failed")

@@ -312,7 +312,7 @@ export function Segmented<T extends string>({
   label: string;
 }) {
   return (
-    <div role="tablist" aria-label={label} className="inline-flex shrink-0 rounded-full bg-slate-100 p-1">
+    <div role="tablist" aria-label={label} className="inline-flex max-w-full shrink-0 overflow-x-auto rounded-full bg-slate-100 p-1">
       {options.map((o) => {
         const on = o.id === value;
         return (
@@ -322,7 +322,7 @@ export function Segmented<T extends string>({
             role="tab"
             aria-selected={on}
             onClick={() => onChange(o.id)}
-            className={`cursor-pointer rounded-full px-4 py-1.5 text-sm transition ${
+            className={`shrink-0 cursor-pointer rounded-full px-3 py-1.5 text-sm whitespace-nowrap transition sm:px-4 ${
               on ? 'bg-white font-medium text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
             }`}
           >

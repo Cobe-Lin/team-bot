@@ -19,6 +19,7 @@ import {useApi} from '../hooks';
 import type {Bot, ChatDetail, ChatMember, ChatMessage, DirectoryUser, EnvVar, Project} from '../types';
 import {BotAvatar} from './BotsPage';
 import {ChatHeader, ChatsPage, Composer, InitialAvatar, MessageList, useChatStream} from './ChatsPage';
+import type {BusyBot} from './ChatsPage';
 
 /** Checkbox row used by the pickers below. */
 function CheckRow({checked, onChange, children}: {checked: boolean; onChange(v: boolean): void; children: ReactNode}) {
@@ -482,6 +483,20 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
   const {authed, user} = useAuth();
   const stream = useChatStream(chat.id, chat.busy_bot_ids, chat.queued_bot_ids);
   const avatars = useMemo(() => new Map(chat.members.filter((m) => m.bot_id).map((m) => [m.bot_id!, m.avatar_url])), [chat]);
+  const busyBots: BusyBot[] = useMemo(
+    () =>
+      chat.members.flatMap((m) =>
+        m.bot_id !== null && stream.busy.includes(m.bot_id)
+          ? [{id: m.bot_id, name: m.name, avatar_url: m.avatar_url, queued: stream.queued.includes(m.bot_id)}]
+          : [],
+      ),
+    [chat.members, stream.busy, stream.queued],
+  );
+  const stopBot = (botId?: number) => {
+    void authed(`/api/chats/${chat.id}/interrupt`, {
+      body: botId === undefined ? {} : {bot_id: botId},
+    }).catch(() => undefined);
+  };
   const [panel, setPanel] = useState(false);
   const [searching, setSearching] = useState(false);
   const jumpRef = useRef<((id: number) => Promise<boolean>) | null>(null);
@@ -587,6 +602,7 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
             avatars={avatars}
             renderCard={renderCard}
             onQuote={setQuote}
+            onStopBot={stopBot}
             jumpRef={jumpRef}
           />
         ) : (
@@ -624,8 +640,9 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
           <Composer
             chatId={chat.id}
             busy={stream.busy.length > 0}
+            busyBots={busyBots}
             onSent={stream.upsert}
-            onStop={() => authed(`/api/chats/${chat.id}/interrupt`, {body: {}}).catch(() => undefined)}
+            onStop={stopBot}
             placeholder="@ 提及 bot 让它开始工作；Enter 发送"
             inputRef={area}
             quote={quote}

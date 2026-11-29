@@ -151,6 +151,8 @@ class Usage:
         context_window: Context size of the model.
         input_tokens: Input tokens billed for this turn.
         output_tokens: Output tokens generated in this turn.
+        cache_read_tokens: Prompt-cache read tokens, when reported separately.
+        cache_creation_tokens: Prompt-cache write tokens, when reported.
         cost_usd: Cost of this turn in US dollars.
     """
 
@@ -158,6 +160,8 @@ class Usage:
     context_window: int | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    cache_read_tokens: int | None = None
+    cache_creation_tokens: int | None = None
     cost_usd: float | None = None
 
 

@@ -26,6 +26,7 @@ import {
   Modal,
   Notice,
   PageHeader,
+  SearchField,
   TextArea,
   TextInput,
 } from "./ui";
@@ -666,10 +667,29 @@ function describe(detail: Record<string, unknown>): string {
 /** Admin view of the audit log, newest first. */
 export function AuditPage() {
   const [before, setBefore] = useState<number | null>(null);
+  const [actionFilter, setActionFilter] = useState("");
+  const [query, setQuery] = useState("");
   const page = useApi<AuditEntry[]>(
     `/api/audit?limit=100${before ? `&before=${before}` : ""}`,
   );
   const rows = page.data;
+  const distinctActions = rows
+    ? [...new Set(rows.map((r) => r.action))].filter((a) => a in ACTIONS)
+    : [];
+  const q = query.trim().toLowerCase();
+  const filtered = rows?.filter((r) => {
+    if (actionFilter && r.action !== actionFilter) return false;
+    if (!q) return true;
+    const text = [
+      ACTIONS[r.action] ?? r.action,
+      r.actor_name ?? "",
+      r.bot_name ?? "",
+      describe(r.detail),
+    ]
+      .join(" ")
+      .toLowerCase();
+    return text.includes(q);
+  });
 
   return (
     <section>
@@ -677,13 +697,39 @@ export function AuditPage() {
         title="审计日志"
         subtitle="审批、免审授权、敏感变量读取与邮件发送记录。"
       />
+      {rows && rows.length > 0 && (
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          {distinctActions.length > 1 && (
+            <PillSelect
+              aria-label="按动作筛选"
+              value={actionFilter}
+              onChange={(e) => setActionFilter(e.target.value)}
+            >
+              <option value="">全部动作</option>
+              {distinctActions.map((k) => (
+                <option key={k} value={k}>
+                  {ACTIONS[k]}
+                </option>
+              ))}
+            </PillSelect>
+          )}
+          <SearchField
+            label="搜索操作人、Bot 或详情"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            className="flex-1 basis-48 sm:max-w-xs"
+          />
+        </div>
+      )}
       <Notice tone="error">{page.error}</Notice>
       {rows === undefined ? (
         <Loading />
       ) : rows.length === 0 ? (
         <EmptyState title="暂无记录" />
+      ) : filtered && filtered.length === 0 ? (
+        <EmptyState title="没有匹配的审计记录">调整筛选条件试试。</EmptyState>
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+        <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white">
           <table className="w-full min-w-[640px] text-left text-sm">
             <thead className="border-b border-slate-200 bg-slate-50 text-xs text-slate-600">
               <tr>
@@ -695,13 +741,25 @@ export function AuditPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {rows.map((r) => (
-                <tr key={r.id}>
-                  <td className="px-3 py-2 whitespace-nowrap text-slate-600">
+              {(filtered ?? rows).map((r) => (
+                <tr key={r.id} className="hover:bg-slate-50">
+                  <td className="px-3 py-2 whitespace-nowrap tabular-nums text-slate-600">
                     {formatTime(r.created_at)}
                   </td>
                   <td className="px-3 py-2 whitespace-nowrap">
-                    {ACTIONS[r.action] ?? r.action}
+                    <Badge
+                      tone={
+                        r.action === "approval.denied"
+                          ? "red"
+                          : r.action === "approval.approved"
+                            ? "emerald"
+                            : r.action === "secret.read" || r.action === "bypass.granted"
+                              ? "amber"
+                              : "slate"
+                      }
+                    >
+                      {ACTIONS[r.action] ?? r.action}
+                    </Badge>
                   </td>
                   <td className="px-3 py-2 text-slate-700">
                     {r.actor_name ?? "—"}

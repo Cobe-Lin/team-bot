@@ -2,32 +2,93 @@
  * @fileoverview GitHub-flavored Markdown rendering with app typography.
  *
  * Fenced ```openui-lang blocks in bot replies render as charts, tables and
- * metric cards (see src/openui); everything else is plain Markdown.
+ * metric cards (see src/openui); fenced code blocks get a compact language bar
+ * with one-click copy.
  */
-import {Children, isValidElement, lazy, Suspense, type ReactElement} from 'react';
+import {Children, isValidElement, lazy, Suspense, useEffect, useRef, useState, type ReactElement} from 'react';
 import ReactMarkdown from 'react-markdown';
 import type {Components, Options} from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
+import {copyText} from '../clipboard';
 import {OpenUISource} from '../openui/OpenUISource';
 import {FENCES} from '../openui/spec';
+import {Icon} from './icons';
 import {ImagePreview} from './ImagePreview';
 
 const OpenUIBlock = lazy(() => import('../openui/OpenUIBlock'));
 
 const FENCE = new RegExp(`(^|\\s)language-(${FENCES.join('|')})(\\s|$)`);
+const LANG_RE = /(?:^|\s)language-([^\s]+)/;
 
 /** Whether `text` holds a block that renders as OpenUI, so the reply can use the full width. */
 export function hasOpenUI(text: string): boolean {
   return FENCES.some((f) => text.includes('```' + f));
 }
 
+function codeChild(children: React.ReactNode): {className: string; text: string} | null {
+  const only = Children.toArray(children);
+  const code = only.length === 1 && isValidElement(only[0])
+    ? (only[0] as ReactElement<{className?: string; children?: unknown}>)
+    : null;
+  if (!code) return null;
+  return {
+    className: code.props.className ?? '',
+    text: String(code.props.children ?? '').replace(/\n$/, ''),
+  };
+}
+
 /** The OpenUI source of a `<pre>`'s code child, or null for ordinary code. */
 function openUISource(children: React.ReactNode): string | null {
-  const only = Children.toArray(children);
-  const code = only.length === 1 && isValidElement(only[0]) ? (only[0] as ReactElement<{className?: string; children?: unknown}>) : null;
-  if (!code || !FENCE.test(code.props.className ?? '')) return null;
-  return String(code.props.children ?? '').replace(/\n$/, '');
+  const info = codeChild(children);
+  if (!info || !FENCE.test(info.className)) return null;
+  return info.text;
+}
+
+/** Fenced code block with language badge and one-click copy button. */
+function CodeBlock({
+  language,
+  codeText,
+  children,
+  preProps,
+}: {
+  language: string | null;
+  codeText: string;
+  children: React.ReactNode;
+  preProps: React.HTMLAttributes<HTMLPreElement>;
+}) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  const copy = async () => {
+    if (!(await copyText(codeText))) return;
+    setCopied(true);
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setCopied(false), 1500);
+  };
+
+  return (
+    <div className="md-codeblock overflow-hidden rounded-xl border border-slate-200 bg-neutral-950 text-neutral-100">
+      <div className="flex items-center justify-between gap-2 border-b border-white/10 bg-neutral-900/90 px-3 py-1.5 text-[11px] text-neutral-400">
+        <span className="font-mono">{language ?? 'code'}</span>
+        <button
+          type="button"
+          onClick={() => void copy()}
+          aria-label={copied ? '已复制代码' : '复制代码'}
+          className={`inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 transition-colors hover:bg-white/10 hover:text-white ${
+            copied ? 'text-emerald-400' : ''
+          }`}
+        >
+          <Icon name={copied ? 'check' : 'copy'} size={12} />
+          <span>{copied ? '已复制' : '复制'}</span>
+        </button>
+      </div>
+      <pre {...preProps} className="overflow-x-auto p-3 text-[13px] leading-relaxed">
+        {children}
+      </pre>
+    </div>
+  );
 }
 
 function components(streaming: boolean): Components {
@@ -37,12 +98,23 @@ function components(streaming: boolean): Components {
       typeof src === 'string' && src ? <ImagePreview src={src} alt={alt ?? ''} className="max-h-80" /> : null,
     pre: ({children, node: _node, ...rest}) => {
       const source = openUISource(children);
-      if (source === null) return <pre {...rest}>{children}</pre>;
-      return (
-        <Suspense fallback={<OpenUISource source={source} />}>
-          <OpenUIBlock source={source} streaming={streaming} />
-        </Suspense>
-      );
+      if (source !== null) {
+        return (
+          <Suspense fallback={<OpenUISource source={source} />}>
+            <OpenUIBlock source={source} streaming={streaming} />
+          </Suspense>
+        );
+      }
+      const info = codeChild(children);
+      if (info) {
+        const lang = LANG_RE.exec(info.className)?.[1] ?? null;
+        return (
+          <CodeBlock language={lang} codeText={info.text} preProps={rest}>
+            {children}
+          </CodeBlock>
+        );
+      }
+      return <pre {...rest}>{children}</pre>;
     },
   };
 }

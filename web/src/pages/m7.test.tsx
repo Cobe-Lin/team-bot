@@ -156,3 +156,95 @@ test('group chat binds a repo and autocompletes mentions', async () => {
     expect(JSON.parse(String(call![1]!.body))).toEqual({repo_ids: [9], env_var_ids: [], env_groups: [], worktree: true});
   });
 });
+
+test('multi-bot group chat lets the user stop a specific bot or all bots', async () => {
+  const twoBotGroup = {
+    ...group,
+    members: [
+      ...group.members,
+      {id: 3, user_id: null, bot_id: 8, name: '后端老张', avatar_url: '/b.png', added_by: 1, repo_ids: [], env_var_ids: []},
+    ],
+    busy_bot_ids: [7, 8],
+    queued_bot_ids: [8],
+  };
+  const streamingMsg = {
+    id: 10,
+    chat_id: 4,
+    user_id: null,
+    bot_id: 7,
+    sender_name: '前端小王',
+    kind: 'text',
+    content: '正在分析…',
+    meta: {},
+    status: 'streaming',
+    created_at: '2026-11-07T00:00:00Z',
+  };
+  const interrupts: unknown[] = [];
+  mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/chats': () => [200, [twoBotGroup]],
+    'GET /api/chats/4': () => [200, twoBotGroup],
+    'GET /api/chats/4/messages?limit=50': () => [200, [streamingMsg]],
+    'POST /api/chats/4/read': () => [200, {}],
+    'POST /api/chats/4/interrupt': (body) => {
+      interrupts.push(body);
+      return [204, null];
+    },
+  });
+  renderAt('/chats/4');
+
+  // Composer Stop button opens a per-bot menu when multiple bots are active.
+  const stopBtn = await screen.findByRole('button', {name: '停止'});
+  expect(stopBtn).toHaveAttribute('aria-haspopup', 'menu');
+  await userEvent.click(stopBtn);
+
+  const menu = await screen.findByRole('menu', {name: '选择要停止的 Bot'});
+  expect(within(menu).getByText('正在工作…')).toBeInTheDocument();
+  expect(within(menu).getByText('排队中')).toBeInTheDocument();
+
+  // Clicking a single bot interrupts only that bot_id.
+  await userEvent.click(within(menu).getByRole('menuitem', {name: /后端老张/}));
+  await waitFor(() => expect(interrupts).toEqual([{bot_id: 8}]));
+  expect(screen.queryByRole('menu', {name: '选择要停止的 Bot'})).not.toBeInTheDocument();
+
+  // Re-open menu and choose "停止全部" to send empty body.
+  await userEvent.click(stopBtn);
+  const menu2 = await screen.findByRole('menu', {name: '选择要停止的 Bot'});
+  await userEvent.click(within(menu2).getByRole('menuitem', {name: /停止全部（2）/}));
+  await waitFor(() => expect(interrupts).toEqual([{bot_id: 8}, {}]));
+
+  // Inline stop button next to a streaming bot message also stops that specific bot.
+  await userEvent.click(screen.getByRole('button', {name: '停止 前端小王'}));
+  await waitFor(() => expect(interrupts).toEqual([{bot_id: 8}, {}, {bot_id: 7}]));
+});
+
+test('single-bot active in group chat stops directly without opening a menu', async () => {
+  const oneBusyGroup = {
+    ...group,
+    members: [
+      ...group.members,
+      {id: 3, user_id: null, bot_id: 8, name: '后端老张', avatar_url: '/b.png', added_by: 1, repo_ids: [], env_var_ids: []},
+    ],
+    busy_bot_ids: [7],
+    queued_bot_ids: [],
+  };
+  const interrupts: unknown[] = [];
+  mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/chats': () => [200, [oneBusyGroup]],
+    'GET /api/chats/4': () => [200, oneBusyGroup],
+    'GET /api/chats/4/messages?limit=50': () => [200, []],
+    'POST /api/chats/4/read': () => [200, {}],
+    'POST /api/chats/4/interrupt': (body) => {
+      interrupts.push(body);
+      return [204, null];
+    },
+  });
+  renderAt('/chats/4');
+
+  const stopBtn = await screen.findByRole('button', {name: '停止'});
+  expect(stopBtn).not.toHaveAttribute('aria-haspopup');
+  await userEvent.click(stopBtn);
+  await waitFor(() => expect(interrupts).toEqual([{bot_id: 7}]));
+  expect(screen.queryByRole('menu', {name: '选择要停止的 Bot'})).not.toBeInTheDocument();
+});

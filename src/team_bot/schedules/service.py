@@ -127,7 +127,7 @@ def extract_json(text: str) -> dict:
     raise ParseError("no JSON object in reply")
 
 
-async def parse_description(state, text: str, timezone: str) -> dict:
+async def parse_description(state, text: str, timezone: str, *, user_id: int | None = None) -> dict:
     """Asks the tool model to turn a description into cron, zone and instruction.
 
     Raises:
@@ -137,7 +137,7 @@ async def parse_description(state, text: str, timezone: str) -> dict:
         timezone=timezone, now=utcnow().astimezone(_zone(timezone)).isoformat(), text=text
     )
     try:
-        reply = await complete(state, prompt)
+        reply = await complete(state, prompt, user_id=user_id, source="schedule_parse")
     except OneShotError as exc:
         raise ParseError(str(exc)) from exc
     data = extract_json(reply)
