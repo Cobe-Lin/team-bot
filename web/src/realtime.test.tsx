@@ -19,6 +19,8 @@ class FakeSocket {
   static all: FakeSocket[] = [];
   readyState = 0;
   url: string;
+  hangOnClose = false;
+  sent: string[] = [];
   onopen?: () => void;
   onclose?: (e: {code: number}) => void;
   onmessage?: (e: {data: string}) => void;
@@ -26,12 +28,20 @@ class FakeSocket {
     this.url = url;
     FakeSocket.all.push(this);
   }
-  send() {}
+  send(data: string) {
+    this.sent.push(data);
+  }
   open() {
     this.readyState = 1;
     this.onopen?.();
   }
   close(code = 1006) {
+    if (this.hangOnClose) {
+      // Simulate a blackholed/half-open socket in Chrome: enters CLOSING (2)
+      // and waits 15-30s for TCP timeout before firing `onclose`.
+      this.readyState = 2;
+      return;
+    }
     this.readyState = 3;
     this.onclose?.({code});
   }
@@ -75,12 +85,20 @@ test('coming back online reconnects without waiting out the backoff', () => {
   expect(FakeSocket.all.length).toBe(before + 1);
 });
 
-test('a socket that stops answering pings is replaced', () => {
+test('a socket that stops answering pings is detached and replaced even if close() hangs', () => {
   render(<RealtimeProvider>x</RealtimeProvider>);
+  FakeSocket.all[0].hangOnClose = true;
   act(() => FakeSocket.all[0].open());
-  act(() => void vi.advanceTimersByTime(15_000 + 5_000));
-  expect(FakeSocket.all[0].readyState).toBe(3);
+  act(() => void vi.advanceTimersByTime(10_000 + 5_000));
+  // Even though the old socket stays stuck in CLOSING (2) without firing onclose,
+  // a fresh replacement socket opens 200ms later.
+  expect(FakeSocket.all[0].readyState).toBe(2);
   act(() => void vi.advanceTimersByTime(200));
+  expect(FakeSocket.all).toHaveLength(2);
+  // A belated onclose from the dead socket must not affect the new socket.
+  act(() => FakeSocket.all[1].open());
+  act(() => FakeSocket.all[0].onclose?.({code: 1006}));
+  expect(FakeSocket.all[1].readyState).toBe(1);
   expect(FakeSocket.all).toHaveLength(2);
 });
 
@@ -117,11 +135,12 @@ test('a handshake failure before open refreshes the token in the background', as
   expect(FakeSocket.all[1].url).toContain('token=t-recovered');
 });
 
-test('a stalled connecting handshake times out and retries', () => {
+test('a stalled connecting handshake detaches and retries even if close() hangs', () => {
   render(<RealtimeProvider>x</RealtimeProvider>);
-  act(() => void vi.advanceTimersByTime(8_000));
-  expect(FakeSocket.all[0].readyState).toBe(3);
-  act(() => void vi.advanceTimersByTime(1_000));
+  FakeSocket.all[0].hangOnClose = true;
+  act(() => void vi.advanceTimersByTime(5_000));
+  expect(FakeSocket.all[0].readyState).toBe(2);
+  act(() => void vi.advanceTimersByTime(500));
   expect(FakeSocket.all).toHaveLength(2);
 });
 
