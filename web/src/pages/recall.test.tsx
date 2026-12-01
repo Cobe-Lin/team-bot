@@ -88,5 +88,5 @@ test('recall your own message; recalled ones show a placeholder', async () => {
   // Recalling in the current session offers "重新编辑" which restores the text into the composer.
   const reedit = await screen.findByRole('button', {name: '重新编辑'});
   await userEvent.click(reedit);
-  expect(screen.getByRole('textbox', {name: '消息'})).toHaveValue('发错了');
+  expect(screen.getByRole('textbox', {name: '消息'})).toHaveTextContent('发错了');
 });

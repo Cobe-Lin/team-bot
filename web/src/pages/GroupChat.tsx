@@ -7,7 +7,6 @@ import type {FormEvent, ReactNode} from 'react';
 import {Link, useNavigate} from 'react-router';
 
 import {useAuth} from '../auth';
-import {loadDraft} from '../drafts';
 import {BypassButton} from '../components/Approvals';
 import {ContextControl} from '../components/ContextControl';
 import {MemoryButton} from '../components/MemoryPanel';
@@ -19,7 +18,7 @@ import {useApi} from '../hooks';
 import type {Bot, ChatDetail, ChatMember, ChatMessage, DirectoryUser, EnvVar, Project} from '../types';
 import {BotAvatar} from './BotsPage';
 import {ChatHeader, ChatsPage, Composer, InitialAvatar, MessageList, useChatStream} from './ChatsPage';
-import type {BusyBot, JumpToMessageFn} from './ChatsPage';
+import type {BusyBot, ComposerHandle, JumpToMessageFn} from './ChatsPage';
 
 /** Checkbox row used by the pickers below. */
 function CheckRow({checked, onChange, children}: {checked: boolean; onChange(v: boolean): void; children: ReactNode}) {
@@ -480,7 +479,7 @@ export function mentionQuery(text: string, caret: number): {query: string; start
 
 /** Group conversation: messages, members panel and mention-aware composer. */
 export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg: ChatMessage): ReactNode}) {
-  const {authed, user} = useAuth();
+  const {authed} = useAuth();
   const stream = useChatStream(chat.id, chat.busy_bot_ids, chat.queued_bot_ids);
   const avatars = useMemo(() => new Map(chat.members.filter((m) => m.bot_id).map((m) => [m.bot_id!, m.avatar_url])), [chat]);
   const busyBots: BusyBot[] = useMemo(
@@ -501,12 +500,12 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
   const [searching, setSearching] = useState(false);
   const jumpRef = useRef<JumpToMessageFn | null>(null);
   const searchQueryRef = useRef('');
-  const [text, setText] = useState(() => loadDraft(user?.id, chat.id).text);
   const [recalledTexts, setRecalledTexts] = useState<Record<number, string>>({});
-  const [caret, setCaret] = useState(0);
+  const [beforeCaret, setBeforeCaret] = useState('');
+  const [mentionDismissed, setMentionDismissed] = useState(false);
   const [quote, setQuote] = useState<ChatMessage | null>(null);
   const [active, setActive] = useState(0);
-  const area = useRef<HTMLTextAreaElement>(null);
+  const composerRef = useRef<ComposerHandle>(null);
 
   const handleRecalled = (updated: ChatMessage, originalContent: string) => {
     stream.upsert(updated);
@@ -515,18 +514,7 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
     }
   };
   const handleReedit = (content: string) => {
-    setText((cur) => {
-      const next = cur.trim() ? `${cur}\n${content}` : content;
-      setCaret(next.length);
-      return next;
-    });
-    requestAnimationFrame(() => {
-      const el = area.current;
-      if (!el) return;
-      el.focus();
-      const len = el.value.length;
-      el.setSelectionRange(len, len);
-    });
+    composerRef.current?.appendMarkdown(content);
   };
 
   const candidates: Candidate[] = useMemo(
@@ -541,34 +529,34 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
     ],
     [chat],
   );
-  const q = mentionQuery(text, caret);
+  const q = mentionDismissed ? null : mentionQuery(beforeCaret, beforeCaret.length);
   const matches = q ? candidates.filter((c) => c.label.toLowerCase().includes(q.query.toLowerCase())).slice(0, 8) : [];
 
   const pick = (c: Candidate) => {
     if (!q) return;
-    const next = `${text.slice(0, q.start)}@${c.insert} ${text.slice(caret)}`;
-    const pos = q.start + c.insert.length + 2;
-    setText(next);
-    setCaret(pos);
-    requestAnimationFrame(() => {
-      area.current?.focus();
-      area.current?.setSelectionRange(pos, pos);
-    });
+    composerRef.current?.replaceBeforeCaret(q.query.length + 1, `@${c.insert} `);
+    setMentionDismissed(false);
+    setActive(0);
   };
 
-  const syncCaret = () => setCaret(area.current?.selectionStart ?? text.length);
-  const onKeyDownCapture = (e: React.KeyboardEvent) => {
-    if (!matches.length) return;
+  const interceptKeyDown = (e: globalThis.KeyboardEvent): boolean => {
+    if (!matches.length) return false;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       setActive((i) => (i + (e.key === 'ArrowDown' ? 1 : matches.length - 1)) % matches.length);
-    } else if ((e.key === 'Enter' || e.key === 'Tab') && !e.nativeEvent.isComposing) {
-      e.preventDefault();
-      e.stopPropagation();
-      pick(matches[Math.min(active, matches.length - 1)]);
-    } else if (e.key === 'Escape') {
-      setCaret(-1);
+      return true;
     }
+    if ((e.key === 'Enter' || e.key === 'Tab') && !e.isComposing) {
+      e.preventDefault();
+      pick(matches[Math.min(active, matches.length - 1)]);
+      return true;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      setMentionDismissed(true);
+      return true;
+    }
+    return false;
   };
 
   return (
@@ -647,7 +635,7 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
             onClose={() => setSearching(false)}
           />
         )}
-        <div className="relative" onKeyDownCapture={onKeyDownCapture} onKeyUp={syncCaret} onClick={syncCaret}>
+        <div className="relative">
           {matches.length > 0 && (
             <ul role="listbox" aria-label="提及成员" className="absolute bottom-full left-3 z-10 mb-1 w-64 overflow-hidden rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
               {matches.map((c, i) => (
@@ -673,15 +661,15 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
             onSent={stream.upsert}
             onStop={stopBot}
             placeholder="@ 提及 bot 让它开始工作；Enter 发送"
-            inputRef={area}
+            composerRef={composerRef}
             quote={quote}
             onQuoteClear={() => setQuote(null)}
-            value={text}
-            onChange={(v) => {
-              setText(v);
+            onBeforeCaretChange={(before) => {
+              setBeforeCaret(before);
+              setMentionDismissed(false);
               setActive(0);
-              requestAnimationFrame(syncCaret);
             }}
+            interceptKeyDown={interceptKeyDown}
           />
         </div>
       </div>

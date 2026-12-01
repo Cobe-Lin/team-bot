@@ -2,15 +2,19 @@
  * @fileoverview Chats: conversation list plus the active conversation, with
  * streaming bot replies, tool activity, attachments and interrupts.
  */
-import {createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
-import type {ClipboardEvent, DragEvent, KeyboardEvent, MutableRefObject, ReactNode} from 'react';
+import {createContext, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import type {ClipboardEvent, DragEvent, FormEvent, MutableRefObject, ReactNode} from 'react';
 import {Link, useNavigate, useParams} from 'react-router';
+import {EditorContent, useEditor, useEditorState} from '@tiptap/react';
+import type {Editor} from '@tiptap/react';
 
 import {useAuth} from '../auth';
 import {copyText} from '../clipboard';
 import {loadDraft, saveDraft} from '../drafts';
 import {BypassButton, MessageCard} from '../components/Approvals';
 import {BrandMark} from '../components/BrandMark';
+import {createComposerExtensions, type ChatKeymapCallbacks} from '../components/composerExtensions';
+import {docToMarkdown, markdownToEditorHtml} from '../components/composerMarkdown';
 import {ContextControl} from '../components/ContextControl';
 import {DownloadButton} from '../components/DownloadButton';
 import {MemoryButton} from '../components/MemoryPanel';
@@ -665,99 +669,11 @@ export function namePasted(file: File): File {
   return new File([file], `pasted-${stamp}-${suffix}.${ext}`, {type: file.type});
 }
 
-/** Returns true when `caret` lies inside an unclosed ``` fenced code block. */
-export function isInsideOpenFence(text: string, caret: number): boolean {
-  let fences = 0;
-  for (const line of text.slice(0, caret).split('\n')) {
-    if (/^\s*```/.test(line)) fences += 1;
-  }
-  return fences % 2 === 1;
-}
-
-/** Wraps (or unwraps) the selection in Markdown delimiters. */
-function applyWrap(
-  text: string,
-  start: number,
-  end: number,
-  before: string,
-  after: string,
-  placeholder: string,
-): {text: string; selStart: number; selEnd: number} {
-  const selected = text.slice(start, end);
-  if (
-    start >= before.length &&
-    text.slice(start - before.length, start) === before &&
-    text.slice(end, end + after.length) === after
-  ) {
-    const next = text.slice(0, start - before.length) + selected + text.slice(end + after.length);
-    return {text: next, selStart: start - before.length, selEnd: end - before.length};
-  }
-  const inner = selected || placeholder;
-  const next = text.slice(0, start) + before + inner + after + text.slice(end);
-  return {
-    text: next,
-    selStart: start + before.length,
-    selEnd: start + before.length + inner.length,
-  };
-}
-
-/** Prefixes every line touched by `[start, end]` with a Markdown line marker (`- `, `> `). */
-function applyLinePrefix(
-  text: string,
-  start: number,
-  end: number,
-  prefix: string,
-): {text: string; selStart: number; selEnd: number} {
-  const lineStart = text.lastIndexOf('\n', start - 1) + 1;
-  const lineEndIdx = text.indexOf('\n', end);
-  const blockEnd = lineEndIdx === -1 ? text.length : lineEndIdx;
-  const lines = text.slice(lineStart, blockEnd).split('\n');
-  const prefixed = lines.map((line) => (line.startsWith(prefix) ? line.slice(prefix.length) : `${prefix}${line}`));
-  const replacement = prefixed.join('\n');
-  const next = text.slice(0, lineStart) + replacement + text.slice(blockEnd);
-  return {
-    text: next,
-    selStart: start === end ? lineStart + replacement.length : lineStart,
-    selEnd: lineStart + replacement.length,
-  };
-}
-
-/** Inserts or wraps selection in a fenced Markdown code block. */
-function applyCodeBlock(
-  text: string,
-  start: number,
-  end: number,
-): {text: string; selStart: number; selEnd: number} {
-  const selected = text.slice(start, end);
-  const lead = start > 0 && text[start - 1] !== '\n' ? '\n' : '';
-  const trail = end < text.length && text[end] !== '\n' ? '\n' : '';
-  const open = `${lead}\`\`\`\n`;
-  const close = `\n\`\`\`${trail}`;
-  const body = selected || '';
-  const next = text.slice(0, start) + open + body + close + text.slice(end);
-  const pos = start + open.length;
-  return {text: next, selStart: pos, selEnd: pos + body.length};
-}
-
-/** Continues `- `, `* `, `1. `, or `> ` markers on Shift+Enter, or clears an empty marker line. */
-function continueListOnNewline(text: string, start: number, end: number): {text: string; caret: number} | null {
-  if (start !== end) return null;
-  const lineStart = text.lastIndexOf('\n', start - 1) + 1;
-  const lineBefore = text.slice(lineStart, start);
-  const m = /^(\s*)(?:([-*+]) |(\d+)\. |(>) )(.*)$/.exec(lineBefore);
-  if (!m) return null;
-  const [, indent, bullet, num, quoteMark, rest] = m;
-  if (!rest.trim() && text.slice(start).split('\n', 1)[0].trim() === '') {
-    // Pressing Shift+Enter on an empty list/quote line exits the list cleanly.
-    const next = text.slice(0, lineStart) + text.slice(start);
-    return {text: next, caret: lineStart};
-  }
-  const nextMarker = num ? `${Number(num) + 1}. ` : bullet ? `${bullet} ` : `${quoteMark} `;
-  const insert = `\n${indent}${nextMarker}`;
-  return {
-    text: text.slice(0, start) + insert + text.slice(end),
-    caret: start + insert.length,
-  };
+/** Imperative handle exposed by {@link Composer} for focus, recall re-edit and @-mention insertion. */
+export interface ComposerHandle {
+  focus(toEnd?: boolean): void;
+  replaceBeforeCaret(deleteChars: number, insertText: string): void;
+  appendMarkdown(markdown: string): void;
 }
 
 /** An active (running or queued) bot that can be stopped individually. */
@@ -768,7 +684,14 @@ export interface BusyBot {
   queued?: boolean;
 }
 
-/** Message input with attachments, Markdown formatting/preview, Enter-to-send and per-bot stop. */
+/** Extracts text in the current block immediately preceding a collapsed caret. */
+function getTextBeforeCaret(editor: Editor): string {
+  const {$from, empty} = editor.state.selection;
+  if (!empty) return '';
+  return $from.parent.textBetween(0, $from.parentOffset, '\n', '\0');
+}
+
+/** WYSIWYG inline Markdown message input with attachments, Enter-to-send and per-bot stop. */
 export function Composer({
   chatId,
   busy,
@@ -777,9 +700,9 @@ export function Composer({
   onStop,
   placeholder = '输入消息，支持 Markdown；Enter 发送，Shift+Enter 换行',
   mentions = [],
-  inputRef,
-  value: controlled,
-  onChange,
+  composerRef,
+  onBeforeCaretChange,
+  interceptKeyDown,
   quote = null,
   onQuoteClear,
 }: {
@@ -791,106 +714,40 @@ export function Composer({
   onStop(botId?: number): void;
   placeholder?: string;
   mentions?: number[];
-  inputRef?: React.RefObject<HTMLTextAreaElement | null>;
-  value?: string;
-  onChange?(v: string): void;
+  composerRef?: React.RefObject<ComposerHandle | null>;
+  /** Fires whenever the text before the caret changes (used for @-mention matching). */
+  onBeforeCaretChange?(beforeCaret: string): void;
+  /** Optional keydown hook that runs before ProseMirror handles the key; return true to consume. */
+  interceptKeyDown?(e: globalThis.KeyboardEvent): boolean;
   /** Message being quoted by the next send. */
   quote?: ChatMessage | null;
   onQuoteClear?(): void;
 }) {
   const {authed, user} = useAuth();
   const [initial] = useState(() => loadDraft(user?.id, chatId));
-  const [own, setOwn] = useState(initial.text);
-  const text = controlled ?? own;
-  const setText = onChange ?? setOwn;
+  const [text, setText] = useState(initial.text);
   const [files, setFiles] = useState<Pending[]>(initial.files);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [stopMenuOpen, setStopMenuOpen] = useState(false);
   const [mdOpen, setMdOpen] = useState(false);
-  const [preview, setPreview] = useState(false);
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [linkUrl, setLinkUrl] = useState('');
+  const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
-  const localRef = useRef<HTMLTextAreaElement>(null);
   const stopWrapRef = useRef<HTMLDivElement>(null);
-  const area = inputRef ?? localRef;
+  const linkWrapRef = useRef<HTMLDivElement>(null);
+  const linkInputRef = useRef<HTMLInputElement>(null);
   const multiBusy = (busyBots?.length ?? 0) > 1;
   const showStopMenu = stopMenuOpen && multiBusy;
-  const showPreview = mdOpen && preview;
 
-  useEffect(() => {
-    if (!showStopMenu) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (stopWrapRef.current && !stopWrapRef.current.contains(e.target as Node)) {
-        setStopMenuOpen(false);
-      }
-    };
-    const onKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') setStopMenuOpen(false);
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [showStopMenu]);
-
-  // Keep the unsent message so leaving the chat does not lose it.
-  useEffect(() => {
-    saveDraft(user?.id, chatId, {text, files});
-  }, [user?.id, chatId, text, files]);
-
-  // Picking a message to quote moves the cursor to the input.
-  useEffect(() => {
-    if (quote) {
-      setPreview(false);
-      area.current?.focus();
-    }
-  }, [quote, area]);
-
-  // External text insertions (e.g. clicking "重新编辑" on a recalled message) exit preview mode.
-  const prevTextRef = useRef(text);
-  useEffect(() => {
-    if (prevTextRef.current !== text) {
-      prevTextRef.current = text;
-      if (preview) {
-        setPreview(false);
-        requestAnimationFrame(() => {
-          const el = area.current;
-          if (!el) return;
-          el.focus();
-          const len = el.value.length;
-          el.setSelectionRange(len, len);
-        });
-      }
-    }
-  }, [text, preview, area]);
-
-  useLayoutEffect(() => {
-    const el = area.current;
-    if (!el || showPreview) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 260)}px`;
-  }, [text, area, showPreview, mdOpen]);
-
-  const applyFormat = (
-    fn: (src: string, start: number, end: number) => {text: string; selStart: number; selEnd: number},
-  ) => {
-    setPreview(false);
-    const el = area.current;
-    const start = el?.selectionStart ?? text.length;
-    const end = el?.selectionEnd ?? text.length;
-    const res = fn(text, start, end);
-    setText(res.text);
-    requestAnimationFrame(() => {
-      const target = area.current;
-      if (!target) return;
-      target.focus();
-      target.setSelectionRange(res.selStart, res.selEnd);
-    });
-  };
-
-  const [dragging, setDragging] = useState(false);
+  // Refs kept current on every render so stable Tiptap callbacks never close over stale state.
+  const placeholderRef = useRef(placeholder);
+  placeholderRef.current = placeholder;
+  const onBeforeCaretRef = useRef(onBeforeCaretChange);
+  onBeforeCaretRef.current = onBeforeCaretChange;
+  const interceptKeyRef = useRef(interceptKeyDown);
+  interceptKeyRef.current = interceptKeyDown;
 
   const upload = async (list: FileList | File[] | null) => {
     if (!list?.length) return;
@@ -911,31 +768,196 @@ export function Composer({
     }
   };
 
+  const sendRef = useRef<() => void>(() => {});
+  const escapeRef = useRef<() => void>(() => {});
+  const callbacksRef = useRef<ChatKeymapCallbacks>({
+    onSend: () => sendRef.current(),
+    onEscape: () => escapeRef.current(),
+  });
+
+  const extensions = useMemo(() => createComposerExtensions(placeholderRef, callbacksRef), []);
+
+  const editor = useEditor({
+    extensions,
+    content: markdownToEditorHtml(initial.text),
+    editorProps: {
+      attributes: {
+        role: 'textbox',
+        'aria-label': '消息',
+        'aria-multiline': 'true',
+      },
+      handleKeyDown: (_view, event) => {
+        if (event.isComposing) return false;
+        if (interceptKeyRef.current?.(event)) return true;
+        return false;
+      },
+    },
+    onUpdate: ({editor: ed}) => {
+      const md = docToMarkdown(ed.state.doc);
+      setText(md);
+      onBeforeCaretRef.current?.(getTextBeforeCaret(ed));
+    },
+    onSelectionUpdate: ({editor: ed}) => {
+      onBeforeCaretRef.current?.(getTextBeforeCaret(ed));
+    },
+  });
+
+  const fmt = useEditorState({
+    editor,
+    selector: ({editor: ed}) => {
+      if (!ed) {
+        return {
+          bold: false,
+          italic: false,
+          code: false,
+          codeBlock: false,
+          bulletList: false,
+          orderedList: false,
+          blockquote: false,
+          link: false,
+          multiBlock: false,
+        };
+      }
+      const doc = ed.state.doc;
+      let nonEmpty = 0;
+      doc.forEach((child) => {
+        if (child.type.name !== 'paragraph' || child.childCount > 0) nonEmpty += 1;
+      });
+      const first = doc.firstChild;
+      const multiBlock = nonEmpty > 1 || (first !== null && (first.type.name === 'codeBlock' || (first.type.name === 'bulletList' && first.childCount > 1) || (first.type.name === 'orderedList' && first.childCount > 1)));
+      return {
+        bold: ed.isActive('bold'),
+        italic: ed.isActive('italic'),
+        code: ed.isActive('code'),
+        codeBlock: ed.isActive('codeBlock'),
+        bulletList: ed.isActive('bulletList'),
+        orderedList: ed.isActive('orderedList'),
+        blockquote: ed.isActive('blockquote'),
+        link: ed.isActive('link'),
+        multiBlock,
+      };
+    },
+  });
+
+  useImperativeHandle(
+    composerRef,
+    () => ({
+      focus(toEnd = false) {
+        if (!editor || editor.isDestroyed) return;
+        editor.view.dom.focus();
+        editor.commands.focus(toEnd ? 'end' : undefined);
+      },
+      replaceBeforeCaret(deleteChars: number, insertText: string) {
+        if (!editor || editor.isDestroyed) return;
+        const {$from} = editor.state.selection;
+        const from = Math.max($from.start(), $from.pos - deleteChars);
+        editor.chain().focus().deleteRange({from, to: $from.pos}).insertContent(insertText).run();
+      },
+      appendMarkdown(markdown: string) {
+        if (!editor || editor.isDestroyed) return;
+        const cur = docToMarkdown(editor.state.doc);
+        const next = cur.trim() ? `${cur}\n${markdown}` : markdown;
+        editor.commands.setContent(markdownToEditorHtml(next), {emitUpdate: true});
+        editor.commands.focus('end');
+      },
+    }),
+    [editor],
+  );
+
+  // Keep the unsent message so leaving the chat does not lose it.
+  useEffect(() => {
+    saveDraft(user?.id, chatId, {text, files});
+  }, [user?.id, chatId, text, files]);
+
+  // Picking a message to quote moves the cursor to the input.
+  useEffect(() => {
+    if (quote && editor && !editor.isDestroyed) {
+      editor.view.dom.focus();
+      editor.commands.focus();
+    }
+  }, [quote, editor]);
+
+  useEffect(() => {
+    if (!showStopMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (stopWrapRef.current && !stopWrapRef.current.contains(e.target as Node)) {
+        setStopMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') setStopMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showStopMenu]);
+
+  useEffect(() => {
+    if (!linkOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (linkWrapRef.current && !linkWrapRef.current.contains(e.target as Node)) {
+        setLinkOpen(false);
+      }
+    };
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLinkOpen(false);
+        editor?.commands.focus();
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [linkOpen, editor]);
+
   const send = async () => {
-    if ((!text.trim() && files.length === 0) || uploading) return;
+    if (editor && !editor.isDestroyed) {
+      (editor.view as unknown as {domObserver?: {flush(): void}}).domObserver?.flush();
+    }
+    const content = editor && !editor.isDestroyed ? docToMarkdown(editor.state.doc) : text;
+    if ((!content.trim() && files.length === 0) || uploading) return;
     setError(null);
     try {
       const msg = await authed<ChatMessage>(`/api/chats/${chatId}/messages`, {
-        body: {content: text, attachment_ids: files.map((f) => f.id), mentions, ...(quote ? {quote_id: quote.id} : {})},
+        body: {content, attachment_ids: files.map((f) => f.id), mentions, ...(quote ? {quote_id: quote.id} : {})},
       });
+      if (editor && !editor.isDestroyed) editor.commands.clearContent(false);
       setText('');
       setFiles([]);
-      setPreview(false);
+      setLinkOpen(false);
+      onBeforeCaretChange?.('');
       onQuoteClear?.();
       onSent(msg);
     } catch (e) {
       setError((e as Error).message);
     }
   };
+  sendRef.current = () => {
+    void send();
+  };
+  escapeRef.current = () => {
+    if (linkOpen) {
+      setLinkOpen(false);
+    } else if (quote) {
+      onQuoteClear?.();
+    }
+  };
 
-  // Pasted screenshots and files copied in the file manager become
-  // attachments. Clipboards from Word, Excel or a web page also carry a
-  // picture of the selection next to its HTML; those paste as text.
-  const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+  // Pasted screenshots and files copied in the file manager become attachments.
+  // Clipboards from Word, Excel or a web page carry a picture next to HTML; those paste as text.
+  const onPasteCapture = (e: ClipboardEvent<HTMLDivElement>) => {
     const data = e.clipboardData;
+    if (!data) return;
     const pasted = Array.from(data.files);
     if (!pasted.length || data.types.includes('text/html')) return;
     e.preventDefault();
+    e.stopPropagation();
     void upload(pasted.map(namePasted));
   };
 
@@ -956,66 +978,67 @@ export function Composer({
     void upload(e.dataTransfer.files);
   };
 
-  const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing) return;
-    if (e.key === 'Escape' && quote) {
-      onQuoteClear?.();
-      return;
-    }
-    if ((e.metaKey || e.ctrlKey) && !e.altKey) {
-      const key = e.key.toLowerCase();
-      if (key === 'b') {
-        e.preventDefault();
-        applyFormat((s, a, b) => applyWrap(s, a, b, '**', '**', '加粗文本'));
-        return;
-      }
-      if (key === 'i') {
-        e.preventDefault();
-        applyFormat((s, a, b) => applyWrap(s, a, b, '*', '*', '斜体文本'));
-        return;
-      }
-      if (key === 'e') {
-        e.preventDefault();
-        applyFormat((s, a, b) => applyWrap(s, a, b, '`', '`', 'code'));
-        return;
-      }
-    }
-    if (e.key === 'Enter' && e.shiftKey) {
-      const start = e.currentTarget.selectionStart ?? text.length;
-      const end = e.currentTarget.selectionEnd ?? text.length;
-      const cont = continueListOnNewline(text, start, end);
-      if (cont) {
-        e.preventDefault();
-        setText(cont.text);
-        requestAnimationFrame(() => {
-          const el = area.current;
-          if (!el) return;
-          el.focus();
-          el.setSelectionRange(cont.caret, cont.caret);
-        });
-      }
-      return;
-    }
-    if (e.key === 'Enter' && !e.shiftKey) {
-      const caret = e.currentTarget.selectionStart ?? text.length;
-      if (isInsideOpenFence(text, caret)) return;
-      e.preventDefault();
-      void send();
-    }
+  const openLinkPopover = () => {
+    if (!editor) return;
+    const current = String(editor.getAttributes('link').href ?? '');
+    setLinkUrl(current || 'https://');
+    setLinkOpen((v) => !v);
+    requestAnimationFrame(() => {
+      linkInputRef.current?.focus();
+      linkInputRef.current?.select();
+    });
   };
 
-  const cardMode = mdOpen || Boolean(quote) || files.length > 0;
+  const applyLink = (e: FormEvent) => {
+    e.preventDefault();
+    if (!editor) return;
+    const raw = linkUrl.trim();
+    if (!raw) {
+      editor.chain().focus().extendMarkRange('link').unsetLink().run();
+      setLinkOpen(false);
+      return;
+    }
+    const href = /^https?:\/\/|^mailto:/i.test(raw) ? raw : `https://${raw}`;
+    if (editor.state.selection.empty && !editor.isActive('link')) {
+      editor
+        .chain()
+        .focus()
+        .insertContent({type: 'text', text: href, marks: [{type: 'link', attrs: {href}}]})
+        .run();
+    } else {
+      editor.chain().focus().extendMarkRange('link').setLink({href}).run();
+    }
+    setLinkOpen(false);
+  };
+
+  const removeLink = () => {
+    editor?.chain().focus().extendMarkRange('link').unsetLink().run();
+    setLinkOpen(false);
+  };
+
+  const cardMode = mdOpen || Boolean(quote) || files.length > 0 || fmt.multiBlock;
   const toggleMd = () => {
     setMdOpen((v) => {
-      if (v) setPreview(false);
+      if (v) setLinkOpen(false);
       return !v;
     });
-    requestAnimationFrame(() => area.current?.focus());
+    requestAnimationFrame(() => {
+      if (editor && !editor.isDestroyed) editor.commands.focus();
+    });
   };
 
-  const fmtBtnClass = `flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 ${
-    showPreview ? 'opacity-50 hover:opacity-100' : ''
-  }`;
+  const runCmd = (fn: (ed: Editor) => void) => {
+    if (!editor || editor.isDestroyed) return;
+    editor.view.dom.focus();
+    fn(editor);
+  };
+
+  const fmtBtn = (active: boolean) =>
+    `flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg transition-colors ${
+      active
+        ? 'bg-slate-100 text-slate-900'
+        : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'
+    }`;
 
   const stopControl = busy && (
     <div ref={stopWrapRef} className="relative shrink-0">
@@ -1201,32 +1224,17 @@ export function Composer({
               <Icon name="plus" size={18} />
             </button>
           )}
-          {showPreview ? (
-            <div
-              data-testid="composer-preview"
-              className="max-h-[260px] min-h-[68px] w-full overflow-y-auto rounded-xl bg-slate-50 px-3 py-2 text-slate-900"
-            >
-              {text.trim() ? (
-                <Markdown preserveBreaks>{text}</Markdown>
-              ) : (
-                <p className="text-sm text-slate-400">暂无内容，点击「编辑」输入 Markdown</p>
-              )}
-            </div>
-          ) : (
-            <textarea
-              ref={area}
-              rows={mdOpen ? 2 : 1}
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={onKey}
-              onPaste={onPaste}
-              placeholder={placeholder}
-              aria-label="消息"
-              className={`max-h-[260px] resize-none bg-transparent text-base leading-6 text-slate-900 outline-none placeholder:text-slate-500/75 sm:text-[15px] ${
-                mdOpen ? 'min-h-[68px] w-full px-0.5 py-0.5' : 'min-h-[36px] flex-1 px-1 py-1.5'
-              }`}
-            />
-          )}
+          <div
+            onPasteCapture={onPasteCapture}
+            onClick={(e) => {
+              if (e.target === e.currentTarget && editor && !editor.isDestroyed) editor.commands.focus('end');
+            }}
+            className={`composer-pm max-h-[260px] overflow-y-auto text-base text-slate-900 sm:text-[15px] ${
+              mdOpen ? 'min-h-[60px] w-full px-0.5 py-0.5' : 'min-h-[36px] min-w-0 flex-1 px-1 py-1.5'
+            }`}
+          >
+            <EditorContent editor={editor} />
+          </div>
           {mdOpen ? (
             <div className="mt-2 flex items-center gap-1 border-t border-slate-100 pt-2">
               <button
@@ -1243,107 +1251,139 @@ export function Composer({
               <div
                 role="toolbar"
                 aria-label="Markdown 格式工具栏"
-                className="flex min-w-0 items-center gap-0 overflow-x-auto sm:gap-0.5"
+                className="flex min-w-0 items-center gap-0 sm:gap-0.5"
               >
                 <button
                   type="button"
                   aria-label="加粗"
+                  aria-pressed={fmt.bold}
                   title="加粗（⌘B）"
                   onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => applyFormat((s, a, b) => applyWrap(s, a, b, '**', '**', '加粗文本'))}
-                  className={fmtBtnClass}
+                  onClick={() => runCmd((ed) => ed.chain().focus().toggleBold().run())}
+                  className={fmtBtn(fmt.bold)}
                 >
                   <Icon name="bold" size={14} strokeWidth={2.2} />
                 </button>
                 <button
                   type="button"
                   aria-label="斜体"
+                  aria-pressed={fmt.italic}
                   title="斜体（⌘I）"
                   onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => applyFormat((s, a, b) => applyWrap(s, a, b, '*', '*', '斜体文本'))}
-                  className={fmtBtnClass}
+                  onClick={() => runCmd((ed) => ed.chain().focus().toggleItalic().run())}
+                  className={fmtBtn(fmt.italic)}
                 >
                   <Icon name="italic" size={14} />
                 </button>
                 <button
                   type="button"
                   aria-label="行内代码"
+                  aria-pressed={fmt.code}
                   title="行内代码（⌘E）"
                   onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => applyFormat((s, a, b) => applyWrap(s, a, b, '`', '`', 'code'))}
-                  className={fmtBtnClass}
+                  onClick={() => runCmd((ed) => ed.chain().focus().toggleCode().run())}
+                  className={fmtBtn(fmt.code)}
                 >
                   <Icon name="code" size={15} />
                 </button>
                 <button
                   type="button"
                   aria-label="代码块"
-                  title="代码块"
+                  aria-pressed={fmt.codeBlock}
+                  title="代码块（输入 ``` 加空格或回车）"
                   onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => applyFormat(applyCodeBlock)}
-                  className={fmtBtnClass}
+                  onClick={() => runCmd((ed) => ed.chain().focus().toggleCodeBlock().run())}
+                  className={fmtBtn(fmt.codeBlock)}
                 >
                   <Icon name="terminal" size={14} />
                 </button>
                 <button
                   type="button"
                   aria-label="无序列表"
-                  title="无序列表"
+                  aria-pressed={fmt.bulletList}
+                  title="无序列表（行首输入 - 加空格）"
                   onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => applyFormat((s, a, b) => applyLinePrefix(s, a, b, '- '))}
-                  className={fmtBtnClass}
+                  onClick={() => runCmd((ed) => ed.chain().focus().toggleBulletList().run())}
+                  className={fmtBtn(fmt.bulletList)}
                 >
                   <Icon name="list" size={15} />
                 </button>
                 <button
                   type="button"
-                  aria-label="引用块"
-                  title="引用块"
+                  aria-label="有序列表"
+                  aria-pressed={fmt.orderedList}
+                  title="有序列表（行首输入 1. 加空格）"
                   onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => applyFormat((s, a, b) => applyLinePrefix(s, a, b, '> '))}
-                  className={fmtBtnClass}
+                  onClick={() => runCmd((ed) => ed.chain().focus().toggleOrderedList().run())}
+                  className={fmtBtn(fmt.orderedList)}
+                >
+                  <Icon name="listOrdered" size={15} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="引用块"
+                  aria-pressed={fmt.blockquote}
+                  title="引用块（行首输入 > 加空格）"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => runCmd((ed) => ed.chain().focus().toggleBlockquote().run())}
+                  className={fmtBtn(fmt.blockquote)}
                 >
                   <Icon name="textQuote" size={14} />
                 </button>
-                <button
-                  type="button"
-                  aria-label="插入链接"
-                  title="插入链接"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => applyFormat((s, a, b) => applyWrap(s, a, b, '[', '](https://)', '链接文字'))}
-                  className={fmtBtnClass}
-                >
-                  <Icon name="link" size={14} />
-                </button>
+                <div ref={linkWrapRef} className="relative">
+                  <button
+                    type="button"
+                    aria-label="插入链接"
+                    aria-pressed={fmt.link}
+                    aria-expanded={linkOpen}
+                    title="插入链接"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={openLinkPopover}
+                    className={fmtBtn(fmt.link || linkOpen)}
+                  >
+                    <Icon name="link" size={14} />
+                  </button>
+                  {linkOpen && (
+                    <form
+                      onSubmit={applyLink}
+                      className="absolute bottom-full left-0 z-20 mb-2 flex w-64 items-center gap-1 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"
+                    >
+                      <input
+                        ref={linkInputRef}
+                        type="url"
+                        value={linkUrl}
+                        onChange={(e) => setLinkUrl(e.target.value)}
+                        placeholder="https://example.com"
+                        aria-label="链接地址"
+                        className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-900 outline-none focus:border-slate-400"
+                      />
+                      <button
+                        type="submit"
+                        className="shrink-0 cursor-pointer rounded-lg bg-slate-900 px-2 py-1 text-xs font-medium text-white hover:bg-slate-700"
+                      >
+                        应用
+                      </button>
+                      {fmt.link && (
+                        <button
+                          type="button"
+                          onClick={removeLink}
+                          aria-label="移除链接"
+                          className="shrink-0 cursor-pointer rounded-lg px-1.5 py-1 text-xs text-slate-500 hover:bg-slate-100 hover:text-red-600"
+                        >
+                          移除
+                        </button>
+                      )}
+                    </form>
+                  )}
+                </div>
               </div>
               <div className="ml-auto flex shrink-0 items-center gap-1">
-                <button
-                  type="button"
-                  aria-label={showPreview ? '编辑' : '预览'}
-                  aria-pressed={showPreview}
-                  title={showPreview ? '返回编辑' : '预览 Markdown'}
-                  onClick={() => {
-                    if (showPreview) {
-                      setPreview(false);
-                      requestAnimationFrame(() => area.current?.focus());
-                    } else {
-                      setPreview(true);
-                    }
-                  }}
-                  className={`inline-flex size-7 cursor-pointer items-center justify-center gap-1 rounded-lg text-xs font-medium transition-colors sm:w-auto sm:px-2 ${
-                    showPreview
-                      ? 'bg-slate-100 text-slate-900 hover:bg-slate-200'
-                      : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'
-                  }`}
-                >
-                  <Icon name={showPreview ? 'edit' : 'eye'} size={13} />
-                  <span className="hidden sm:inline">{showPreview ? '编辑' : '预览'}</span>
-                </button>
                 <button
                   type="button"
                   aria-label="Markdown 格式"
                   aria-pressed={true}
                   title="收起格式栏"
+                  onMouseDown={(e) => e.preventDefault()}
                   onClick={toggleMd}
                   className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-slate-100 text-slate-900 transition-colors hover:bg-slate-200"
                 >
@@ -1361,7 +1401,8 @@ export function Composer({
                 type="button"
                 aria-label="Markdown 格式"
                 aria-pressed={false}
-                title="展开格式栏与预览"
+                title="展开格式栏"
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={toggleMd}
                 className="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900"
               >
@@ -1914,9 +1955,8 @@ function DmView({chat}: {chat: ChatDetail}) {
   const [confirm, setConfirm] = useState(false);
   const [quote, setQuote] = useState<ChatMessage | null>(null);
   const [searching, setSearching] = useState(false);
-  const [text, setText] = useState(() => loadDraft(user?.id, chat.id).text);
   const [recalledTexts, setRecalledTexts] = useState<Record<number, string>>({});
-  const area = useRef<HTMLTextAreaElement>(null);
+  const composerRef = useRef<ComposerHandle>(null);
   const jumpRef = useRef<JumpToMessageFn | null>(null);
   const searchQueryRef = useRef('');
 
@@ -1927,14 +1967,7 @@ function DmView({chat}: {chat: ChatDetail}) {
     }
   };
   const handleReedit = (content: string) => {
-    setText((cur) => (cur.trim() ? `${cur}\n${content}` : content));
-    requestAnimationFrame(() => {
-      const el = area.current;
-      if (!el) return;
-      el.focus();
-      const len = el.value.length;
-      el.setSelectionRange(len, len);
-    });
+    composerRef.current?.appendMarkdown(content);
   };
 
   const remove = async () => {
@@ -2009,9 +2042,7 @@ function DmView({chat}: {chat: ChatDetail}) {
         onStop={() => authed(`/api/chats/${chat.id}/interrupt`, {body: {}}).catch(() => undefined)}
         quote={quote}
         onQuoteClear={() => setQuote(null)}
-        inputRef={area}
-        value={text}
-        onChange={setText}
+        composerRef={composerRef}
       />
       <Modal open={confirm} title="删除会话" onClose={() => setConfirm(false)}>
         <p className="text-sm text-slate-600">删除后聊天记录无法恢复。</p>

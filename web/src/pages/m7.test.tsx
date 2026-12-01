@@ -140,7 +140,7 @@ test('group chat binds a repo and autocompletes mentions', async () => {
   await userEvent.type(box, '@前端');
   const option = await screen.findByRole('option', {name: /前端小王/});
   await userEvent.click(within(option).getByRole('button'));
-  expect(box).toHaveValue('@前端小王 ');
+  expect(box).toHaveTextContent('@前端小王');
 
   await userEvent.click(screen.getByRole('button', {name: '成员'}));
   await userEvent.click((await screen.findAllByRole('button', {name: '配置 前端小王'}))[0]);

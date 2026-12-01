@@ -123,8 +123,8 @@ test('unsent text survives leaving the chat and clears once sent', async () => {
 
   renderAt('/chats/3');
   const box = await screen.findByRole('textbox', {name: '消息'});
-  expect(box).toHaveValue('写到一半');
+  expect(box).toHaveTextContent('写到一半');
   await userEvent.type(box, '{Enter}');
-  await waitFor(() => expect(box).toHaveValue(''));
+  await waitFor(() => expect(box).toHaveTextContent(''));
   expect(localStorage.length).toBe(0);
 });

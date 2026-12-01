@@ -1,9 +1,8 @@
-import {fireEvent, screen, waitFor, within} from '@testing-library/react';
+import {screen, waitFor} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {afterEach, beforeEach, expect, test, vi} from 'vitest';
 
 import {alice, mockApi, renderAt, tokenFor} from '../test-utils';
-import {isInsideOpenFence} from './ChatsPage';
 
 class FakeSocket {
   readyState = 1;
@@ -55,13 +54,7 @@ const msg = (id: number, over: object = {}) => ({
   ...over,
 });
 
-test('isInsideOpenFence detects unclosed triple-backtick fences', () => {
-  expect(isInsideOpenFence('hello', 5)).toBe(false);
-  expect(isInsideOpenFence('```python\nprint(1)', 18)).toBe(true);
-  expect(isInsideOpenFence('```python\nprint(1)\n```\ndone', 27)).toBe(false);
-});
-
-test('composer supports Markdown toolbar, shortcuts, live preview and renders sent Markdown', async () => {
+test('WYSIWYG composer turns - into a live bullet list, supports inline formatting and toolbar without preview split', async () => {
   const sentBodies: unknown[] = [];
   mockApi({
     'POST /api/auth/refresh': () => [200, tokenFor(alice)],
@@ -73,7 +66,7 @@ test('composer supports Markdown toolbar, shortcuts, live preview and renders se
       sentBodies.push(body);
       return [
         201,
-        msg(10, {
+        msg(10 + sentBodies.length, {
           user_id: 1,
           bot_id: null,
           sender_name: 'Alice',
@@ -84,35 +77,42 @@ test('composer supports Markdown toolbar, shortcuts, live preview and renders se
   });
 
   renderAt('/chats/3');
-  const box = (await screen.findByRole('textbox', {name: '消息'})) as HTMLTextAreaElement;
+  const box = await screen.findByRole('textbox', {name: '消息'});
 
-  // Toggle Markdown toolbar and apply bold formatting to selected text.
+  // Typing "- 你好" immediately renders a real bullet list inside the composer.
+  await userEvent.click(box);
+  await userEvent.type(box, '- 你好');
+  await waitFor(() => expect(box.querySelector('ul li')).not.toBeNull());
+  expect(box.querySelector('ul li')).toHaveTextContent('你好');
+
+  // There is no separate Edit / Preview mode switch.
   await userEvent.click(screen.getByRole('button', {name: 'Markdown 格式'}));
   expect(screen.getByRole('toolbar', {name: 'Markdown 格式工具栏'})).toBeInTheDocument();
+  expect(screen.queryByRole('button', {name: '预览'})).not.toBeInTheDocument();
+  expect(screen.getByRole('button', {name: '无序列表'})).toHaveAttribute('aria-pressed', 'true');
 
-  await userEvent.type(box, '重点内容');
-  box.setSelectionRange(0, 4);
-  await userEvent.click(screen.getByRole('button', {name: '加粗'}));
-  expect(box).toHaveValue('**重点内容**');
-
-  // Switch to live preview and confirm bold renders as <strong>.
-  await userEvent.click(screen.getByRole('button', {name: '预览'}));
-  const preview = await screen.findByTestId('composer-preview');
-  expect(within(preview).getByText('重点内容').tagName).toBe('STRONG');
-
-  // Send directly from preview; sent user bubble also renders Markdown.
+  // Sending serializes the WYSIWYG list cleanly as Markdown and renders it in the message list.
   await userEvent.click(screen.getByRole('button', {name: '发送'}));
   await waitFor(() => expect(sentBodies).toHaveLength(1));
-  expect((sentBodies[0] as {content: string}).content).toBe('**重点内容**');
+  expect((sentBodies[0] as {content: string}).content).toBe('- 你好');
+  expect(await screen.findByText('你好', {selector: 'li'})).toBeInTheDocument();
 
-  const bubble = await screen.findByText('重点内容');
-  expect(bubble.tagName).toBe('STRONG');
+  // Inline Markdown (bold + inline code) works immediately after CJK characters.
+  await userEvent.click(box);
+  await userEvent.type(box, '请检查**重点**配置');
+  await waitFor(() => expect(box.querySelector('strong')).toHaveTextContent('重点'));
+  await userEvent.click(screen.getByRole('button', {name: '发送'}));
+  await waitFor(() => expect(sentBodies).toHaveLength(2));
+  expect((sentBodies[1] as {content: string}).content).toBe('请检查**重点**配置');
 
-  // Inside an unclosed fenced code block, Enter does not prematurely send.
-  const boxAgain = await screen.findByRole('textbox', {name: '消息'});
-  await userEvent.type(boxAgain, '```ts{Shift>}{Enter}{/Shift}const x = 1');
-  fireEvent.keyDown(boxAgain, {key: 'Enter'});
-  expect(sentBodies).toHaveLength(1);
+  // Inside a live code block, Enter inserts a newline instead of prematurely sending.
+  await userEvent.click(screen.getByRole('button', {name: '代码块'}));
+  await waitFor(() => expect(box.querySelector('pre code')).not.toBeNull());
+  await userEvent.type(box, 'const x = 1{Enter}const y = 2', {skipClick: true});
+  expect(sentBodies).toHaveLength(2);
+  await userEvent.click(screen.getByRole('button', {name: '发送'}));
+  await waitFor(() => expect(sentBodies).toHaveLength(3));
+  expect((sentBodies[2] as {content: string}).content).toBe('```\nconst x = 1\nconst y = 2\n```');
 });
 
 test('search jump loads older pages, computes exact scrollTop and stabilizes on layout shift', async () => {
