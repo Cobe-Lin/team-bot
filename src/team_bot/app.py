@@ -157,6 +157,18 @@ def create_app(settings: Settings | None = None, mailer: Mailer | None = None) -
     app.state.npm_fetcher = partial(ext_store.fetch_npm_package, cache_dir=downloads)
     app.state.skill_searcher = ext_search.search_skills_sh
     app.state.hub.listeners.append(app.state.pusher.on_message)
+    app.state.internal_url = settings.internal_url
+
+    @app.middleware("http")
+    async def _sync_bound_port(request, call_next):
+        server = request.scope.get("server")
+        if server and len(server) == 2:
+            host, port = server[0], server[1]
+            if host and host != "testserver" and isinstance(port, int) and port > 0:
+                loopback = "127.0.0.1" if host in ("0.0.0.0", "::", "::1", "") else host
+                app.state.internal_url = f"http://{loopback}:{port}"
+        return await call_next(request)
+
     app.state.runner.approver_factory = app.state.broker.approver
     app.state.runner.mcp_factory = lambda run: mcp_specs(app.state, run)
     routers = (

@@ -68,12 +68,13 @@ async def ask(state, run, name: str, args: dict, summary: str) -> None:
 
 def mcp_specs(state, run) -> list[McpServerSpec]:
     """The MCP server attached to every turn."""
+    internal_url = getattr(state, "internal_url", None) or state.settings.internal_url
     return [
         McpServerSpec(
             TEAM_BOT_MCP,
             sys.executable,
             ["-m", "team_bot.mcp_proxy"],
-            env={"TEAM_BOT_URL": state.settings.internal_url, "TEAM_BOT_RUN_TOKEN": run.token},
+            env={"TEAM_BOT_URL": internal_url, "TEAM_BOT_RUN_TOKEN": run.token},
         )
     ]
 
