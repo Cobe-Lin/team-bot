@@ -95,7 +95,7 @@ test('a copied file keeps its name; rich text from Office pastes as text', async
 test('files dropped on the composer are uploaded', async () => {
   const uploaded = openChat();
   const input = await screen.findByRole('textbox', {name: '消息'});
-  const box = input.closest('div.rounded-\\[28px\\]') as HTMLElement;
+  const box = input.closest('[data-testid="composer"]') as HTMLElement;
   const a = new File(['a'], 'a.csv', {type: 'text/csv'});
   const b = new File(['b'], 'b.pdf', {type: 'application/pdf'});
   const dataTransfer = {files: [a, b], types: ['Files'], dropEffect: 'none'};

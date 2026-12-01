@@ -871,7 +871,7 @@ export function Composer({
     if (!el || showPreview) return;
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 260)}px`;
-  }, [text, area, showPreview]);
+  }, [text, area, showPreview, mdOpen]);
 
   const applyFormat = (
     fn: (src: string, start: number, end: number) => {text: string; selStart: number; selEnd: number},
@@ -1004,327 +1004,376 @@ export function Composer({
     }
   };
 
-  const fmtBtnClass =
-    'inline-flex h-7 cursor-pointer items-center justify-center gap-1 rounded-lg px-2 text-xs text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900';
+  const cardMode = mdOpen || Boolean(quote) || files.length > 0;
+  const toggleMd = () => {
+    setMdOpen((v) => {
+      if (v) setPreview(false);
+      return !v;
+    });
+    requestAnimationFrame(() => area.current?.focus());
+  };
+
+  const fmtBtnClass = `flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 ${
+    showPreview ? 'opacity-50 hover:opacity-100' : ''
+  }`;
+
+  const stopControl = busy && (
+    <div ref={stopWrapRef} className="relative shrink-0">
+      {showStopMenu && busyBots && (
+        <div
+          role="menu"
+          aria-label="选择要停止的 Bot"
+          className="absolute right-0 bottom-full z-20 mb-2 w-64 overflow-hidden rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl"
+        >
+          <p className="px-2.5 pt-1 pb-1.5 text-[11px] font-medium text-slate-400">
+            选择要停止的 Bot
+          </p>
+          <div className="space-y-0.5">
+            {busyBots.map((bot) => (
+              <button
+                key={bot.id}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setStopMenuOpen(false);
+                  onStop(bot.id);
+                }}
+                className="group/stop flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-slate-50"
+              >
+                {bot.avatar_url ? (
+                  <BotAvatar bot={{avatar_url: bot.avatar_url, name: bot.name}} size={26} />
+                ) : (
+                  <InitialAvatar name={bot.name} size={26} />
+                )}
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-medium text-slate-900">{bot.name}</span>
+                  <span className="flex items-center gap-1 text-[11px] text-slate-500">
+                    {bot.queued ? (
+                      <>
+                        <span aria-hidden className="size-1.5 rounded-full bg-slate-400" />
+                        排队中
+                      </>
+                    ) : (
+                      <>
+                        <Spinner className="size-2.5" />
+                        正在工作…
+                      </>
+                    )}
+                  </span>
+                </span>
+                <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 transition-colors group-hover/stop:bg-red-50 group-hover/stop:text-red-700">
+                  停止
+                </span>
+              </button>
+            ))}
+          </div>
+          <div className="my-1 border-t border-slate-100" />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setStopMenuOpen(false);
+              onStop();
+            }}
+            className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-medium text-red-600 transition-colors hover:bg-red-50"
+          >
+            <Icon name="stop" size={13} />
+            停止全部（{busyBots.length}）
+          </button>
+        </div>
+      )}
+      <button
+        type="button"
+        aria-label="停止"
+        aria-haspopup={multiBusy ? 'menu' : undefined}
+        aria-expanded={multiBusy ? showStopMenu : undefined}
+        title={multiBusy ? `选择要停止的 Bot（${busyBots!.length} 个进行中）` : '停止'}
+        onClick={() => {
+          if (multiBusy) setStopMenuOpen((v) => !v);
+          else if (busyBots?.length === 1) onStop(busyBots[0].id);
+          else onStop();
+        }}
+        className={`relative flex shrink-0 cursor-pointer items-center justify-center rounded-full border transition-colors ${
+          mdOpen ? 'size-8' : 'size-9'
+        } ${
+          showStopMenu
+            ? 'border-slate-400 bg-slate-100 text-slate-900'
+            : 'border-slate-300 text-slate-700 hover:bg-slate-100'
+        }`}
+      >
+        <Icon name="stop" size={mdOpen ? 14 : 16} />
+        {multiBusy && (
+          <span
+            aria-hidden
+            className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-slate-900 px-1 text-[10px] font-semibold tabular-nums text-white ring-2 ring-white"
+          >
+            {busyBots!.length}
+          </span>
+        )}
+      </button>
+    </div>
+  );
+
+  const sendButton = (
+    <button
+      type="button"
+      aria-label="发送"
+      onClick={send}
+      disabled={(!text.trim() && files.length === 0) || uploading}
+      className={`flex shrink-0 cursor-pointer items-center justify-center rounded-full bg-slate-900 text-white transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 ${
+        mdOpen ? 'size-8' : 'size-9'
+      }`}
+    >
+      <Icon name="send" size={mdOpen ? 15 : 16} />
+    </button>
+  );
 
   return (
     <div className="px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
       <div
+        data-testid="composer"
         onDragOver={onDragOver}
         onDragLeave={onDragLeave}
         onDrop={onDrop}
-        className={`mx-auto max-w-3xl rounded-[28px] border bg-white p-2 transition focus-within:shadow-sm ${
-          dragging ? 'border-indigo-400 ring-2 ring-indigo-100' : 'border-slate-200 focus-within:border-slate-300'
+        className={`mx-auto max-w-3xl border bg-white transition-[border-radius,border-color,box-shadow] duration-150 ${
+          cardMode ? 'rounded-2xl px-2.5 pt-2.5 pb-2 sm:px-3' : 'rounded-[28px] px-2 py-1.5'
+        } ${
+          dragging
+            ? 'border-indigo-400 ring-2 ring-indigo-100'
+            : 'border-slate-200 shadow-[0_1px_2px_rgba(15,23,42,0.04)] focus-within:border-slate-300 focus-within:shadow-[0_4px_16px_rgba(15,23,42,0.06)]'
         }`}
       >
-      {dragging && <p className="mb-1 px-2 text-xs text-indigo-700">松开即可添加附件</p>}
-      {uploading && <p role="status" className="mb-1 px-2 text-xs text-slate-500">正在上传附件…</p>}
-      {error && (
-        <p role="alert" className="mb-1 text-xs text-red-700">
-          {error}
-        </p>
-      )}
-      {quote && (
-        <div className="mb-1.5 flex items-start gap-2 rounded-xl bg-slate-100 py-1.5 pr-1 pl-3 text-xs text-slate-600">
-          <Icon name="quote" size={13} className="mt-0.5 shrink-0 text-slate-500" />
-          <p className="line-clamp-2 min-w-0 flex-1 break-words">
-            <span className="font-medium text-slate-700">引用 {quote.sender_name}：</span>
-            {excerpt(quote)}
-          </p>
-          <button
-            type="button"
-            aria-label="取消引用"
-            onClick={onQuoteClear}
-            className="cursor-pointer rounded p-0.5 text-slate-500 hover:bg-slate-200 hover:text-slate-800"
-          >
-            <Icon name="close" size={12} />
-          </button>
-        </div>
-      )}
-      {mdOpen && (
-        <div
-          role="toolbar"
-          aria-label="Markdown 格式工具栏"
-          className="mb-1.5 flex flex-wrap items-center gap-0.5 border-b border-slate-100 px-1 pb-1.5"
-        >
-          <button
-            type="button"
-            aria-label="加粗"
-            title="加粗（⌘B）"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => applyFormat((s, a, b) => applyWrap(s, a, b, '**', '**', '加粗文本'))}
-            className={`${fmtBtnClass} font-bold`}
-          >
-            B
-          </button>
-          <button
-            type="button"
-            aria-label="斜体"
-            title="斜体（⌘I）"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => applyFormat((s, a, b) => applyWrap(s, a, b, '*', '*', '斜体文本'))}
-            className={`${fmtBtnClass} italic`}
-          >
-            I
-          </button>
-          <button
-            type="button"
-            aria-label="行内代码"
-            title="行内代码（⌘E）"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => applyFormat((s, a, b) => applyWrap(s, a, b, '`', '`', 'code'))}
-            className={`${fmtBtnClass} font-mono`}
-          >
-            {'</>'}
-          </button>
-          <button
-            type="button"
-            aria-label="代码块"
-            title="代码块"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => applyFormat(applyCodeBlock)}
-            className={fmtBtnClass}
-          >
-            <Icon name="terminal" size={13} />
-            代码块
-          </button>
-          <button
-            type="button"
-            aria-label="无序列表"
-            title="无序列表"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => applyFormat((s, a, b) => applyLinePrefix(s, a, b, '- '))}
-            className={fmtBtnClass}
-          >
-            <Icon name="listCheck" size={13} />
-            列表
-          </button>
-          <button
-            type="button"
-            aria-label="引用块"
-            title="引用块"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => applyFormat((s, a, b) => applyLinePrefix(s, a, b, '> '))}
-            className={fmtBtnClass}
-          >
-            <Icon name="quote" size={12} />
-            引用
-          </button>
-          <button
-            type="button"
-            aria-label="插入链接"
-            title="插入链接"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => applyFormat((s, a, b) => applyWrap(s, a, b, '[', '](https://)', '链接文字'))}
-            className={fmtBtnClass}
-          >
-            <Icon name="link" size={13} />
-            链接
-          </button>
-          <div className="ml-auto inline-flex rounded-full bg-slate-100 p-0.5 text-[11px]">
-            <button
-              type="button"
-              aria-pressed={!showPreview}
-              onClick={() => {
-                setPreview(false);
-                requestAnimationFrame(() => area.current?.focus());
-              }}
-              className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 font-medium transition-colors ${
-                !showPreview ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-900'
-              }`}
-            >
-              <Icon name="edit" size={11} />
-              编辑
-            </button>
-            <button
-              type="button"
-              aria-pressed={showPreview}
-              onClick={() => setPreview(true)}
-              className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 font-medium transition-colors ${
-                showPreview ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-900'
-              }`}
-            >
-              <Icon name="eye" size={11} />
-              预览
-            </button>
-          </div>
-        </div>
-      )}
-      {files.length > 0 && (
-        <ul className="mb-1.5 flex flex-wrap gap-1.5">
-          {files.map((f) => (
-            <li key={f.id} className="inline-flex items-center gap-1 rounded-md bg-slate-100 py-0.5 pr-1 pl-2 text-xs text-slate-700">
-              {f.filename}
-              <button
-                type="button"
-                aria-label={`移除 ${f.filename}`}
-                onClick={() => setFiles((fs) => fs.filter((x) => x.id !== f.id))}
-                className="cursor-pointer rounded p-0.5 hover:bg-slate-200"
-              >
-                <Icon name="close" size={12} />
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      <div className="flex items-end gap-2">
         <input ref={fileInput} type="file" multiple hidden onChange={(e) => upload(e.target.files)} />
-        <button
-          type="button"
-          aria-label="添加附件"
-          disabled={uploading}
-          onClick={() => fileInput.current?.click()}
-          className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-slate-100 text-slate-600 transition-colors hover:bg-slate-200 hover:text-slate-900 disabled:cursor-wait"
-        >
-          <Icon name="plus" />
-        </button>
-        <button
-          type="button"
-          aria-label="Markdown 格式"
-          aria-pressed={mdOpen}
-          title={mdOpen ? '收起 Markdown 格式工具栏' : '展开 Markdown 格式与预览'}
-          onClick={() => {
-            setMdOpen((v) => {
-              if (v) setPreview(false);
-              return !v;
-            });
-          }}
-          className={`flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors ${
-            mdOpen
-              ? 'bg-slate-900 text-white hover:bg-slate-700'
-              : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'
-          }`}
-        >
-          <Icon name="code" size={17} />
-        </button>
-        {showPreview ? (
-          <div
-            data-testid="composer-preview"
-            className="max-h-[260px] min-h-[40px] flex-1 overflow-y-auto rounded-2xl bg-slate-50 px-3 py-2 text-slate-900"
-          >
-            {text.trim() ? (
-              <Markdown preserveBreaks>{text}</Markdown>
-            ) : (
-              <p className="text-sm text-slate-400">暂无内容，切回「编辑」输入 Markdown</p>
-            )}
-          </div>
-        ) : (
-          <textarea
-            ref={area}
-            rows={1}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={onKey}
-            onPaste={onPaste}
-            placeholder={placeholder}
-            aria-label="消息"
-            className="max-h-[260px] min-h-[40px] flex-1 resize-none bg-transparent px-1 py-2 text-base outline-none placeholder:text-slate-500 sm:text-[15px]"
-          />
+        {dragging && <p className="mb-1.5 px-1 text-xs text-indigo-700">松开即可添加附件</p>}
+        {uploading && <p role="status" className="mb-1.5 px-1 text-xs text-slate-500">正在上传附件…</p>}
+        {error && (
+          <p role="alert" className="mb-1.5 px-1 text-xs text-red-700">
+            {error}
+          </p>
         )}
-        {busy && (
-          <div ref={stopWrapRef} className="relative shrink-0">
-            {showStopMenu && busyBots && (
-              <div
-                role="menu"
-                aria-label="选择要停止的 Bot"
-                className="absolute right-0 bottom-full z-20 mb-2 w-64 overflow-hidden rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl"
+        {quote && (
+          <div className="mb-2 flex items-start gap-2 rounded-xl bg-slate-100 py-1.5 pr-1.5 pl-3 text-xs text-slate-600">
+            <Icon name="quote" size={13} className="mt-0.5 shrink-0 text-slate-500" />
+            <p className="line-clamp-2 min-w-0 flex-1 break-words">
+              <span className="font-medium text-slate-700">引用 {quote.sender_name}：</span>
+              {excerpt(quote)}
+            </p>
+            <button
+              type="button"
+              aria-label="取消引用"
+              onClick={onQuoteClear}
+              className="cursor-pointer rounded-md p-0.5 text-slate-500 hover:bg-slate-200 hover:text-slate-800"
+            >
+              <Icon name="close" size={12} />
+            </button>
+          </div>
+        )}
+        {files.length > 0 && (
+          <ul className="mb-2 flex flex-wrap gap-1.5">
+            {files.map((f) => (
+              <li
+                key={f.id}
+                className="inline-flex items-center gap-1 rounded-lg bg-slate-100 py-1 pr-1.5 pl-2.5 text-xs text-slate-700"
               >
-                <p className="px-2.5 pt-1 pb-1.5 text-[11px] font-medium text-slate-400">
-                  选择要停止的 Bot
-                </p>
-                <div className="space-y-0.5">
-                  {busyBots.map((bot) => (
-                    <button
-                      key={bot.id}
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setStopMenuOpen(false);
-                        onStop(bot.id);
-                      }}
-                      className="group/stop flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-slate-50"
-                    >
-                      {bot.avatar_url ? (
-                        <BotAvatar bot={{avatar_url: bot.avatar_url, name: bot.name}} size={26} />
-                      ) : (
-                        <InitialAvatar name={bot.name} size={26} />
-                      )}
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm font-medium text-slate-900">{bot.name}</span>
-                        <span className="flex items-center gap-1 text-[11px] text-slate-500">
-                          {bot.queued ? (
-                            <>
-                              <span aria-hidden className="size-1.5 rounded-full bg-slate-400" />
-                              排队中
-                            </>
-                          ) : (
-                            <>
-                              <Spinner className="size-2.5" />
-                              正在工作…
-                            </>
-                          )}
-                        </span>
-                      </span>
-                      <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 transition-colors group-hover/stop:bg-red-50 group-hover/stop:text-red-700">
-                        停止
-                      </span>
-                    </button>
-                  ))}
-                </div>
-                <div className="my-1 border-t border-slate-100" />
+                {f.filename}
                 <button
                   type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setStopMenuOpen(false);
-                    onStop();
-                  }}
-                  className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-medium text-red-600 transition-colors hover:bg-red-50"
+                  aria-label={`移除 ${f.filename}`}
+                  onClick={() => setFiles((fs) => fs.filter((x) => x.id !== f.id))}
+                  className="cursor-pointer rounded p-0.5 hover:bg-slate-200"
                 >
-                  <Icon name="stop" size={13} />
-                  停止全部（{busyBots.length}）
+                  <Icon name="close" size={12} />
                 </button>
-              </div>
-            )}
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className={mdOpen ? 'flex flex-col' : 'flex items-end gap-1.5'}>
+          {!mdOpen && (
             <button
               type="button"
-              aria-label="停止"
-              aria-haspopup={multiBusy ? 'menu' : undefined}
-              aria-expanded={multiBusy ? showStopMenu : undefined}
-              title={multiBusy ? `选择要停止的 Bot（${busyBots!.length} 个进行中）` : '停止'}
-              onClick={() => {
-                if (multiBusy) setStopMenuOpen((v) => !v);
-                else if (busyBots?.length === 1) onStop(busyBots[0].id);
-                else onStop();
-              }}
-              className={`relative flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-colors ${
-                showStopMenu
-                  ? 'border-slate-400 bg-slate-100 text-slate-900'
-                  : 'border-slate-300 text-slate-700 hover:bg-slate-100'
-              }`}
+              aria-label="添加附件"
+              title="添加附件"
+              disabled={uploading}
+              onClick={() => fileInput.current?.click()}
+              className="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:cursor-wait"
             >
-              <Icon name="stop" />
-              {multiBusy && (
-                <span
-                  aria-hidden
-                  className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-slate-900 px-1 text-[10px] font-semibold tabular-nums text-white ring-2 ring-white"
-                >
-                  {busyBots!.length}
-                </span>
-              )}
+              <Icon name="plus" size={18} />
             </button>
-          </div>
-        )}
-        <button
-          type="button"
-          aria-label="发送"
-          onClick={send}
-          disabled={(!text.trim() && files.length === 0) || uploading}
-          className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-slate-900 text-white transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500"
-        >
-          <Icon name="send" />
-        </button>
-      </div>
+          )}
+          {showPreview ? (
+            <div
+              data-testid="composer-preview"
+              className="max-h-[260px] min-h-[68px] w-full overflow-y-auto rounded-xl bg-slate-50 px-3 py-2 text-slate-900"
+            >
+              {text.trim() ? (
+                <Markdown preserveBreaks>{text}</Markdown>
+              ) : (
+                <p className="text-sm text-slate-400">暂无内容，点击「编辑」输入 Markdown</p>
+              )}
+            </div>
+          ) : (
+            <textarea
+              ref={area}
+              rows={mdOpen ? 2 : 1}
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={onKey}
+              onPaste={onPaste}
+              placeholder={placeholder}
+              aria-label="消息"
+              className={`max-h-[260px] resize-none bg-transparent text-base leading-6 text-slate-900 outline-none placeholder:text-slate-500/75 sm:text-[15px] ${
+                mdOpen ? 'min-h-[68px] w-full px-0.5 py-0.5' : 'min-h-[36px] flex-1 px-1 py-1.5'
+              }`}
+            />
+          )}
+          {mdOpen ? (
+            <div className="mt-2 flex items-center gap-1 border-t border-slate-100 pt-2">
+              <button
+                type="button"
+                aria-label="添加附件"
+                title="添加附件"
+                disabled={uploading}
+                onClick={() => fileInput.current?.click()}
+                className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:cursor-wait"
+              >
+                <Icon name="plus" size={16} />
+              </button>
+              <span aria-hidden className="h-3.5 w-px shrink-0 bg-slate-200 sm:mx-0.5" />
+              <div
+                role="toolbar"
+                aria-label="Markdown 格式工具栏"
+                className="flex min-w-0 items-center gap-0 overflow-x-auto sm:gap-0.5"
+              >
+                <button
+                  type="button"
+                  aria-label="加粗"
+                  title="加粗（⌘B）"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyFormat((s, a, b) => applyWrap(s, a, b, '**', '**', '加粗文本'))}
+                  className={fmtBtnClass}
+                >
+                  <Icon name="bold" size={14} strokeWidth={2.2} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="斜体"
+                  title="斜体（⌘I）"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyFormat((s, a, b) => applyWrap(s, a, b, '*', '*', '斜体文本'))}
+                  className={fmtBtnClass}
+                >
+                  <Icon name="italic" size={14} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="行内代码"
+                  title="行内代码（⌘E）"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyFormat((s, a, b) => applyWrap(s, a, b, '`', '`', 'code'))}
+                  className={fmtBtnClass}
+                >
+                  <Icon name="code" size={15} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="代码块"
+                  title="代码块"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyFormat(applyCodeBlock)}
+                  className={fmtBtnClass}
+                >
+                  <Icon name="terminal" size={14} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="无序列表"
+                  title="无序列表"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyFormat((s, a, b) => applyLinePrefix(s, a, b, '- '))}
+                  className={fmtBtnClass}
+                >
+                  <Icon name="list" size={15} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="引用块"
+                  title="引用块"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyFormat((s, a, b) => applyLinePrefix(s, a, b, '> '))}
+                  className={fmtBtnClass}
+                >
+                  <Icon name="textQuote" size={14} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="插入链接"
+                  title="插入链接"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyFormat((s, a, b) => applyWrap(s, a, b, '[', '](https://)', '链接文字'))}
+                  className={fmtBtnClass}
+                >
+                  <Icon name="link" size={14} />
+                </button>
+              </div>
+              <div className="ml-auto flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  aria-label={showPreview ? '编辑' : '预览'}
+                  aria-pressed={showPreview}
+                  title={showPreview ? '返回编辑' : '预览 Markdown'}
+                  onClick={() => {
+                    if (showPreview) {
+                      setPreview(false);
+                      requestAnimationFrame(() => area.current?.focus());
+                    } else {
+                      setPreview(true);
+                    }
+                  }}
+                  className={`inline-flex size-7 cursor-pointer items-center justify-center gap-1 rounded-lg text-xs font-medium transition-colors sm:w-auto sm:px-2 ${
+                    showPreview
+                      ? 'bg-slate-100 text-slate-900 hover:bg-slate-200'
+                      : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'
+                  }`}
+                >
+                  <Icon name={showPreview ? 'edit' : 'eye'} size={13} />
+                  <span className="hidden sm:inline">{showPreview ? '编辑' : '预览'}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="Markdown 格式"
+                  aria-pressed={true}
+                  title="收起格式栏"
+                  onClick={toggleMd}
+                  className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-slate-100 text-slate-900 transition-colors hover:bg-slate-200"
+                >
+                  <span aria-hidden className="text-[12px] leading-none font-semibold tracking-tight">
+                    Aa
+                  </span>
+                </button>
+                {stopControl}
+                {sendButton}
+              </div>
+            </div>
+          ) : (
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                aria-label="Markdown 格式"
+                aria-pressed={false}
+                title="展开格式栏与预览"
+                onClick={toggleMd}
+                className="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900"
+              >
+                <span aria-hidden className="text-[13px] leading-none font-semibold tracking-tight">
+                  Aa
+                </span>
+              </button>
+              {stopControl}
+              {sendButton}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
