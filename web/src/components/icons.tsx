@@ -58,6 +58,9 @@ const PATHS = {
   monitor: 'M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M8 21h8 M12 17v4',
   refresh: 'M21 12a9 9 0 1 1-2.64-6.36L21 8 M21 3v5h-5',
   arrowDown: 'M12 5v14 M19 12l-7 7-7-7',
+  code: 'M16 18l6-6-6-6 M8 6l-6 6 6 6',
+  eye: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
+  edit: 'M12 20h9 M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z',
 } as const;
 
 /** Icon names available to {@link Icon}. */

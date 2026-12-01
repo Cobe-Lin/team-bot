@@ -19,7 +19,7 @@ import {useApi} from '../hooks';
 import type {Bot, ChatDetail, ChatMember, ChatMessage, DirectoryUser, EnvVar, Project} from '../types';
 import {BotAvatar} from './BotsPage';
 import {ChatHeader, ChatsPage, Composer, InitialAvatar, MessageList, useChatStream} from './ChatsPage';
-import type {BusyBot} from './ChatsPage';
+import type {BusyBot, JumpToMessageFn} from './ChatsPage';
 
 /** Checkbox row used by the pickers below. */
 function CheckRow({checked, onChange, children}: {checked: boolean; onChange(v: boolean): void; children: ReactNode}) {
@@ -499,12 +499,35 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
   };
   const [panel, setPanel] = useState(false);
   const [searching, setSearching] = useState(false);
-  const jumpRef = useRef<((id: number) => Promise<boolean>) | null>(null);
+  const jumpRef = useRef<JumpToMessageFn | null>(null);
+  const searchQueryRef = useRef('');
   const [text, setText] = useState(() => loadDraft(user?.id, chat.id).text);
+  const [recalledTexts, setRecalledTexts] = useState<Record<number, string>>({});
   const [caret, setCaret] = useState(0);
   const [quote, setQuote] = useState<ChatMessage | null>(null);
   const [active, setActive] = useState(0);
   const area = useRef<HTMLTextAreaElement>(null);
+
+  const handleRecalled = (updated: ChatMessage, originalContent: string) => {
+    stream.upsert(updated);
+    if (originalContent.trim()) {
+      setRecalledTexts((prev) => ({...prev, [updated.id]: originalContent}));
+    }
+  };
+  const handleReedit = (content: string) => {
+    setText((cur) => {
+      const next = cur.trim() ? `${cur}\n${content}` : content;
+      setCaret(next.length);
+      return next;
+    });
+    requestAnimationFrame(() => {
+      const el = area.current;
+      if (!el) return;
+      el.focus();
+      const len = el.value.length;
+      el.setSelectionRange(len, len);
+    });
+  };
 
   const candidates: Candidate[] = useMemo(
     () => [
@@ -603,6 +626,9 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
             renderCard={renderCard}
             onQuote={setQuote}
             onStopBot={stopBot}
+            onRecalled={handleRecalled}
+            recalledTexts={recalledTexts}
+            onReedit={handleReedit}
             jumpRef={jumpRef}
           />
         ) : (
@@ -614,7 +640,10 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
           <MessageSearch
             chatId={chat.id}
             chatTitle={chat.title}
-            jump={(id) => jumpRef.current?.(id) ?? Promise.resolve(false)}
+            onHighlight={(q) => {
+              searchQueryRef.current = q;
+            }}
+            jump={(id) => jumpRef.current?.(id, searchQueryRef.current) ?? Promise.resolve(false)}
             onClose={() => setSearching(false)}
           />
         )}
