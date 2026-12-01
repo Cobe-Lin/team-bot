@@ -73,3 +73,26 @@ async def test_proxy_lists_tools_and_forwards_calls():
         httpd.shutdown()
     assert _Stub.calls[0] == ("list_extensions", "Bearer tok", {})
     assert _Stub.calls[1][0] == "get_secret"
+
+
+async def test_proxy_ignores_http_proxy_env_for_loopback():
+    """Loopback MCP calls must bypass HTTP_PROXY so system proxies cannot return 503."""
+    httpd = HTTPServer(("127.0.0.1", 0), _Stub)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "team_bot.mcp_proxy"],
+        env={
+            "TEAM_BOT_URL": f"http://127.0.0.1:{httpd.server_port}",
+            "TEAM_BOT_RUN_TOKEN": "tok",
+            "HTTP_PROXY": "http://127.0.0.1:1",
+            "http_proxy": "http://127.0.0.1:1",
+        },
+    )
+    try:
+        async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+            await session.initialize()
+            ok = await session.call_tool("list_extensions", {})
+            assert not ok.is_error and ok.content[0].text == "#3 lark-im"
+    finally:
+        httpd.shutdown()
