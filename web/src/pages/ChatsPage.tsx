@@ -1280,7 +1280,7 @@ export function MessageList({
 }
 
 /** How long the connection must stay down before the header says so. */
-const BANNER_DELAY_MS = 5000;
+const BANNER_DELAY_MS = 8000;
 
 /** Header shared by DM and group views. */
 export function ChatHeader({

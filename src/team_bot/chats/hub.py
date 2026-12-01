@@ -76,7 +76,7 @@ class Hub:
 
         async def send_text(payload: str) -> None:
             async with send_lock:
-                await ws.send_text(payload)
+                await asyncio.wait_for(ws.send_text(payload), timeout=15.0)
 
         async def pump() -> None:
             try:

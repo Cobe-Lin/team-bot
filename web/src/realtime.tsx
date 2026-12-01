@@ -1,6 +1,7 @@
 /**
  * @fileoverview One WebSocket per signed-in tab, fanned out to subscribers.
- * Reconnects quickly with backoff and re-authenticates when the token expires.
+ * Reconnects quickly with backoff, detaches half-open/stalled sockets without
+ * waiting on browser TCP close timeouts, and re-authenticates when the token expires.
  */
 import {createContext, useCallback, useContext, useEffect, useMemo, useRef, useState} from 'react';
 import type {ReactNode} from 'react';
@@ -25,16 +26,20 @@ const RealtimeContext = createContext<RealtimeState | null>(null);
 
 /** Fast retry right after a healthy connection drops (proxy reset, blip). */
 const FIRST_RETRY_MS = 200;
+/** Base backoff when consecutive handshakes fail. */
+const BASE_RETRY_MS = 500;
 /** Longest wait between reconnect attempts. */
 const MAX_BACKOFF_MS = 10_000;
-/** Heartbeat period; keeps NAT/proxies warm and catches half-open sockets. */
-const PING_MS = 15_000;
+/** Heartbeat period; keeps NAT/proxies warm and catches half-open sockets quickly. */
+const PING_MS = 10_000;
 /** How long to wait for a pong (or any message) before replacing the socket. */
 const PONG_TIMEOUT_MS = 5_000;
-/** How long a CONNECTING handshake may stall before we abort and retry. */
-const CONNECT_TIMEOUT_MS = 8_000;
+/** How long a CONNECTING handshake may stall before we detach and retry. */
+const CONNECT_TIMEOUT_MS = 5_000;
 /** Minimum spacing between background token refreshes on handshake failures. */
 const AUTH_REFRESH_COOLDOWN_MS = 10_000;
+/** Skip redundant wake-up pings when traffic arrived within this window. */
+const RECENT_TRAFFIC_MS = 3_000;
 
 /**
  * Opens the socket for the current session and shares it with the tree.
@@ -44,7 +49,8 @@ const AUTH_REFRESH_COOLDOWN_MS = 10_000;
  * connection. Coming back to the tab or back online reconnects at once instead
  * of waiting out the backoff, and a socket that stalls during handshake or
  * stops answering pings (e.g. after a proxy reset or network switch) is
- * replaced quickly.
+ * detached and replaced immediately rather than waiting for the browser's
+ * CLOSING -> CLOSED TCP timeout.
  */
 export function RealtimeProvider({children}: {children: ReactNode}) {
   const {token, authed, refreshToken} = useAuth();
@@ -65,11 +71,21 @@ export function RealtimeProvider({children}: {children: ReactNode}) {
     let retry = 0;
     let authRetries = 0;
     let lastAuthRefreshAt = 0;
+    let lastRecvAt = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let ping: ReturnType<typeof setInterval> | undefined;
     let pongTimer: ReturnType<typeof setTimeout> | undefined;
     let connectTimer: ReturnType<typeof setTimeout> | undefined;
     let stopped = false;
+
+    const clearSocketTimers = () => {
+      clearTimeout(connectTimer);
+      connectTimer = undefined;
+      clearInterval(ping);
+      ping = undefined;
+      clearTimeout(pongTimer);
+      pongTimer = undefined;
+    };
 
     const schedule = (delay: number) => {
       clearTimeout(timer);
@@ -87,17 +103,63 @@ export function RealtimeProvider({children}: {children: ReactNode}) {
       return tokenRef.current;
     };
 
-    const sendPing = (sock: WebSocket) => {
-      if (sock.readyState !== WebSocket.OPEN) return;
+    const handleDisconnect = (opened: boolean, staleToken: string, code: number) => {
+      if (stopped) return;
+      if (code === 4401) {
+        // Token expired: refresh it, then reconnect with bounded backoff if refresh keeps failing.
+        const delay = authRetries === 0 ? 0 : Math.min(MAX_BACKOFF_MS, 1000 * 2 ** (authRetries - 1));
+        authRetries += 1;
+        refreshAccessToken().finally(() => {
+          if (!stopped) schedule(delay);
+        });
+        return;
+      }
+      // If the handshake failed before opening (e.g. a proxy turned an auth
+      // rejection into 1006), refresh the token in the background so the next
+      // retry carries a fresh token instead of looping with an expired one.
+      if (!opened && Date.now() - lastAuthRefreshAt >= AUTH_REFRESH_COOLDOWN_MS) {
+        void refreshAccessToken().then((next) => {
+          if (!stopped && next && next !== staleToken && ws === null) {
+            retry = 0;
+            schedule(0);
+          }
+        });
+      }
+      const delay = opened ? FIRST_RETRY_MS : Math.min(MAX_BACKOFF_MS, BASE_RETRY_MS * 2 ** retry++);
+      if (opened) retry = 0;
+      schedule(delay);
+    };
+
+    // Detach immediately before calling `sock.close()`: on half-open/blackholed
+    // TCP sockets, browsers transition to CLOSING and can wait 15-30s before
+    // firing `onclose`. Detaching lets a fresh socket open in 200ms.
+    const abortSocket = (sock: WebSocket, opened: boolean, usedToken: string) => {
+      if (ws !== sock) return;
+      ws = null;
+      clearSocketTimers();
+      setConnected(false);
+      try {
+        sock.close();
+      } catch {
+        // ignore
+      }
+      handleDisconnect(opened, usedToken, 1006);
+    };
+
+    const sendPing = (sock: WebSocket, usedToken: string) => {
+      if (ws !== sock || sock.readyState !== WebSocket.OPEN) return;
+      if (pongTimer !== undefined) return;
+      // Avoid false-positive pong timeouts when Chromium throttles timers in hidden tabs.
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       try {
         sock.send('ping');
       } catch {
-        sock.close();
+        abortSocket(sock, true, usedToken);
         return;
       }
-      clearTimeout(pongTimer);
       pongTimer = setTimeout(() => {
-        if (ws === sock) sock.close();
+        pongTimer = undefined;
+        abortSocket(sock, true, usedToken);
       }, PONG_TIMEOUT_MS);
     };
 
@@ -110,23 +172,30 @@ export function RealtimeProvider({children}: {children: ReactNode}) {
       const sock = new WebSocket(`${proto}://${location.host}/api/ws?token=${encodeURIComponent(current)}`);
       let opened = false;
       ws = sock;
-      clearTimeout(connectTimer);
+      clearSocketTimers();
       connectTimer = setTimeout(() => {
-        if (!opened && ws === sock) sock.close();
+        connectTimer = undefined;
+        if (!opened) abortSocket(sock, false, current);
       }, CONNECT_TIMEOUT_MS);
       sock.onopen = () => {
         if (ws !== sock) return;
         opened = true;
+        lastRecvAt = Date.now();
         clearTimeout(connectTimer);
+        connectTimer = undefined;
         retry = 0;
         authRetries = 0;
         setConnected(true);
         clearInterval(ping);
-        ping = setInterval(() => sendPing(sock), PING_MS);
+        ping = setInterval(() => sendPing(sock, current), PING_MS);
       };
       sock.onmessage = (msg) => {
         if (ws !== sock) return;
-        clearTimeout(pongTimer);
+        lastRecvAt = Date.now();
+        if (pongTimer !== undefined) {
+          clearTimeout(pongTimer);
+          pongTimer = undefined;
+        }
         let event: RealtimeEvent;
         try {
           event = JSON.parse(String(msg.data)) as RealtimeEvent;
@@ -139,35 +208,9 @@ export function RealtimeProvider({children}: {children: ReactNode}) {
       sock.onclose = (e) => {
         if (ws !== sock) return;
         ws = null;
+        clearSocketTimers();
         setConnected(false);
-        clearTimeout(connectTimer);
-        clearInterval(ping);
-        clearTimeout(pongTimer);
-        if (stopped) return;
-        if (e.code === 4401) {
-          // Token expired: refresh it, then reconnect with bounded backoff if refresh keeps failing.
-          const delay = authRetries === 0 ? 0 : Math.min(MAX_BACKOFF_MS, 1000 * 2 ** (authRetries - 1));
-          authRetries += 1;
-          refreshAccessToken().finally(() => {
-            if (!stopped) schedule(delay);
-          });
-          return;
-        }
-        // If the handshake failed before opening (e.g. a proxy turned an auth
-        // rejection into 1006), refresh the token in the background so the next
-        // retry carries a fresh token instead of looping with an expired one.
-        if (!opened && Date.now() - lastAuthRefreshAt >= AUTH_REFRESH_COOLDOWN_MS) {
-          const staleToken = current;
-          void refreshAccessToken().then((next) => {
-            if (!stopped && next && next !== staleToken && ws === null) {
-              retry = 0;
-              schedule(0);
-            }
-          });
-        }
-        const delay = opened ? FIRST_RETRY_MS : Math.min(MAX_BACKOFF_MS, 1000 * 2 ** retry++);
-        if (opened) retry = 1;
-        schedule(delay);
+        handleDisconnect(opened, current, e.code);
       };
     };
 
@@ -178,9 +221,7 @@ export function RealtimeProvider({children}: {children: ReactNode}) {
       if (ws) {
         const old = ws;
         ws = null;
-        clearTimeout(connectTimer);
-        clearInterval(ping);
-        clearTimeout(pongTimer);
+        clearSocketTimers();
         setConnected(false);
         try {
           old.close();
@@ -195,8 +236,10 @@ export function RealtimeProvider({children}: {children: ReactNode}) {
     const wake = () => {
       if (document.visibilityState === 'hidden') return;
       if (ws?.readyState === WebSocket.OPEN) {
-        // A socket that survived sleep may be half-open; a ping finds out fast.
-        sendPing(ws);
+        if (Date.now() - lastRecvAt >= RECENT_TRAFFIC_MS) {
+          // A socket that survived sleep may be half-open; a single ping checks fast.
+          sendPing(ws, tokenRef.current ?? '');
+        }
         return;
       }
       retry = 0;
@@ -205,7 +248,7 @@ export function RealtimeProvider({children}: {children: ReactNode}) {
 
     const onOnline = () => {
       if (ws?.readyState === WebSocket.OPEN) {
-        sendPing(ws);
+        sendPing(ws, tokenRef.current ?? '');
         return;
       }
       retry = 0;
@@ -221,9 +264,7 @@ export function RealtimeProvider({children}: {children: ReactNode}) {
       document.removeEventListener('visibilitychange', wake);
       window.removeEventListener('online', onOnline);
       clearTimeout(timer);
-      clearTimeout(connectTimer);
-      clearInterval(ping);
-      clearTimeout(pongTimer);
+      clearSocketTimers();
       ws?.close();
     };
   }, [signedIn]);
