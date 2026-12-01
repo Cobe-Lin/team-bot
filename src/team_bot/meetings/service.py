@@ -7,8 +7,12 @@ the bot so it reports what it needs to do. Every check is idempotent and
 persists what it learned, so restarts and manual retries are always safe.
 """
 
+import asyncio
+import json
 import logging
+import os
 import re
+import shutil
 import uuid
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -44,6 +48,30 @@ ARTIFACTS_DEADLINE = timedelta(minutes=30)
 PLATFORM_LABELS = {"feishu": "飞书", "zoom": "Zoom", "google": "Google Meet"}
 
 _MINUTES_URL = re.compile(r"/?minutes/([A-Za-z0-9]+)")
+_MD_LINK = re.compile(r"^\[[^\]]*\]\((https?://[^)\s]+)\)$")
+_TOPIC_IN_NOTE = re.compile(r"(?:日程主题|会议主题|主题)\s*[：:]\s*([^\n。；;（(]+)")
+_CALENDAR_SHARE_RE = re.compile(
+    r"^https?://(?:[^/]*\.(?:feishu\.cn|larksuite\.com)/calendar/share|applink\.(?:feishu\.cn|larksuite\.com)/client/calendar/event)",
+    re.IGNORECASE,
+)
+
+
+def unwrap_invite_url(url: str) -> str:
+    """Strips surrounding Markdown link syntax like ``[url](url)`` if present."""
+    text = url.strip()
+    m = _MD_LINK.match(text)
+    return m.group(1).strip() if m else text
+
+
+def is_feishu_calendar_share(url: str) -> bool:
+    """Returns True when ``url`` is a Feishu/Lark calendar event share link."""
+    return bool(_CALENDAR_SHARE_RE.match(unwrap_invite_url(url)))
+
+
+def extract_topic_from_note(note: str) -> str:
+    """Extracts a fallback meeting topic from note text like ``日程主题：...``."""
+    m = _TOPIC_IN_NOTE.search(note or "")
+    return m.group(1).strip()[:300] if m else ""
 
 
 def parse_invite(url: str) -> tuple[str, str, str]:
@@ -53,25 +81,210 @@ def parse_invite(url: str) -> tuple[str, str, str]:
         ``(platform, meeting_no, minute_token)``; at most one of the last two
         is set. ``platform`` is ``unknown`` for links we cannot handle.
     """
-    text = url.strip()
+    text = unwrap_invite_url(url)
     match = re.match(r"https?://([^/]+)/?(.*)", text)
     if not match:
         return "unknown", "", ""
-    host, path = match.group(1).lower(), match.group(2)
+    host, raw_path = match.group(1).lower(), match.group(2)
+    path = raw_path.split("?", 1)[0]
     if host == "meet.google.com":
         return "google", "", ""
     if host.endswith("feishu.cn") or host.endswith("larksuite.com"):
         minute = _MINUTES_URL.search(path)
         if minute:
             return "feishu", "", minute.group(1)
+        if is_feishu_calendar_share(text):
+            return "feishu", "", ""
         # Join links look like /j/<digits> or /a/<digits>; the longest digit
-        # run in the path is the meeting number.
+        # run in the path (excluding query tokens) is the meeting number.
         digits = re.findall(r"\d+", path)
         return ("feishu", max(digits, key=len), "") if digits else ("feishu", "", "")
     if host.endswith("zoom.us") or host.endswith("zoom.com.cn"):
         digits = re.findall(r"\d+", path)
         return ("zoom", max(digits, key=len), "") if digits else ("zoom", "", "")
     return "unknown", "", ""
+
+
+async def _run_lark_cli(*args: str, timeout: float = 8.0) -> dict | None:
+    """Runs ``lark-cli`` with a tight timeout and parses its JSON payload."""
+    binary = shutil.which("lark-cli")
+    if not binary:
+        return None
+    env = {
+        **os.environ,
+        "LARKSUITE_CLI_NO_UPDATE_NOTIFIER": "1",
+        "LARKSUITE_CLI_NO_SKILLS_NOTIFIER": "1",
+    }
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            binary,
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=env,
+        )
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except (OSError, TimeoutError):
+        logger.debug("lark-cli %s failed or timed out", " ".join(args), exc_info=True)
+        return None
+    if proc.returncode != 0:
+        return None
+    text = stdout.decode("utf-8", errors="replace")
+    start = text.find("{")
+    if start < 0:
+        return None
+    try:
+        payload = json.loads(text[start:])
+    except ValueError:
+        return None
+    return payload if isinstance(payload, dict) and payload.get("ok") else None
+
+
+def _parse_event_dt(slot: object) -> datetime | None:
+    """Reads a datetime from a lark-cli calendar ``start_time`` / ``end_time`` dict."""
+    if not isinstance(slot, dict):
+        return None
+    raw = slot.get("datetime") or slot.get("timestamp")
+    if not raw:
+        return None
+    if isinstance(raw, int) or (isinstance(raw, str) and raw.isdigit()):
+        try:
+            return datetime.fromtimestamp(int(raw), tz=UTC)
+        except (ValueError, OSError):
+            return None
+    try:
+        return parse_start(str(raw))
+    except ValueError:
+        return None
+
+
+def _extract_event_info(ev: dict) -> dict:
+    """Normalizes one lark-cli calendar event dict into meeting fields."""
+    vchat = ev.get("vchat") if isinstance(ev.get("vchat"), dict) else {}
+    meeting_url = str(vchat.get("meeting_url") or "").strip()
+    _, meeting_no, _ = parse_invite(meeting_url) if meeting_url else ("", "", "")
+    start_dt = _parse_event_dt(ev.get("start_time"))
+    end_dt = _parse_event_dt(ev.get("end_time"))
+    duration_minutes: int | None = None
+    if start_dt and end_dt and end_dt > start_dt:
+        mins = int(round((end_dt - start_dt).total_seconds() / 60))
+        if 5 <= mins <= 24 * 60:
+            duration_minutes = mins
+    return {
+        "meeting_url": meeting_url,
+        "meeting_no": meeting_no,
+        "topic": str(ev.get("summary") or "").strip()[:300],
+        "starts_at": start_dt,
+        "duration_minutes": duration_minutes,
+    }
+
+
+def _pick_calendar_event(
+    events: list[dict],
+    *,
+    topic: str = "",
+    starts_at: datetime | None = None,
+    meeting_no: str = "",
+) -> dict | None:
+    """Selects the best matching calendar event from ``events``."""
+    if not events:
+        return None
+    clean_topic = topic.strip().lower()
+
+    if meeting_no:
+        for ev in events:
+            info = _extract_event_info(ev)
+            if info["meeting_no"] == meeting_no:
+                return info
+
+    scored: list[tuple[int, float, dict]] = []
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        info = _extract_event_info(ev)
+        summary = info["topic"].lower()
+        score = 0
+        if clean_topic and summary:
+            if summary == clean_topic:
+                score += 100
+            elif clean_topic in summary or summary in clean_topic:
+                score += 60
+        delta = float("inf")
+        if starts_at is not None and info["starts_at"] is not None:
+            delta = abs((info["starts_at"] - starts_at).total_seconds())
+            if delta <= 300:
+                score += 50
+            elif delta <= 3600:
+                score += 15
+        if score == 0:
+            continue
+        if info["meeting_url"]:
+            score += 5
+        scored.append((score, delta, info))
+
+    if not scored:
+        return None
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return scored[0][2]
+
+
+async def resolve_feishu_calendar_event(
+    *,
+    topic: str = "",
+    starts_at: datetime | None = None,
+    meeting_no: str = "",
+) -> dict | None:
+    """Resolves a Feishu calendar event's topic, time and VC meeting URL via ``lark-cli``.
+
+    Returns a dict with ``meeting_url``, ``meeting_no``, ``topic``,
+    ``starts_at`` and ``duration_minutes``, or None if unavailable/unmatched.
+    """
+    if not topic and starts_at is None and not meeting_no:
+        return None
+
+    if starts_at is not None:
+        local = starts_at.astimezone(SHANGHAI)
+        win_start = local.replace(hour=0, minute=0, second=0, microsecond=0)
+        win_end = local.replace(hour=23, minute=59, second=59, microsecond=0)
+    else:
+        now_local = utcnow().astimezone(SHANGHAI)
+        win_start = now_local - timedelta(hours=2)
+        win_end = now_local + timedelta(days=14)
+
+    payload = await _run_lark_cli(
+        "calendar",
+        "+agenda",
+        "--start",
+        win_start.isoformat(),
+        "--end",
+        win_end.isoformat(),
+        "--as",
+        "user",
+    )
+    events = payload.get("data") if isinstance(payload, dict) else None
+    if isinstance(events, list):
+        match = _pick_calendar_event(
+            events, topic=topic, starts_at=starts_at, meeting_no=meeting_no
+        )
+        if match is not None:
+            return match
+
+    if topic.strip():
+        search = await _run_lark_cli(
+            "calendar",
+            "+search-event",
+            "--query",
+            topic.strip(),
+            "--as",
+            "user",
+        )
+        raw = search.get("data") if isinstance(search, dict) else None
+        found = raw.get("items") if isinstance(raw, dict) else raw
+        if isinstance(found, list):
+            return _pick_calendar_event(
+                found, topic=topic, starts_at=starts_at, meeting_no=meeting_no
+            )
+    return None
 
 
 def parse_start(text: str) -> datetime:
@@ -147,6 +360,7 @@ def register_meeting(
     chat_id: int,
     invite_url: str,
     duration_minutes: int,
+    topic: str = "",
     note: str = "",
     starts_at: datetime | None = None,
 ) -> Meeting:
@@ -158,8 +372,10 @@ def register_meeting(
     """
     from team_bot.models import Bot, User
 
+    clean_url = unwrap_invite_url(invite_url)
     duration = timedelta(minutes=max(5, min(duration_minutes, 24 * 60)))
-    platform, meeting_no, minute_token = parse_invite(invite_url)
+    platform, meeting_no, minute_token = parse_invite(clean_url)
+    clean_topic = (topic.strip() or extract_topic_from_note(note))[:300]
     start = starts_at or utcnow()
     with state.session_factory() as session:
         chat = session.get(Chat, chat_id)
@@ -171,8 +387,9 @@ def register_meeting(
             chat_id=chat_id,
             project_id=chat.project_id,
             platform=platform,
-            invite_url=invite_url[:500],
+            invite_url=clean_url[:500],
             meeting_no=meeting_no,
+            topic=clean_topic,
             note=note[:500],
             minute_token=minute_token,
             starts_at=start,
@@ -182,16 +399,18 @@ def register_meeting(
         session.add(meeting)
         session.flush()
         if platform == "feishu":
-            label = meeting.meeting_no or invite_url
+            label = meeting.meeting_no or clean_url
+            title_part = f"「{meeting.topic}」" if meeting.topic else ""
             content = (
-                f"{owner.display_name} 给 {bot.name} 登记了会议（{label}），"
+                f"{owner.display_name} 给 {bot.name} 登记了会议{title_part}（{label}），"
                 f"{fmt_time(meeting.starts_at)} ~ {fmt_time(meeting.ends_at)}，"
                 "结束后自动拉取飞书妙记并发到这里"
             )
         else:
             meeting.status = "unsupported"
+            title_part = f"「{meeting.topic}」" if meeting.topic else ""
             content = (
-                f"{owner.display_name} 给 {bot.name} 登记了会议（{invite_url}）。"
+                f"{owner.display_name} 给 {bot.name} 登记了会议{title_part}（{clean_url}）。"
                 f"{PLATFORM_LABELS.get(platform, platform)} 暂不支持自动拉取纪要，仅作记录"
             )
         post_message(

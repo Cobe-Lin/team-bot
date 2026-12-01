@@ -249,27 +249,36 @@ async def cancel_schedule(schedule_id: int) -> str:
 @server.tool()
 async def register_meeting(
     invite_url: str,
+    topic: str = "",
     duration_minutes: int = 60,
     starts_at: str = "",
     note: str = "",
 ) -> str:
     """Registers a meeting invite link so its minutes are fetched afterwards.
 
-    Use when someone pastes a Zoom, Google Meet or Feishu (飞书) meeting link
-    and wants you to join or to follow up. For 飞书, once the meeting ends the
-    server fetches the 妙记 minutes and posts them as attachments in this
-    chat; you will then be woken to read them and report what you should do.
-    Other platforms are recorded but not auto-fetched yet.
+    Call this directly as soon as someone pastes a Zoom, Google Meet or Feishu
+    (飞书) meeting link or Feishu calendar share link
+    (``feishu.cn/calendar/share?token=...``) — the server resolves calendar
+    share links to the VC meeting number automatically, so do not manually run
+    calendar CLIs or search docs/repos before registering. For 飞书, once the
+    meeting ends the server fetches the 妙记 minutes and posts them as
+    attachments in this chat; you will then be woken to read them and follow up.
 
     Args:
-        invite_url: The meeting link the user sent.
-        duration_minutes: Expected length. Ask the user if unknown (default 60).
+        invite_url: The meeting or calendar share link the user sent.
+        topic: Meeting subject/title from the invite text (shown on the calendar).
+        duration_minutes: Expected length in minutes (default 60).
         starts_at: When the meeting starts, e.g. "2026-11-15 15:00" or ISO 8601;
             naive times are Asia/Shanghai. Empty means it starts now.
-        note: What the user wants you to look for in the minutes.
+        note: Optional focus points the user explicitly asked you to watch for.
     """
-    args = {"invite_url": invite_url, "duration_minutes": duration_minutes}
-    args |= {"starts_at": starts_at, "note": note}
+    args = {
+        "invite_url": invite_url,
+        "topic": topic,
+        "duration_minutes": duration_minutes,
+        "starts_at": starts_at,
+        "note": note,
+    }
     return await _forward("register_meeting", args)
 
 

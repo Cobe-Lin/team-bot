@@ -737,11 +737,15 @@ async def register_meeting(state, run, args: dict) -> str:
     polls after the expected end and posts the 妙记 as attachments in this
     chat; other platforms are recorded but not auto-fetched yet.
     """
+    from team_bot.meetings import service as meeting_service
     from team_bot.meetings.service import (
         PLATFORM_LABELS,
+        extract_topic_from_note,
         fmt_time,
+        is_feishu_calendar_share,
         parse_invite,
         parse_start,
+        unwrap_invite_url,
     )
     from team_bot.meetings.service import (
         register_meeting as add,
@@ -749,9 +753,10 @@ async def register_meeting(state, run, args: dict) -> str:
 
     if run.trigger_user_id is None:
         raise ToolError("只能在有人发起的对话中登记会议")
-    url = str(args.get("invite_url", "")).strip()
+    url = unwrap_invite_url(str(args.get("invite_url", "")))
     if not url or len(url) > 500:
         raise ToolError("缺少会议邀请链接，或链接过长")
+    duration_given = args.get("duration_minutes") not in (None, "")
     try:
         duration = int(args.get("duration_minutes") or 60)
     except (TypeError, ValueError) as exc:
@@ -769,10 +774,11 @@ async def register_meeting(state, run, args: dict) -> str:
                 "或 2026-11-15 15:00 这样的写法"
             ) from exc
     note = str(args.get("note") or "").strip()[:500]
+    topic = (str(args.get("topic") or "").strip() or extract_topic_from_note(note))[:300]
     platform, meeting_no, minute_token = parse_invite(url)
     if platform == "unknown":
         raise ToolError(
-            "无法识别这个会议链接；支持飞书（vc.feishu.cn / 妙记链接）、"
+            "无法识别这个会议链接；支持飞书（vc.feishu.cn / 日程分享 / 妙记链接）、"
             "Zoom（zoom.us/j/…）和 Google Meet（meet.google.com/…）"
         )
     if platform != "feishu":
@@ -784,10 +790,46 @@ async def register_meeting(state, run, args: dict) -> str:
             chat_id=run.chat_id,
             invite_url=url,
             duration_minutes=duration,
+            topic=topic,
             note=note,
             starts_at=starts_at,
         )
         return f"已登记 {label} 会议 id={meeting.id}，但该平台暂不支持自动拉取纪要，仅作记录"
+
+    if is_feishu_calendar_share(url):
+        resolved = await meeting_service.resolve_feishu_calendar_event(
+            topic=topic,
+            starts_at=starts_at,
+        )
+        if resolved and resolved.get("meeting_url"):
+            url = resolved["meeting_url"]
+            _, meeting_no, minute_token = parse_invite(url)
+            if not topic and resolved.get("topic"):
+                topic = resolved["topic"]
+            if starts_at is None and resolved.get("starts_at") is not None:
+                starts_at = resolved["starts_at"]
+            if not duration_given and resolved.get("duration_minutes"):
+                duration = resolved["duration_minutes"]
+        else:
+            raise ToolError(
+                "未能在飞书日历里查到该日程关联的视频会议号"
+                "（日程可能未开启视频会议或主机未登录飞书 CLI）；"
+                "请直接发 vc.feishu.cn 的入会链接或妙记链接"
+            )
+    elif meeting_no and not topic and not state.settings.fake_harness:
+        # Bare vc.feishu.cn/j/<no> link without topic: try a quick calendar lookup for the title.
+        resolved = await meeting_service.resolve_feishu_calendar_event(
+            starts_at=starts_at,
+            meeting_no=meeting_no,
+        )
+        if resolved:
+            if resolved.get("topic"):
+                topic = resolved["topic"]
+            if starts_at is None and resolved.get("starts_at") is not None:
+                starts_at = resolved["starts_at"]
+            if not duration_given and resolved.get("duration_minutes"):
+                duration = resolved["duration_minutes"]
+
     if not meeting_no and not minute_token:
         raise ToolError("飞书链接里没有会议号；直接发 vc.feishu.cn 的入会链接或妙记链接")
     meeting = add(
@@ -797,6 +839,7 @@ async def register_meeting(state, run, args: dict) -> str:
         chat_id=run.chat_id,
         invite_url=url,
         duration_minutes=duration,
+        topic=topic,
         note=note,
         starts_at=starts_at,
     )
@@ -810,13 +853,14 @@ async def register_meeting(state, run, args: dict) -> str:
             meeting_id=meeting.id,
         )
         session.commit()
+    title_part = f"「{meeting.topic}」" if meeting.topic else ""
     if minute_token:
         return (
-            f"已登记妙记链接 id={meeting.id}，会议已结束的话马上就能拉到纪要；"
+            f"已登记妙记链接 id={meeting.id}{title_part}，会议已结束的话马上就能拉到纪要；"
             "稍等片刻它会作为附件发到本会话"
         )
     return (
-        f"已登记飞书会议 id={meeting.id}（会议号 {meeting_no}），"
+        f"已登记飞书会议 id={meeting.id}{title_part}（会议号 {meeting_no}），"
         f"时间 {fmt_time(meeting.starts_at)} ~ {fmt_time(meeting.ends_at)}；"
         "会议结束后妙记会作为附件自动发到本会话，届时请阅读并汇总需要你跟进的事项"
     )

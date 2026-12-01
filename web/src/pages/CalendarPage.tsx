@@ -113,8 +113,13 @@ function fmtDay(iso: string | null): string {
   });
 }
 
+function topicFromNote(note: string): string {
+  const m = /(?:日程主题|会议主题|主题)\s*[：:]\s*([^\n。；;（(]+)/.exec(note);
+  return m ? m[1].trim() : '';
+}
+
 function titleOf(m: Meeting): string {
-  return m.topic || m.meeting_no || `${m.platform_label}会议`;
+  return m.topic || topicFromNote(m.note) || m.meeting_no || `${m.platform_label}会议`;
 }
 
 /** The meetings that overlap one day, sorted by start. */
@@ -853,6 +858,7 @@ function TimeGrid({
                           width: `calc(${100 / item.lanes}% - 4px)`,
                           left: `calc(${(100 / item.lanes) * item.lane}% + 2px)`,
                         }}
+                        title={`${titleOf(item.meeting)} · ${fmtRange(startDate, endDate)} · ${item.meeting.bot_name}`}
                         aria-label={`${titleOf(item.meeting)} ${item.meeting.platform_label} ${fmtRange(startDate, endDate)}`}
                       >
                         <span className={`w-full font-semibold ${narrow && heightPx >= 64 ? 'line-clamp-2' : 'truncate'}`}>
@@ -1005,8 +1011,16 @@ function MeetingDialog({
   const {authed} = useAuth();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const label = meeting.topic || meeting.invite_url;
+  const [editingTopic, setEditingTopic] = useState(false);
+  const [topicDraft, setTopicDraft] = useState(meeting.topic || topicFromNote(meeting.note));
+  const displayTitle = meeting.topic || topicFromNote(meeting.note);
+  const label = displayTitle || meeting.invite_url;
   const color = botColor(meeting.bot_id);
+
+  useEffect(() => {
+    setEditingTopic(false);
+    setTopicDraft(meeting.topic || topicFromNote(meeting.note));
+  }, [meeting.id, meeting.topic, meeting.note]);
 
   const act = async (fn: () => Promise<Meeting | null>) => {
     setError(null);
@@ -1020,6 +1034,18 @@ function MeetingDialog({
     }
   };
 
+  const saveTopic = (e: FormEvent) => {
+    e.preventDefault();
+    void act(async () => {
+      const updated = await authed<Meeting>(`/api/meetings/${meeting.id}`, {
+        method: 'PATCH',
+        body: {topic: topicDraft.trim()},
+      });
+      setEditingTopic(false);
+      return updated;
+    });
+  };
+
   const remove = () => {
     if (!confirm(`删除会议「${label}」的登记记录？`)) return;
     void act(async () => {
@@ -1030,7 +1056,7 @@ function MeetingDialog({
   };
 
   return (
-    <Modal open title={meeting.topic || `${meeting.platform_label}会议`} onClose={onClose}>
+    <Modal open title={displayTitle || `${meeting.platform_label}会议`} onClose={onClose}>
       <Notice tone="error">{error}</Notice>
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <Badge>{meeting.platform_label}</Badge>
@@ -1039,7 +1065,41 @@ function MeetingDialog({
           <span className={`size-2 rounded-full ${color.dot}`} aria-hidden />
           {meeting.bot_name}
         </span>
+        {meeting.can_manage && !editingTopic && (
+          <button
+            type="button"
+            aria-label="编辑会议主题"
+            onClick={() => {
+              setTopicDraft(meeting.topic || topicFromNote(meeting.note));
+              setEditingTopic(true);
+            }}
+            className="ml-auto inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-xs text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900"
+          >
+            <Icon name="edit" size={12} />
+            改主题
+          </button>
+        )}
       </div>
+
+      {editingTopic && (
+        <form onSubmit={saveTopic} className="mb-3 flex items-center gap-1.5">
+          <input
+            type="text"
+            value={topicDraft}
+            onChange={(e) => setTopicDraft(e.target.value)}
+            placeholder="输入会议主题"
+            aria-label="会议主题"
+            autoFocus
+            className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 outline-none focus:border-slate-500"
+          />
+          <Button size="sm" variant="primary" type="submit" disabled={busy}>
+            保存
+          </Button>
+          <Button size="sm" type="button" disabled={busy} onClick={() => setEditingTopic(false)}>
+            取消
+          </Button>
+        </form>
+      )}
 
       {meeting.last_error && (
         <div className="mb-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
