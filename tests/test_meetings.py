@@ -325,3 +325,67 @@ def test_meetings_api(client, alice, bob, fake, inproc_mcp, monkeypatch):
     assert client.delete(f"/api/meetings/{meeting_id}", headers=alice).status_code == 204
     remaining = client.get("/api/meetings", headers=alice).json()
     assert [m["id"] for m in remaining] == [group_id]
+
+
+def test_parse_invite_calendar_share_and_markdown_link():
+    share = "https://www.feishu.cn/calendar/share?token=d072568e399af0857cae73588fce6552"
+    assert parse_invite(share) == ("feishu", "", "")
+    assert parse_invite(f"[{share}]({share})") == ("feishu", "", "")
+    assert parse_invite(f"[入会]({FEISHU_JOIN})") == ("feishu", "123456789", "")
+
+
+def test_register_meeting_saves_topic_and_resolves_calendar_share(
+    client, alice, fake, inproc_mcp, monkeypatch
+):
+    async def fake_lark_cli(*args, **kwargs):
+        return {
+            "ok": True,
+            "data": [
+                {
+                    "summary": "集中办公",
+                    "start_time": {"datetime": "2026-12-02T02:00:00Z"},
+                    "end_time": {"datetime": "2026-12-02T11:00:00Z"},
+                    "vchat": {"meeting_url": "https://vc.feishu.cn/j/104879375"},
+                },
+                {
+                    "summary": "对下 support api 的需求",
+                    "start_time": {"datetime": "2026-12-02T02:30:00Z"},
+                    "end_time": {"datetime": "2026-12-02T03:00:00Z"},
+                    "vchat": {"meeting_url": "https://vc.feishu.cn/j/364755292"},
+                },
+            ],
+        }
+
+    monkeypatch.setattr(meeting_service, "_run_lark_cli", fake_lark_cli)
+
+    bot = make_bot(client, alice)
+    chat = open_dm(client, alice, bot["id"])
+    share = "https://www.feishu.cn/calendar/share?token=d072568e399af0857cae73588fce6552"
+    reply = mcp(
+        client,
+        alice,
+        chat["id"],
+        "register_meeting",
+        {
+            "invite_url": f"[{share}]({share})",
+            "topic": "对下 support api 的需求",
+            "starts_at": "2026-12-02 10:30",
+        },
+    )
+    meeting_id = meeting_id_of(reply)
+    assert "「对下 support api 的需求」" in reply
+    assert "364755292" in reply
+    with client.app.state.session_factory() as session:
+        m = session.get(Meeting, meeting_id)
+        assert m.topic == "对下 support api 的需求"
+        assert m.meeting_no == "364755292"
+        assert m.invite_url == "https://vc.feishu.cn/j/364755292"
+        assert int((m.ends_at - m.starts_at).total_seconds() // 60) == 30
+
+    # Owners can also rename a meeting's topic directly via PATCH /api/meetings/{id}.
+    patched = client.patch(
+        f"/api/meetings/{meeting_id}",
+        json={"topic": "Support API 需求评审"},
+        headers=alice,
+    ).json()
+    assert patched["topic"] == "Support API 需求评审"

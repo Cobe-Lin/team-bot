@@ -279,12 +279,20 @@ def system_prompt(
         f"\n当前时间：{utcnow().astimezone(SHANGHAI):%Y-%m-%d %H:%M %A}（Asia/Shanghai）"
     )
     parts.append(
-        "## 会议纪要\n有人发来会议邀请链接（飞书、Zoom、Google Meet）让你参会、要会议纪要、"
-        "或让你跟进会上事项时，调用 team-bot MCP 的 register_meeting 工具登记；飞书会议"
-        "结束后妙记会作为附件自动发到本会话，届时阅读附件，汇总需要你跟进执行的事项并回复。"
-        "用户说了会议开始时间就传 starts_at（如 2026-11-15 15:00），没说或已经开始了就不传；"
-        "不知道会议时长时先问发链接的人（默认 60 分钟）。"
-        "手动催取用 fetch_meeting_minutes，查看已登记的会议用 list_meetings。"
+        "## 会议纪要\n有人发来会议链接或飞书日程分享（如「参加下这个会议」「帮我记下这个会」）"
+        "让你参会、要会议纪要或会后跟进时：\n"
+        "- 这是**轻量登记动作**，优先级高于人设里的需求审查、方案调研或代码排查流程："
+        "不要提前翻历史聊天、不要搜云盘/读飞书文档/查代码库、"
+        "不要读 lark-calendar / lark-meeting 等 Skill 文档，"
+        "也不要在登记前发长篇提问清单；\n"
+        "- 直接从用户消息中提取 `invite_url`、`topic`（会议或日程主题，务必传给日历展示）、"
+        "`starts_at`（如 `2026-11-15 15:00`，没说或已开始可不传）和 `duration_minutes`"
+        "（可按起止时间算出，未知默认 60），"
+        "立即调用一次 team-bot MCP 的 `register_meeting` 工具；该工具已原生支持飞书视频会议链接、"
+        "妙记链接以及日程分享链接（`feishu.cn/calendar/share?token=...`，服务端会自动解析会议号）；\n"
+        "- 登记成功后用 2～3 句话简洁确认主题、时间与会议号即可，"
+        "等会议结束后妙记附件自动发到本会话时再展开阅读、总结和后续跟进。\n"
+        "- 手动催取用 `fetch_meeting_minutes`，查看已登记的会议用 `list_meetings`。"
     )
     parts.append(
         "## 发送文件\n要把你生成的图片、视频、图表或文档给用户看，调用 team-bot MCP 的"

@@ -50,8 +50,9 @@ class MeetingOut(BaseModel):
 
 
 class MeetingPatch(BaseModel):
-    """Status changes; ``retry`` re-arms a failed or cancelled meeting."""
+    """Editable fields and status changes; ``retry`` re-arms a failed or cancelled meeting."""
 
+    topic: str | None = None
     retry: bool = False
     cancelled: bool = False
 
@@ -131,16 +132,21 @@ def update_meeting(
     session: SessionDep,
     user: CurrentUser,
 ) -> MeetingOut:
-    """Cancels polling or re-arms a failed/cancelled meeting."""
+    """Updates topic, cancels polling or re-arms a failed/cancelled meeting."""
     meeting = _owned(session, meeting_id, user)
-    if meeting.platform != "feishu":
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "meeting_unsupported_platform")
-    if body.cancelled and meeting.status == "pending":
-        meeting.status = "cancelled"
-    elif body.retry and meeting.status in ("failed", "cancelled"):
-        meeting.status = "pending"
-        meeting.last_error = ""
-        meeting.attempts = 0
+    if body.topic is not None:
+        meeting.topic = body.topic.strip()[:300]
+    if body.cancelled or body.retry:
+        if meeting.platform != "feishu":
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT, "meeting_unsupported_platform"
+            )
+        if body.cancelled and meeting.status == "pending":
+            meeting.status = "cancelled"
+        elif body.retry and meeting.status in ("failed", "cancelled"):
+            meeting.status = "pending"
+            meeting.last_error = ""
+            meeting.attempts = 0
     session.commit()
     request.app.state.meeting_scheduler.sync(meeting)
     return _out(session, meeting, user)

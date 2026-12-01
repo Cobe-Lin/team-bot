@@ -245,3 +245,35 @@ test('bot filter reset button restores hidden calendars and month overflow opens
   expect(await screen.findByText('08:00')).toBeInTheDocument();
   expect(screen.getByRole('button', {name: /复盘会/})).toBeInTheDocument();
 });
+
+test('calendar falls back to topic in note and supports inline topic editing', async () => {
+  const row = meeting(9, {
+    topic: '',
+    meeting_no: '364755292',
+    note: '日程主题：对下 support api 的需求。重点关注接口口径',
+    starts_at: monday(10),
+    ends_at: monday(11),
+  });
+  let current = row;
+  mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/meetings': () => [200, [current]],
+    'PATCH /api/meetings/9': (body) => {
+      current = {...current, topic: (body as {topic: string}).topic};
+      return [200, current];
+    },
+  });
+  renderAt('/calendar');
+
+  // Displays the extracted topic instead of the bare meeting number.
+  const block = await screen.findByRole('button', {name: /对下 support api 的需求/});
+  await userEvent.click(block);
+  const dialog = await screen.findByRole('dialog');
+  await userEvent.click(within(dialog).getByRole('button', {name: '编辑会议主题'}));
+  const input = within(dialog).getByLabelText('会议主题');
+  await userEvent.clear(input);
+  await userEvent.type(input, 'Support API 需求评审');
+  await userEvent.click(within(dialog).getByRole('button', {name: '保存'}));
+
+  expect(await screen.findByRole('heading', {name: 'Support API 需求评审'})).toBeInTheDocument();
+});
