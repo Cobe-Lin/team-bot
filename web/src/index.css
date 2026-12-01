@@ -206,3 +206,102 @@
 .quote-flash {
   animation: msg-flash-ring 2.2s ease-out;
 }
+
+/* WYSIWYG inline Markdown composer (ProseMirror / Tiptap). */
+.composer-pm .ProseMirror {
+  outline: none;
+  min-height: 24px;
+  line-height: 1.5rem;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+.composer-pm .ProseMirror > p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+  color: color-mix(in srgb, var(--color-slate-500) 75%, transparent);
+}
+.composer-pm .ProseMirror p {
+  margin: 0;
+}
+.composer-pm .ProseMirror ul {
+  list-style-type: disc;
+  padding-left: 1.25rem;
+  margin: 0.125rem 0;
+}
+.composer-pm .ProseMirror ul ul {
+  list-style-type: circle;
+}
+.composer-pm .ProseMirror ol {
+  list-style-type: decimal;
+  padding-left: 1.35rem;
+  margin: 0.125rem 0;
+}
+.composer-pm .ProseMirror li > p {
+  margin: 0;
+}
+.composer-pm .ProseMirror ul > li::marker {
+  color: var(--color-slate-900);
+}
+.composer-pm .ProseMirror ol > li::marker {
+  color: var(--color-slate-500);
+  font-variant-numeric: tabular-nums;
+}
+.composer-pm .ProseMirror h1 {
+  font-size: 1.125rem;
+  font-weight: 600;
+  line-height: 1.45;
+  margin: 0.125rem 0;
+}
+.composer-pm .ProseMirror h2 {
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.45;
+  margin: 0.125rem 0;
+}
+.composer-pm .ProseMirror h3 {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.45;
+  margin: 0.125rem 0;
+}
+.composer-pm .ProseMirror blockquote {
+  border-left: 3px solid var(--color-slate-300);
+  padding-left: 0.625rem;
+  margin: 0.2rem 0;
+  color: var(--color-slate-600);
+}
+.composer-pm .ProseMirror code {
+  border-radius: 0.3rem;
+  background-color: var(--color-slate-100);
+  padding: 0.06rem 0.35rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.86em;
+}
+.composer-pm .ProseMirror pre {
+  border-radius: 0.625rem;
+  border: 1px solid var(--color-slate-200);
+  background-color: var(--color-slate-50);
+  padding: 0.5rem 0.75rem;
+  margin: 0.25rem 0;
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.84em;
+  line-height: 1.5;
+}
+.composer-pm .ProseMirror pre code {
+  background-color: transparent;
+  padding: 0;
+  font-size: inherit;
+}
+.composer-pm .ProseMirror a {
+  color: var(--color-slate-900);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.composer-pm .ProseMirror hr {
+  border: none;
+  border-top: 1px solid var(--color-slate-200);
+  margin: 0.45rem 0;
+}

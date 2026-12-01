@@ -66,7 +66,7 @@ function openChat(): string[] {
   return uploaded;
 }
 
-const clipboard = (files: File[], types: string[]) => ({clipboardData: {files, types}});
+const clipboard = (files: File[], types: string[]) => ({clipboardData: {files, types, getData: () => ''}});
 
 test('a pasted screenshot becomes an attachment with its own name', async () => {
   const uploaded = openChat();
