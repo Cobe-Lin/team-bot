@@ -79,6 +79,14 @@ test('recall your own message; recalled ones show a placeholder', async () => {
   // Only Alice's recent message offers recall: not the bot's, not one older than a day.
   const buttons = await screen.findAllByRole('button', {name: '撤回这条消息'});
   expect(buttons).toHaveLength(1);
+  // Pre-existing recalled message has no session copy, so no "重新编辑" button yet.
+  expect(screen.queryByRole('button', {name: '重新编辑'})).not.toBeInTheDocument();
+
   await userEvent.click(buttons[0]);
   await waitFor(() => expect(recalled).toBe(1));
+
+  // Recalling in the current session offers "重新编辑" which restores the text into the composer.
+  const reedit = await screen.findByRole('button', {name: '重新编辑'});
+  await userEvent.click(reedit);
+  expect(screen.getByRole('textbox', {name: '消息'})).toHaveValue('发错了');
 });

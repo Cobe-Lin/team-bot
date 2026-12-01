@@ -439,6 +439,9 @@ export function MessageItem({
   onQuote,
   onSelect,
   onStopBot,
+  onRecalled,
+  recalledContent,
+  onReedit,
   selecting = false,
   selected = false,
   showSender = true,
@@ -452,6 +455,12 @@ export function MessageItem({
   onSelect?(msg: ChatMessage): void;
   /** Stops one specific streaming bot (used in group chats). */
   onStopBot?(botId: number): void;
+  /** Called right after recalling this message so the session can offer re-editing. */
+  onRecalled?(updated: ChatMessage, originalContent: string): void;
+  /** Original text of a message this user just recalled in the current session. */
+  recalledContent?: string;
+  /** Inserts the recalled message's text back into the composer for editing. */
+  onReedit?(content: string): void;
   /** Selection mode: rows toggle on click and hover actions are hidden. */
   selecting?: boolean;
   selected?: boolean;
@@ -464,8 +473,21 @@ export function MessageItem({
   }
   if (msg.kind === 'recalled') {
     return (
-      <p id={`msg-${msg.id}`} className="py-2 text-center text-sm text-slate-500" data-testid="recalled">
-        {mine ? '你' : msg.sender_name} 撤回了一条消息
+      <p
+        id={`msg-${msg.id}`}
+        className="flex flex-wrap items-center justify-center gap-2 py-2 text-center text-sm text-slate-500"
+        data-testid="recalled"
+      >
+        <span>{mine ? '你' : msg.sender_name} 撤回了一条消息</span>
+        {mine && recalledContent && onReedit && (
+          <button
+            type="button"
+            onClick={() => onReedit(recalledContent)}
+            className="cursor-pointer font-medium text-slate-700 underline decoration-slate-300 underline-offset-2 transition hover:text-slate-900 hover:decoration-slate-900"
+          >
+            重新编辑
+          </button>
+        )}
       </p>
     );
   }
@@ -481,8 +503,10 @@ export function MessageItem({
   const recallable = !selecting && mine && msg.user_id !== null && !streaming && recallOpen(msg);
   const recall = async () => {
     if (!window.confirm('撤回这条消息？所有人都将看不到它，附件也会删除。已经读过它的 bot 仍记得内容。')) return;
+    const original = msg.content;
     try {
-      await authed(`/api/chats/${msg.chat_id}/messages/${msg.id}/recall`, {method: 'POST'});
+      const updated = await authed<ChatMessage>(`/api/chats/${msg.chat_id}/messages/${msg.id}/recall`, {method: 'POST'});
+      onRecalled?.(updated, original);
     } catch (e) {
       window.alert(e instanceof Error ? e.message : '撤回失败，请稍后再试');
     }
@@ -570,12 +594,12 @@ export function MessageItem({
             </span>
           )}
           {!mine && <RunTrace msg={msg} />}
-          {mine ? (
-            <p className="whitespace-pre-wrap break-words text-[15px] leading-relaxed">{msg.content}</p>
-          ) : msg.content ? (
+          {msg.content ? (
             <>
-              <Markdown streaming={streaming}>{msg.content}</Markdown>
-              {streaming && <span aria-hidden className="ml-0.5 inline-block h-4 w-1.5 animate-pulse rounded-sm bg-slate-400 align-text-bottom" />}
+              <Markdown streaming={!mine && streaming} inverted={mine} preserveBreaks={msg.bot_id === null}>
+                {msg.content}
+              </Markdown>
+              {!mine && streaming && <span aria-hidden className="ml-0.5 inline-block h-4 w-1.5 animate-pulse rounded-sm bg-slate-400 align-text-bottom" />}
             </>
           ) : null}
           <Attachments msg={msg} token={token} />
@@ -641,6 +665,101 @@ export function namePasted(file: File): File {
   return new File([file], `pasted-${stamp}-${suffix}.${ext}`, {type: file.type});
 }
 
+/** Returns true when `caret` lies inside an unclosed ``` fenced code block. */
+export function isInsideOpenFence(text: string, caret: number): boolean {
+  let fences = 0;
+  for (const line of text.slice(0, caret).split('\n')) {
+    if (/^\s*```/.test(line)) fences += 1;
+  }
+  return fences % 2 === 1;
+}
+
+/** Wraps (or unwraps) the selection in Markdown delimiters. */
+function applyWrap(
+  text: string,
+  start: number,
+  end: number,
+  before: string,
+  after: string,
+  placeholder: string,
+): {text: string; selStart: number; selEnd: number} {
+  const selected = text.slice(start, end);
+  if (
+    start >= before.length &&
+    text.slice(start - before.length, start) === before &&
+    text.slice(end, end + after.length) === after
+  ) {
+    const next = text.slice(0, start - before.length) + selected + text.slice(end + after.length);
+    return {text: next, selStart: start - before.length, selEnd: end - before.length};
+  }
+  const inner = selected || placeholder;
+  const next = text.slice(0, start) + before + inner + after + text.slice(end);
+  return {
+    text: next,
+    selStart: start + before.length,
+    selEnd: start + before.length + inner.length,
+  };
+}
+
+/** Prefixes every line touched by `[start, end]` with a Markdown line marker (`- `, `> `). */
+function applyLinePrefix(
+  text: string,
+  start: number,
+  end: number,
+  prefix: string,
+): {text: string; selStart: number; selEnd: number} {
+  const lineStart = text.lastIndexOf('\n', start - 1) + 1;
+  const lineEndIdx = text.indexOf('\n', end);
+  const blockEnd = lineEndIdx === -1 ? text.length : lineEndIdx;
+  const lines = text.slice(lineStart, blockEnd).split('\n');
+  const prefixed = lines.map((line) => (line.startsWith(prefix) ? line.slice(prefix.length) : `${prefix}${line}`));
+  const replacement = prefixed.join('\n');
+  const next = text.slice(0, lineStart) + replacement + text.slice(blockEnd);
+  return {
+    text: next,
+    selStart: start === end ? lineStart + replacement.length : lineStart,
+    selEnd: lineStart + replacement.length,
+  };
+}
+
+/** Inserts or wraps selection in a fenced Markdown code block. */
+function applyCodeBlock(
+  text: string,
+  start: number,
+  end: number,
+): {text: string; selStart: number; selEnd: number} {
+  const selected = text.slice(start, end);
+  const lead = start > 0 && text[start - 1] !== '\n' ? '\n' : '';
+  const trail = end < text.length && text[end] !== '\n' ? '\n' : '';
+  const open = `${lead}\`\`\`\n`;
+  const close = `\n\`\`\`${trail}`;
+  const body = selected || '';
+  const next = text.slice(0, start) + open + body + close + text.slice(end);
+  const pos = start + open.length;
+  return {text: next, selStart: pos, selEnd: pos + body.length};
+}
+
+/** Continues `- `, `* `, `1. `, or `> ` markers on Shift+Enter, or clears an empty marker line. */
+function continueListOnNewline(text: string, start: number, end: number): {text: string; caret: number} | null {
+  if (start !== end) return null;
+  const lineStart = text.lastIndexOf('\n', start - 1) + 1;
+  const lineBefore = text.slice(lineStart, start);
+  const m = /^(\s*)(?:([-*+]) |(\d+)\. |(>) )(.*)$/.exec(lineBefore);
+  if (!m) return null;
+  const [, indent, bullet, num, quoteMark, rest] = m;
+  if (!rest.trim() && text.slice(start).split('\n', 1)[0].trim() === '') {
+    // Pressing Shift+Enter on an empty list/quote line exits the list cleanly.
+    const next = text.slice(0, lineStart) + text.slice(start);
+    return {text: next, caret: lineStart};
+  }
+  const nextMarker = num ? `${Number(num) + 1}. ` : bullet ? `${bullet} ` : `${quoteMark} `;
+  const insert = `\n${indent}${nextMarker}`;
+  return {
+    text: text.slice(0, start) + insert + text.slice(end),
+    caret: start + insert.length,
+  };
+}
+
 /** An active (running or queued) bot that can be stopped individually. */
 export interface BusyBot {
   id: number;
@@ -649,14 +768,14 @@ export interface BusyBot {
   queued?: boolean;
 }
 
-/** Message input with attachments, Enter-to-send and a single- or multi-bot stop button. */
+/** Message input with attachments, Markdown formatting/preview, Enter-to-send and per-bot stop. */
 export function Composer({
   chatId,
   busy,
   busyBots,
   onSent,
   onStop,
-  placeholder = '输入消息，Enter 发送，Shift+Enter 换行',
+  placeholder = '输入消息，支持 Markdown；Enter 发送，Shift+Enter 换行',
   mentions = [],
   inputRef,
   value: controlled,
@@ -688,12 +807,15 @@ export function Composer({
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [stopMenuOpen, setStopMenuOpen] = useState(false);
+  const [mdOpen, setMdOpen] = useState(false);
+  const [preview, setPreview] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const localRef = useRef<HTMLTextAreaElement>(null);
   const stopWrapRef = useRef<HTMLDivElement>(null);
   const area = inputRef ?? localRef;
   const multiBusy = (busyBots?.length ?? 0) > 1;
   const showStopMenu = stopMenuOpen && multiBusy;
+  const showPreview = mdOpen && preview;
 
   useEffect(() => {
     if (!showStopMenu) return;
@@ -720,15 +842,53 @@ export function Composer({
 
   // Picking a message to quote moves the cursor to the input.
   useEffect(() => {
-    if (quote) area.current?.focus();
+    if (quote) {
+      setPreview(false);
+      area.current?.focus();
+    }
   }, [quote, area]);
+
+  // External text insertions (e.g. clicking "重新编辑" on a recalled message) exit preview mode.
+  const prevTextRef = useRef(text);
+  useEffect(() => {
+    if (prevTextRef.current !== text) {
+      prevTextRef.current = text;
+      if (preview) {
+        setPreview(false);
+        requestAnimationFrame(() => {
+          const el = area.current;
+          if (!el) return;
+          el.focus();
+          const len = el.value.length;
+          el.setSelectionRange(len, len);
+        });
+      }
+    }
+  }, [text, preview, area]);
 
   useLayoutEffect(() => {
     const el = area.current;
-    if (!el) return;
+    if (!el || showPreview) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
-  }, [text, area]);
+    el.style.height = `${Math.min(el.scrollHeight, 260)}px`;
+  }, [text, area, showPreview]);
+
+  const applyFormat = (
+    fn: (src: string, start: number, end: number) => {text: string; selStart: number; selEnd: number},
+  ) => {
+    setPreview(false);
+    const el = area.current;
+    const start = el?.selectionStart ?? text.length;
+    const end = el?.selectionEnd ?? text.length;
+    const res = fn(text, start, end);
+    setText(res.text);
+    requestAnimationFrame(() => {
+      const target = area.current;
+      if (!target) return;
+      target.focus();
+      target.setSelectionRange(res.selStart, res.selEnd);
+    });
+  };
 
   const [dragging, setDragging] = useState(false);
 
@@ -760,6 +920,7 @@ export function Composer({
       });
       setText('');
       setFiles([]);
+      setPreview(false);
       onQuoteClear?.();
       onSent(msg);
     } catch (e) {
@@ -796,13 +957,55 @@ export function Composer({
   };
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing) return;
     if (e.key === 'Escape' && quote) {
       onQuoteClear?.();
-    } else if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+      const key = e.key.toLowerCase();
+      if (key === 'b') {
+        e.preventDefault();
+        applyFormat((s, a, b) => applyWrap(s, a, b, '**', '**', '加粗文本'));
+        return;
+      }
+      if (key === 'i') {
+        e.preventDefault();
+        applyFormat((s, a, b) => applyWrap(s, a, b, '*', '*', '斜体文本'));
+        return;
+      }
+      if (key === 'e') {
+        e.preventDefault();
+        applyFormat((s, a, b) => applyWrap(s, a, b, '`', '`', 'code'));
+        return;
+      }
+    }
+    if (e.key === 'Enter' && e.shiftKey) {
+      const start = e.currentTarget.selectionStart ?? text.length;
+      const end = e.currentTarget.selectionEnd ?? text.length;
+      const cont = continueListOnNewline(text, start, end);
+      if (cont) {
+        e.preventDefault();
+        setText(cont.text);
+        requestAnimationFrame(() => {
+          const el = area.current;
+          if (!el) return;
+          el.focus();
+          el.setSelectionRange(cont.caret, cont.caret);
+        });
+      }
+      return;
+    }
+    if (e.key === 'Enter' && !e.shiftKey) {
+      const caret = e.currentTarget.selectionStart ?? text.length;
+      if (isInsideOpenFence(text, caret)) return;
       e.preventDefault();
       void send();
     }
   };
+
+  const fmtBtnClass =
+    'inline-flex h-7 cursor-pointer items-center justify-center gap-1 rounded-lg px-2 text-xs text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900';
 
   return (
     <div className="px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
@@ -838,6 +1041,115 @@ export function Composer({
           </button>
         </div>
       )}
+      {mdOpen && (
+        <div
+          role="toolbar"
+          aria-label="Markdown 格式工具栏"
+          className="mb-1.5 flex flex-wrap items-center gap-0.5 border-b border-slate-100 px-1 pb-1.5"
+        >
+          <button
+            type="button"
+            aria-label="加粗"
+            title="加粗（⌘B）"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => applyFormat((s, a, b) => applyWrap(s, a, b, '**', '**', '加粗文本'))}
+            className={`${fmtBtnClass} font-bold`}
+          >
+            B
+          </button>
+          <button
+            type="button"
+            aria-label="斜体"
+            title="斜体（⌘I）"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => applyFormat((s, a, b) => applyWrap(s, a, b, '*', '*', '斜体文本'))}
+            className={`${fmtBtnClass} italic`}
+          >
+            I
+          </button>
+          <button
+            type="button"
+            aria-label="行内代码"
+            title="行内代码（⌘E）"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => applyFormat((s, a, b) => applyWrap(s, a, b, '`', '`', 'code'))}
+            className={`${fmtBtnClass} font-mono`}
+          >
+            {'</>'}
+          </button>
+          <button
+            type="button"
+            aria-label="代码块"
+            title="代码块"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => applyFormat(applyCodeBlock)}
+            className={fmtBtnClass}
+          >
+            <Icon name="terminal" size={13} />
+            代码块
+          </button>
+          <button
+            type="button"
+            aria-label="无序列表"
+            title="无序列表"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => applyFormat((s, a, b) => applyLinePrefix(s, a, b, '- '))}
+            className={fmtBtnClass}
+          >
+            <Icon name="listCheck" size={13} />
+            列表
+          </button>
+          <button
+            type="button"
+            aria-label="引用块"
+            title="引用块"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => applyFormat((s, a, b) => applyLinePrefix(s, a, b, '> '))}
+            className={fmtBtnClass}
+          >
+            <Icon name="quote" size={12} />
+            引用
+          </button>
+          <button
+            type="button"
+            aria-label="插入链接"
+            title="插入链接"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => applyFormat((s, a, b) => applyWrap(s, a, b, '[', '](https://)', '链接文字'))}
+            className={fmtBtnClass}
+          >
+            <Icon name="link" size={13} />
+            链接
+          </button>
+          <div className="ml-auto inline-flex rounded-full bg-slate-100 p-0.5 text-[11px]">
+            <button
+              type="button"
+              aria-pressed={!showPreview}
+              onClick={() => {
+                setPreview(false);
+                requestAnimationFrame(() => area.current?.focus());
+              }}
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 font-medium transition-colors ${
+                !showPreview ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              <Icon name="edit" size={11} />
+              编辑
+            </button>
+            <button
+              type="button"
+              aria-pressed={showPreview}
+              onClick={() => setPreview(true)}
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 font-medium transition-colors ${
+                showPreview ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              <Icon name="eye" size={11} />
+              预览
+            </button>
+          </div>
+        </div>
+      )}
       {files.length > 0 && (
         <ul className="mb-1.5 flex flex-wrap gap-1.5">
           {files.map((f) => (
@@ -866,17 +1178,49 @@ export function Composer({
         >
           <Icon name="plus" />
         </button>
-        <textarea
-          ref={area}
-          rows={1}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={onKey}
-          onPaste={onPaste}
-          placeholder={placeholder}
-          aria-label="消息"
-          className="max-h-[200px] min-h-[40px] flex-1 resize-none bg-transparent px-1 py-2 text-base outline-none placeholder:text-slate-500 sm:text-[15px]"
-        />
+        <button
+          type="button"
+          aria-label="Markdown 格式"
+          aria-pressed={mdOpen}
+          title={mdOpen ? '收起 Markdown 格式工具栏' : '展开 Markdown 格式与预览'}
+          onClick={() => {
+            setMdOpen((v) => {
+              if (v) setPreview(false);
+              return !v;
+            });
+          }}
+          className={`flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors ${
+            mdOpen
+              ? 'bg-slate-900 text-white hover:bg-slate-700'
+              : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'
+          }`}
+        >
+          <Icon name="code" size={17} />
+        </button>
+        {showPreview ? (
+          <div
+            data-testid="composer-preview"
+            className="max-h-[260px] min-h-[40px] flex-1 overflow-y-auto rounded-2xl bg-slate-50 px-3 py-2 text-slate-900"
+          >
+            {text.trim() ? (
+              <Markdown preserveBreaks>{text}</Markdown>
+            ) : (
+              <p className="text-sm text-slate-400">暂无内容，切回「编辑」输入 Markdown</p>
+            )}
+          </div>
+        ) : (
+          <textarea
+            ref={area}
+            rows={1}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={onKey}
+            onPaste={onPaste}
+            placeholder={placeholder}
+            aria-label="消息"
+            className="max-h-[260px] min-h-[40px] flex-1 resize-none bg-transparent px-1 py-2 text-base outline-none placeholder:text-slate-500 sm:text-[15px]"
+          />
+        )}
         {busy && (
           <div ref={stopWrapRef} className="relative shrink-0">
             {showStopMenu && busyBots && (
@@ -1089,10 +1433,13 @@ export function useChatStream(chatId: number, initialBusy: number[], initialQueu
     if (messages[0].id < id) return false;
     const pages: ChatMessage[][] = [];
     let before = messages[0].id;
-    let more = hasMore;
+    let more = true;
     while (more && before > id) {
       const page = await authed<ChatMessage[]>(`/api/chats/${chatId}/messages?limit=200&before=${before}`);
-      if (!page.length) break;
+      if (!page.length) {
+        more = false;
+        break;
+      }
       pages.unshift(page);
       more = page.length === 200;
       before = page[0].id;
@@ -1100,13 +1447,81 @@ export function useChatStream(chatId: number, initialBusy: number[], initialQueu
     const rows = pages.flat();
     if (rows.length) {
       setHasMore(more);
-      setMessages((ms) => [...rows, ...(ms ?? [])]);
+      setMessages((ms) => {
+        const cur = ms ?? [];
+        const seen = new Set(cur.map((m) => m.id));
+        return [...rows.filter((m) => !seen.has(m.id)), ...cur];
+      });
     }
     return rows.some((m) => m.id === id);
   };
 
   return {messages, busy, queued, hasMore, error, upsert, loadOlder, loadThrough, connected};
 }
+
+/** Finds the bounding rect of the first case-insensitive match of `keyword` inside `root`. */
+function findKeywordRect(root: HTMLElement, keyword: string): DOMRect | null {
+  const needle = keyword.trim().toLowerCase();
+  if (!needle || typeof document.createTreeWalker !== 'function') return null;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let node: Node | null = walker.nextNode();
+  while (node) {
+    const val = node.nodeValue;
+    if (val) {
+      const idx = val.toLowerCase().indexOf(needle);
+      if (idx >= 0) {
+        const range = document.createRange();
+        if (typeof range.getBoundingClientRect !== 'function') return null;
+        range.setStart(node, idx);
+        range.setEnd(node, idx + needle.length);
+        const rect = range.getBoundingClientRect();
+        if (rect.height > 0 || rect.width > 0) return rect;
+      }
+    }
+    node = walker.nextNode();
+  }
+  return null;
+}
+
+/** Computes and applies the exact scrollTop inside `container` for target message `el`. */
+function scrollMessageIntoView(
+  container: HTMLElement,
+  el: HTMLElement,
+  keyword: string | undefined,
+  allowSmooth: boolean,
+): void {
+  const cRect = container.getBoundingClientRect();
+  const eRect = el.getBoundingClientRect();
+  if (cRect.height <= 0 || eRect.height <= 0) {
+    el.scrollIntoView?.({behavior: allowSmooth ? 'smooth' : 'auto', block: 'center'});
+    return;
+  }
+  const kwRect = keyword ? findKeywordRect(el, keyword) : null;
+  let desiredTop: number;
+  if (kwRect) {
+    const kwOffset = kwRect.top - cRect.top + container.scrollTop;
+    desiredTop = kwOffset - cRect.height / 2 + kwRect.height / 2;
+  } else {
+    const elOffset = eRect.top - cRect.top + container.scrollTop;
+    // Tall messages (e.g. long Markdown replies) align near the top instead of burying their start.
+    desiredTop =
+      eRect.height > cRect.height * 0.65
+        ? elOffset - 24
+        : elOffset - (cRect.height - eRect.height) / 2;
+  }
+  const maxTop = Math.max(0, container.scrollHeight - cRect.height);
+  const targetTop = Math.max(0, Math.min(desiredTop, maxTop));
+  const far = Math.abs(targetTop - container.scrollTop) > cRect.height * 1.5;
+  const behavior: ScrollBehavior = allowSmooth && !far ? 'smooth' : 'auto';
+  if (typeof container.scrollTo === 'function') {
+    container.scrollTo({top: targetTop, behavior});
+  } else {
+    container.scrollTop = targetTop;
+  }
+}
+
+/** Jump function signature exposed via `jumpRef`. */
+export type JumpToMessageFn = (id: number, keyword?: string) => Promise<boolean>;
 
 /** Scrollable message list that sticks to the bottom while the user is there. */
 export function MessageList({
@@ -1118,6 +1533,9 @@ export function MessageList({
   renderCard,
   onQuote,
   onStopBot,
+  onRecalled,
+  recalledTexts,
+  onReedit,
   onLoadThrough,
   showSender = true,
   jumpRef,
@@ -1132,23 +1550,44 @@ export function MessageList({
   onQuote?(msg: ChatMessage): void;
   /** Stops one specific streaming bot (used in group chats). */
   onStopBot?(botId: number): void;
+  /** Called when a user recalls a message so the caller can remember its text for re-editing. */
+  onRecalled?(updated: ChatMessage, originalContent: string): void;
+  /** Session-only map of `{messageId: originalText}` for messages this user recalled. */
+  recalledTexts?: Record<number, string>;
+  /** Restores a recalled message's original text into the composer. */
+  onReedit?(content: string): void;
   /** Loads older messages until the given one is present; see `useChatStream`. */
   onLoadThrough?(id: number): Promise<boolean>;
   /** Shows bot avatars and names next to replies; see `MessageItem`. */
   showSender?: boolean;
   /** Receives the list's jump function, so the header search can use it. */
-  jumpRef?: MutableRefObject<((id: number) => Promise<boolean>) | null>;
+  jumpRef?: MutableRefObject<JumpToMessageFn | null>;
 }) {
   const {user} = useAuth();
   const box = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const jumpLockRef = useRef(false);
+  const cancelStabilizeRef = useRef<(() => void) | null>(null);
+  const flashTimerRef = useRef<number | undefined>(undefined);
   const [atBottom, setAtBottom] = useState(true);
   const last = messages[messages.length - 1];
   const [selected, setSelected] = useState<number[] | null>(null);
   const [sharing, setSharing] = useState(false);
   const selecting = selected !== null;
 
-  useEffect(() => setSelected(null), [chatId]);
+  useEffect(() => {
+    setSelected(null);
+    cancelStabilizeRef.current?.();
+    cancelStabilizeRef.current = null;
+  }, [chatId]);
+  useEffect(
+    () => () => {
+      cancelStabilizeRef.current?.();
+      window.clearTimeout(flashTimerRef.current);
+    },
+    [],
+  );
   useEffect(() => {
     if (!selecting) return;
     const onKey = (e: globalThis.KeyboardEvent) => {
@@ -1167,25 +1606,79 @@ export function MessageList({
 
   useLayoutEffect(() => {
     const el = box.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
+    if (el && stick.current && !jumpLockRef.current) el.scrollTop = el.scrollHeight;
   }, [messages.length, last?.content, last?.status]);
 
-  const jumpTo = async (id: number): Promise<boolean> => {
-    // Leaving the bottom keeps newly loaded pages from snapping the list back down.
+  const jumpTo = async (id: number, keyword?: string): Promise<boolean> => {
+    cancelStabilizeRef.current?.();
+    cancelStabilizeRef.current = null;
+    // Leaving the bottom keeps newly loaded pages or incoming deltas from snapping back down.
     stick.current = false;
-    if (!document.getElementById(`msg-${id}`) && !(await onLoadThrough?.(id))) return false;
-    // The loaded page renders on a later frame.
-    for (let i = 0; i < 20; i++) {
-      const el = document.getElementById(`msg-${id}`);
-      if (el) {
-        el.scrollIntoView?.({behavior: 'smooth', block: 'center'});
-        el.classList.add('quote-flash');
-        window.setTimeout(() => el.classList.remove('quote-flash'), 1200);
-        return true;
-      }
+    jumpLockRef.current = true;
+    const existed = Boolean(document.getElementById(`msg-${id}`));
+    if (!existed && !(await onLoadThrough?.(id))) {
+      jumpLockRef.current = false;
+      return false;
+    }
+    // Wait until React commits the loaded page (and one extra frame for layout/images).
+    let el: HTMLElement | null = null;
+    for (let i = 0; i < 24; i++) {
+      el = document.getElementById(`msg-${id}`);
+      if (el) break;
       await new Promise((r) => requestAnimationFrame(r));
     }
-    return false;
+    if (!el || !box.current) {
+      jumpLockRef.current = false;
+      return false;
+    }
+    const container = box.current;
+    const targetEl = el;
+    scrollMessageIntoView(container, targetEl, keyword, existed);
+
+    // Re-trigger the flash animation cleanly even when jumping to the same message twice.
+    targetEl.classList.remove('quote-flash');
+    void targetEl.offsetWidth;
+    targetEl.classList.add('quote-flash');
+    window.clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = window.setTimeout(() => targetEl.classList.remove('quote-flash'), 2200);
+
+    // Hold scroll position steady while async images / lazy charts above finish laying out.
+    const cleanupFns: Array<() => void> = [];
+    const finish = () => {
+      jumpLockRef.current = false;
+      while (cleanupFns.length) cleanupFns.pop()?.();
+      if (cancelStabilizeRef.current === finish) cancelStabilizeRef.current = null;
+    };
+    cancelStabilizeRef.current = finish;
+
+    const realign = () => {
+      if (!jumpLockRef.current) return;
+      const fresh = document.getElementById(`msg-${id}`);
+      if (fresh && box.current) scrollMessageIntoView(box.current, fresh, keyword, false);
+    };
+
+    const rafId = requestAnimationFrame(realign);
+    cleanupFns.push(() => cancelAnimationFrame(rafId));
+
+    if (typeof ResizeObserver !== 'undefined' && contentRef.current) {
+      const ro = new ResizeObserver(realign);
+      ro.observe(contentRef.current);
+      cleanupFns.push(() => ro.disconnect());
+    }
+
+    const onUserScroll = () => finish();
+    container.addEventListener('wheel', onUserScroll, {passive: true});
+    container.addEventListener('touchstart', onUserScroll, {passive: true});
+    container.addEventListener('pointerdown', onUserScroll, {passive: true});
+    cleanupFns.push(() => {
+      container.removeEventListener('wheel', onUserScroll);
+      container.removeEventListener('touchstart', onUserScroll);
+      container.removeEventListener('pointerdown', onUserScroll);
+    });
+
+    const settleTimer = window.setTimeout(finish, 1000);
+    cleanupFns.push(() => window.clearTimeout(settleTimer));
+    return true;
   };
   useEffect(() => {
     if (!jumpRef) return;
@@ -1196,6 +1689,7 @@ export function MessageList({
   });
 
   const scrollToBottom = () => {
+    cancelStabilizeRef.current?.();
     const el = box.current;
     if (!el) return;
     stick.current = true;
@@ -1204,18 +1698,19 @@ export function MessageList({
   };
 
   return (
-    <JumpToMessage.Provider value={jumpTo}>
+    <JumpToMessage.Provider value={(id) => jumpTo(id)}>
     <div className="relative flex min-h-0 flex-1 flex-col">
     <div
       ref={box}
       onScroll={(e) => {
         const el = e.currentTarget;
         const near = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
-        stick.current = near;
+        if (!jumpLockRef.current) stick.current = near;
         setAtBottom(near);
       }}
       className="min-h-0 flex-1 overflow-y-auto bg-white px-3 py-4 sm:px-6"
     >
+      <div ref={contentRef}>
       {hasMore && (
         <div className="mb-2 text-center">
           <Button size="sm" variant="ghost" onClick={onLoadOlder}>
@@ -1234,11 +1729,15 @@ export function MessageList({
           onQuote={onQuote}
           onSelect={chatId === undefined ? undefined : toggle}
           onStopBot={onStopBot}
+          onRecalled={onRecalled}
+          recalledContent={recalledTexts?.[m.id]}
+          onReedit={onReedit}
           selecting={selecting}
           selected={selected?.includes(m.id) ?? false}
           showSender={showSender}
         />
       ))}
+      </div>
     </div>
     {!atBottom && messages.length > 0 && (
       <button
@@ -1366,7 +1865,28 @@ function DmView({chat}: {chat: ChatDetail}) {
   const [confirm, setConfirm] = useState(false);
   const [quote, setQuote] = useState<ChatMessage | null>(null);
   const [searching, setSearching] = useState(false);
-  const jumpRef = useRef<((id: number) => Promise<boolean>) | null>(null);
+  const [text, setText] = useState(() => loadDraft(user?.id, chat.id).text);
+  const [recalledTexts, setRecalledTexts] = useState<Record<number, string>>({});
+  const area = useRef<HTMLTextAreaElement>(null);
+  const jumpRef = useRef<JumpToMessageFn | null>(null);
+  const searchQueryRef = useRef('');
+
+  const handleRecalled = (updated: ChatMessage, originalContent: string) => {
+    stream.upsert(updated);
+    if (originalContent.trim()) {
+      setRecalledTexts((prev) => ({...prev, [updated.id]: originalContent}));
+    }
+  };
+  const handleReedit = (content: string) => {
+    setText((cur) => (cur.trim() ? `${cur}\n${content}` : content));
+    requestAnimationFrame(() => {
+      const el = area.current;
+      if (!el) return;
+      el.focus();
+      const len = el.value.length;
+      el.setSelectionRange(len, len);
+    });
+  };
 
   const remove = async () => {
     await authed(`/api/chats/${chat.id}`, {method: 'DELETE'});
@@ -1411,6 +1931,9 @@ function DmView({chat}: {chat: ChatDetail}) {
           onLoadThrough={stream.loadThrough}
           avatars={avatars}
           onQuote={setQuote}
+          onRecalled={handleRecalled}
+          recalledTexts={recalledTexts}
+          onReedit={handleReedit}
           showSender={false}
           jumpRef={jumpRef}
         />
@@ -1423,7 +1946,10 @@ function DmView({chat}: {chat: ChatDetail}) {
         <MessageSearch
           chatId={chat.id}
           chatTitle={chat.title || '私聊'}
-          jump={(id) => jumpRef.current?.(id) ?? Promise.resolve(false)}
+          onHighlight={(q) => {
+            searchQueryRef.current = q;
+          }}
+          jump={(id) => jumpRef.current?.(id, searchQueryRef.current) ?? Promise.resolve(false)}
           onClose={() => setSearching(false)}
         />
       )}
@@ -1434,6 +1960,9 @@ function DmView({chat}: {chat: ChatDetail}) {
         onStop={() => authed(`/api/chats/${chat.id}/interrupt`, {body: {}}).catch(() => undefined)}
         quote={quote}
         onQuoteClear={() => setQuote(null)}
+        inputRef={area}
+        value={text}
+        onChange={setText}
       />
       <Modal open={confirm} title="删除会话" onClose={() => setConfirm(false)}>
         <p className="text-sm text-slate-600">删除后聊天记录无法恢复。</p>

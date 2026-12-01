@@ -132,10 +132,22 @@ const GFM: Options['remarkPlugins'] = [[remarkGfm, {singleTilde: false}]];
  * Renders untrusted Markdown safely (raw HTML is not interpreted).
  *
  * @param streaming The text is still arriving, so OpenUI blocks may be incomplete.
+ * @param inverted Styled for dark user bubbles (`bg-slate-900 text-white`).
+ * @param preserveBreaks Preserves single newlines inside paragraphs (Shift+Enter in chat).
  */
-export function Markdown({children, streaming = false}: {children: string; streaming?: boolean}) {
+export function Markdown({
+  children,
+  streaming = false,
+  inverted = false,
+  preserveBreaks = false,
+}: {
+  children: string;
+  streaming?: boolean;
+  inverted?: boolean;
+  preserveBreaks?: boolean;
+}) {
   return (
-    <div className="md">
+    <div className={`md${inverted ? ' md-inverted' : ''}${preserveBreaks ? ' md-breaks' : ''}`}>
       <ReactMarkdown remarkPlugins={GFM} components={streaming ? live : settled}>
         {children}
       </ReactMarkdown>

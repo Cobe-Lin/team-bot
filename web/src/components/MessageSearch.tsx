@@ -1,14 +1,15 @@
 /**
  * @fileoverview Keyword search over one chat's history, in a Feishu-style
  * panel that slides in from the right over the conversation. Results show a
- * highlighted snippet; clicking one pages the message list in and flashes
- * the target message.
+ * highlighted snippet; clicking one pages the message list in, locks onto the
+ * matched content and flashes the target message.
  */
 import {useEffect, useRef, useState} from 'react';
 
 import {useAuth} from '../auth';
 import type {ChatMessage} from '../types';
 import {Icon} from './icons';
+import {Spinner} from './RunTrace';
 import {Loading, Notice} from './ui';
 
 /** Characters shown around the first match in a result snippet. */
@@ -32,11 +33,14 @@ export function MessageSearch({
   chatId,
   chatTitle,
   jump,
+  onHighlight,
   onClose,
 }: {
   chatId: number;
   chatTitle: string;
   jump(id: number): Promise<boolean>;
+  /** Optional hook receiving the matched keyword right before jumping so the list can aim at it. */
+  onHighlight?(query: string): void;
   onClose(): void;
 }) {
   const {authed} = useAuth();
@@ -44,6 +48,7 @@ export function MessageSearch({
   const [results, setResults] = useState<ChatMessage[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [miss, setMiss] = useState(false);
+  const [jumpingId, setJumpingId] = useState<number | null>(null);
   const input = useRef<HTMLInputElement>(null);
 
   useEffect(() => input.current?.focus(), []);
@@ -56,6 +61,7 @@ export function MessageSearch({
   // Debounced search; empty input clears the results.
   useEffect(() => {
     const q = query.trim();
+    setMiss(false);
     if (!q) {
       setResults(null);
       setError(null);
@@ -82,11 +88,19 @@ export function MessageSearch({
   }, [query, chatId, authed]);
 
   const open = async (msg: ChatMessage) => {
-    if (!(await jump(msg.id))) {
-      setMiss(true);
-      return;
+    if (jumpingId !== null) return;
+    setMiss(false);
+    setJumpingId(msg.id);
+    onHighlight?.(query.trim());
+    try {
+      if (!(await jump(msg.id))) {
+        setMiss(true);
+        return;
+      }
+      onClose();
+    } finally {
+      setJumpingId(null);
     }
-    onClose();
   };
 
   const time = (msg: ChatMessage) =>
@@ -153,23 +167,26 @@ export function MessageSearch({
             <ul className="space-y-1" aria-label="搜索结果">
               {results.map((msg) => {
                 const parts = snippet(msg.content ?? '', query.trim());
+                const loading = jumpingId === msg.id;
                 return (
                   <li key={msg.id}>
                     <button
                       type="button"
+                      disabled={jumpingId !== null}
                       onClick={() => void open(msg)}
-                      className="w-full cursor-pointer rounded-lg border-0 bg-slate-50 px-3 py-2 text-left transition-colors hover:bg-indigo-50"
+                      className="w-full cursor-pointer rounded-lg border-0 bg-slate-50 px-3 py-2 text-left transition-colors hover:bg-indigo-50 disabled:cursor-wait disabled:opacity-70"
                     >
                       <span className="flex items-baseline justify-between gap-2 text-xs text-slate-500">
-                        <span className="min-w-0 truncate font-medium text-slate-700">
-                          {msg.sender_name || '—'}
+                        <span className="flex min-w-0 items-center gap-1.5 font-medium text-slate-700">
+                          <span className="truncate">{msg.sender_name || '—'}</span>
+                          {loading && <Spinner className="size-3 shrink-0" />}
                         </span>
-                        <time className="shrink-0">{time(msg)}</time>
+                        <time className="shrink-0 tabular-nums">{time(msg)}</time>
                       </span>
                       <span className="mt-0.5 block text-sm break-words text-slate-800">
                         {parts.before}
                         {parts.hit && (
-                          <mark className="rounded-sm bg-amber-200 px-0.5">{parts.hit}</mark>
+                          <mark className="rounded-sm bg-amber-200/90 px-0.5 text-slate-900">{parts.hit}</mark>
                         )}
                         {parts.after}
                       </span>
