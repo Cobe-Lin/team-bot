@@ -11,8 +11,9 @@ from helpers import last_reply, make_bot, messages, open_dm, send, settle
 from sqlalchemy import select
 
 from team_bot.instance.settings import set_setting
+from team_bot.meetings import feishu as meeting_feishu
 from team_bot.meetings import service as meeting_service
-from team_bot.meetings.feishu import FeishuClient
+from team_bot.meetings.feishu import FeishuClient, LarkCliFeishuClient
 from team_bot.meetings.service import check_meeting, parse_invite, parse_start
 from team_bot.models import Attachment, AuditLog, Meeting
 
@@ -389,3 +390,234 @@ def test_register_meeting_saves_topic_and_resolves_calendar_share(
         headers=alice,
     ).json()
     assert patched["topic"] == "Support API 需求评审"
+
+
+def test_lark_cli_fallback_delivers_minutes_without_app_creds(
+    client, alice, fake, inproc_mcp, monkeypatch
+):
+    """When admin App ID/Secret are unset, host lark-cli fetches 妙记 seamlessly."""
+
+    async def no_calendar(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(meeting_service, "_run_lark_cli", no_calendar)
+    monkeypatch.setattr(client.app.state.settings, "fake_harness", False)
+    monkeypatch.setattr(LarkCliFeishuClient, "has_binary", staticmethod(lambda: True))
+
+    async def fake_cli(*args, **kwargs):
+        cmd = args[:2]
+        if cmd == ("vc", "+search"):
+            return {
+                "ok": True,
+                "data": {
+                    "items": [
+                        {
+                            "id": "7714528926521986310",
+                            "display_info": "对下 support api 的需求\n\n今天 10:33 | ID: <h>364 755 292</h>",
+                        }
+                    ]
+                },
+            }
+        if cmd == ("vc", "+detail"):
+            return {
+                "ok": True,
+                "data": {
+                    "meetings": [
+                        {
+                            "meeting_id": "7714528926521986310",
+                            "meeting_no": "364755292",
+                            "topic": "对下 support api 的需求",
+                            "start_time": "2026-12-02 10:33",
+                            "end_time": "2026-12-02 10:43",
+                            "minute_token": "obc_cli_token",
+                        }
+                    ]
+                },
+            }
+        if cmd == ("minutes", "+detail"):
+            out_dir = Path(args[args.index("--output-dir") + 1])
+            transcript_path = out_dir / "transcript.txt"
+            transcript_path.write_text("林楚海: 我们采用方案B并做脱敏。", encoding="utf-8")
+            return {
+                "ok": True,
+                "data": {
+                    "minutes": [
+                        {
+                            "minute_token": "obc_cli_token",
+                            "title": "对下 support api 的需求",
+                            "artifacts": {
+                                "summary": "敲定接入 Support API 方案B",
+                                "todos": [{"content": "输出接口落库表结构"}],
+                                "transcript_file": str(transcript_path),
+                            },
+                        }
+                    ]
+                },
+            }
+        raise AssertionError(f"unexpected lark-cli call: {args}")
+
+    monkeypatch.setattr(meeting_feishu, "run_lark_cli", fake_cli)
+
+    bot = make_bot(client, alice)
+    chat = open_dm(client, alice, bot["id"])
+    reply = register(client, alice, chat["id"], url="https://vc.feishu.cn/j/364755292")
+    meeting_id = meeting_id_of(reply)
+
+    result = client.portal.call(check_meeting, client.app.state, meeting_id)
+    assert "纪要已生成" in result
+    settle(client)
+
+    with client.app.state.session_factory() as session:
+        m = session.get(Meeting, meeting_id)
+        assert m.status == "done"
+        assert m.topic == "对下 support api 的需求"
+        assert m.started_at is not None and m.ended_at is not None
+        assert m.minute_token == "obc_cli_token"
+
+    delivered = [
+        msg
+        for msg in messages(client, alice, chat["id"])
+        if msg["kind"] == "text" and msg["meta"].get("meeting_id") == meeting_id
+    ][0]
+    names = [a["filename"] for a in delivered["meta"]["attachments"]]
+    assert any(n.endswith("纪要.md") for n in names)
+    assert any(n.endswith("逐字稿.txt") for n in names)
+
+
+def test_lark_cli_fallback_delivers_smart_note_without_minute_file(
+    client, alice, fake, inproc_mcp, monkeypatch
+):
+    """When a Feishu meeting produces 智能纪要 (note_id) without 妙记, deliver both docs."""
+
+    async def no_calendar(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(meeting_service, "_run_lark_cli", no_calendar)
+    monkeypatch.setattr(client.app.state.settings, "fake_harness", False)
+    monkeypatch.setattr(LarkCliFeishuClient, "has_binary", staticmethod(lambda: True))
+
+    async def fake_cli(*args, **kwargs):
+        cmd = args[:2]
+        if cmd == ("vc", "+search"):
+            return {
+                "ok": True,
+                "data": {
+                    "items": [{"id": "7713870997070466302", "display_info": "ID: 106 256 945"}]
+                },
+            }
+        if cmd == ("vc", "+detail"):
+            return {
+                "ok": True,
+                "data": {
+                    "meetings": [
+                        {
+                            "meeting_id": "7713870997070466302",
+                            "meeting_no": "106256945",
+                            "topic": "shopify 指标计算说明和演示",
+                            "start_time": "2026-12-02 17:00",
+                            "end_time": "2026-12-02 18:00",
+                            "note_id": "7713879677572828193",
+                            "hint": "no minute file for this meeting",
+                        }
+                    ]
+                },
+            }
+        if cmd == ("note", "+detail"):
+            return {
+                "ok": True,
+                "data": {
+                    "note": {
+                        "note_id": "7713879677572828193",
+                        "note_display_type": "normal",
+                        "note_doc_token": "doc_summary_tok",
+                        "verbatim_doc_token": "doc_verbatim_tok",
+                    }
+                },
+            }
+        if cmd == ("docs", "+fetch"):
+            doc_tok = args[args.index("--doc") + 1]
+            if doc_tok == "doc_summary_tok":
+                return {
+                    "ok": True,
+                    "data": {"document": {"content": "## 核心结论\n\nGMV 按净成交口径统计。"}},
+                }
+            if doc_tok == "doc_verbatim_tok":
+                return {
+                    "ok": True,
+                    "data": {"document": {"content": "主讲人：我们先看 Shopify 指标口径。"}},
+                }
+        raise AssertionError(f"unexpected lark-cli call: {args}")
+
+    monkeypatch.setattr(meeting_feishu, "run_lark_cli", fake_cli)
+
+    bot = make_bot(client, alice)
+    chat = open_dm(client, alice, bot["id"])
+    reply = register(client, alice, chat["id"], url="https://vc.feishu.cn/j/106256945")
+    meeting_id = meeting_id_of(reply)
+
+    result = client.portal.call(check_meeting, client.app.state, meeting_id)
+    assert "纪要已生成" in result
+    settle(client)
+
+    with client.app.state.session_factory() as session:
+        m = session.get(Meeting, meeting_id)
+        assert m.status == "done"
+        assert m.minute_token == "note:7713879677572828193"
+        md_att = session.get(Attachment, m.minutes_attachment_id)
+        md_text = Path(md_att.path).read_text(encoding="utf-8")
+    assert "## 核心结论" in md_text
+    assert "## AI 总结" not in md_text
+
+    delivered = [
+        msg
+        for msg in messages(client, alice, chat["id"])
+        if msg["kind"] == "text" and msg["meta"].get("meeting_id") == meeting_id
+    ][0]
+    names = [a["filename"] for a in delivered["meta"]["attachments"]]
+    assert any(n.endswith("纪要.md") for n in names)
+    assert any(n.endswith("逐字稿.txt") for n in names)
+
+
+def test_scheduler_restart_respects_future_end_time_and_deadline(
+    client, alice, fake, inproc_mcp, monkeypatch
+):
+    """Restarting the scheduler must not poll future meetings early or expire them prematurely."""
+    FakeClient.meeting = {}
+    FakeClient.detail = {}
+    monkeypatch.setattr(meeting_service, "FeishuClient", FakeClient)
+    set_feishu_creds(client)
+
+    bot = make_bot(client, alice)
+    chat = open_dm(client, alice, bot["id"])
+    future = (datetime.now(UTC) + timedelta(hours=12)).replace(second=0, microsecond=0)
+    reply = register(
+        client,
+        alice,
+        chat["id"],
+        duration=60,
+        starts_at=future.isoformat(),
+    )
+    meeting_id = meeting_id_of(reply)
+
+    # Simulate a meeting registered 6 hours ago for a session still 12 hours in the future.
+    with client.app.state.session_factory() as session:
+        m = session.get(Meeting, meeting_id)
+        m.registered_at = datetime.now(UTC) - timedelta(hours=6)
+        session.commit()
+        expected_end = m.ends_at
+
+    # Restarting MeetingScheduler must keep the job after ends_at + FIRST_CHECK_DELAY.
+    def restart_scheduler():
+        client.app.state.meeting_scheduler.shutdown()
+        client.app.state.meeting_scheduler.start()
+        return client.app.state.meeting_scheduler._scheduler.get_job(f"meeting:{meeting_id}")
+
+    job = client.portal.call(restart_scheduler)
+    assert job is not None
+    assert job.next_run_time >= expected_end + meeting_service.FIRST_CHECK_DELAY
+
+    # Even if checked manually >4h after registration, it must wait rather than fail.
+    result = client.portal.call(check_meeting, client.app.state, meeting_id)
+    assert "会议还没结束" in result
+    with client.app.state.session_factory() as session:
+        assert session.get(Meeting, meeting_id).status == "pending"

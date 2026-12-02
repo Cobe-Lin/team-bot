@@ -24,7 +24,7 @@ from sqlalchemy import select
 from team_bot.chats.service import post_message
 from team_bot.db import utcnow
 from team_bot.instance.settings import get_setting
-from team_bot.meetings.feishu import FeishuClient, FeishuError
+from team_bot.meetings.feishu import FeishuClient, FeishuError, LarkCliFeishuClient
 from team_bot.models import Attachment, Chat, Meeting
 
 logger = logging.getLogger(__name__)
@@ -426,6 +426,26 @@ def register_meeting(
         return meeting
 
 
+def _meeting_deadline(meeting: Meeting) -> datetime:
+    """Latest time we keep waiting for the meeting to end (4h past scheduled end)."""
+    anchor = max(meeting.ends_at, meeting.registered_at)
+    return anchor + MEETING_DEADLINE
+
+
+def _make_feishu_client(state, meeting: Meeting) -> FeishuClient | LarkCliFeishuClient | None:
+    """Returns an app-credential Feishu client, falling back to host ``lark-cli``."""
+    creds = feishu_credentials(state)
+    if creds is not None:
+        return FeishuClient(*creds)
+    if not state.settings.fake_harness and LarkCliFeishuClient.has_binary():
+        return LarkCliFeishuClient(
+            topic=meeting.topic,
+            starts_at=meeting.starts_at,
+            ends_at=meeting.ends_at,
+        )
+    return None
+
+
 async def check_meeting(state, meeting_id: int) -> str:
     """Runs one poll cycle for a pending meeting, then re-arms or delivers.
 
@@ -439,12 +459,14 @@ async def check_meeting(state, meeting_id: int) -> str:
         if meeting is None or meeting.status != "pending":
             return "该会议不在等待纪要的状态"
         meeting.attempts += 1
-        creds = feishu_credentials(state)
-        if creds is None:
+        client = _make_feishu_client(state, meeting)
+        if client is None:
             return _fail(
-                state, session, meeting, "管理后台还没配置飞书应用凭证（App ID / App Secret）"
+                state,
+                session,
+                meeting,
+                "管理后台还没配置飞书应用凭证（App ID / App Secret），且主机未登录 lark-cli",
             )
-        client = FeishuClient(*creds)
         now = utcnow()
         try:
             return await _cycle(state, session, scheduler, meeting, client, now)
@@ -453,7 +475,7 @@ async def check_meeting(state, meeting_id: int) -> str:
             deadline = (
                 meeting.ended_at + ARTIFACTS_DEADLINE
                 if meeting.ended_at is not None
-                else meeting.registered_at + MEETING_DEADLINE
+                else _meeting_deadline(meeting)
             )
             if now < deadline:
                 session.commit()
@@ -465,7 +487,12 @@ async def check_meeting(state, meeting_id: int) -> str:
 
 
 async def _cycle(
-    state, session, scheduler, meeting: Meeting, client: FeishuClient, now: datetime
+    state,
+    session,
+    scheduler,
+    meeting: Meeting,
+    client: FeishuClient | LarkCliFeishuClient,
+    now: datetime,
 ) -> str:
     """One attempt through the state machine; commits and re-arms as it goes."""
     if not meeting.minute_token:
@@ -487,20 +514,29 @@ async def _cycle(
             if ended:
                 meeting.ended_at = ended
             if meeting.ended_at:
-                meeting.minute_token = FeishuClient.minute_token_of(detail)
+                meeting.minute_token = client.minute_token_of(detail)
 
         if meeting.ended_at and not meeting.minute_token:
+            if now < meeting.ended_at + timedelta(minutes=5):
+                session.commit()
+                scheduler.schedule_check(meeting.id, now + ARTIFACTS_RECHECK)
+                return "会议刚结束，妙记或智能纪要尚未生成，稍后再查"
             return _fail(
-                state, session, meeting, "会议已结束但没有找到妙记（可能未开启妙记或云录制）"
+                state,
+                session,
+                meeting,
+                "会议已结束但没有找到妙记或智能纪要（可能未开启妙记、云录制或智能纪要）",
             )
         if not meeting.minute_token:
-            if now < meeting.registered_at + MEETING_DEADLINE:
+            if now < _meeting_deadline(meeting):
                 session.commit()
                 scheduler.schedule_check(meeting.id, now + MEETING_RECHECK)
                 return "会议还没结束，稍后再查"
             return _fail(state, session, meeting, "会议一直没有结束或查不到，已放弃自动拉取")
 
     artifacts = await client.minutes_artifacts(meeting.minute_token)
+    if not meeting.topic and str(artifacts.get("title") or "").strip():
+        meeting.topic = str(artifacts["title"]).strip()[:300]
     if not str(artifacts.get("summary") or "").strip() and not (artifacts.get("todos") or []):
         deadline = (meeting.ended_at or meeting.registered_at) + ARTIFACTS_DEADLINE
         if now < deadline:
@@ -546,6 +582,10 @@ def _minutes_markdown(meeting: Meeting, artifacts: dict) -> str:
         lines.append(f"- 时间：{fmt_time(meeting.started_at)} ~ {fmt_time(meeting.ended_at)}")
     lines.append(f"- 邀请链接：{meeting.invite_url}")
     lines.append("")
+    body = str(artifacts.get("markdown_body") or "").strip()
+    if body:
+        lines += [body, ""]
+        return "\n".join(lines).strip() + "\n"
     summary = str(artifacts.get("summary") or "").strip()
     if summary:
         lines += ["## AI 总结", "", summary, ""]
@@ -578,7 +618,13 @@ def _minutes_markdown(meeting: Meeting, artifacts: dict) -> str:
     return "\n".join(lines).strip() + "\n"
 
 
-async def _deliver(state, session, meeting: Meeting, client: FeishuClient, artifacts: dict) -> None:
+async def _deliver(
+    state,
+    session,
+    meeting: Meeting,
+    client: FeishuClient | LarkCliFeishuClient,
+    artifacts: dict,
+) -> None:
     """Writes the minutes files, posts them as attachments and wakes the bot."""
     topic = re.sub(r"[/\\\s:：|*?\"<>]+", "-", meeting.topic or "").strip("-")[:40]
     base = f"{topic or meeting.meeting_no or 'meeting'}-{meeting.id}"
@@ -655,12 +701,14 @@ class MeetingScheduler:
         self._scheduler: AsyncIOScheduler | None = None
 
     def start(self) -> None:
-        """Starts on the running loop and re-checks every pending meeting soon."""
+        """Starts on the running loop and re-arms every pending meeting without polling early."""
         self._scheduler = AsyncIOScheduler(timezone="UTC")
         self._scheduler.start()
+        now = utcnow()
         with self._state.session_factory() as session:
             for meeting in session.scalars(select(Meeting).where(Meeting.status == "pending")):
-                self.schedule_check(meeting.id, utcnow() + timedelta(minutes=1))
+                when = max(now + timedelta(minutes=1), meeting.ends_at + FIRST_CHECK_DELAY)
+                self.schedule_check(meeting.id, when)
 
     def shutdown(self) -> None:
         """Stops firing jobs."""
