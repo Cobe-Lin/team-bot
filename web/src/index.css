@@ -208,12 +208,16 @@
 }
 
 /* WYSIWYG inline Markdown composer (ProseMirror / Tiptap). */
+.composer-pm {
+  contain: style;
+}
 .composer-pm .ProseMirror {
   outline: none;
   min-height: 24px;
   line-height: 1.5rem;
   word-break: break-word;
   white-space: pre-wrap;
+  touch-action: manipulation;
 }
 .composer-pm .ProseMirror > p.is-editor-empty:first-child::before {
   content: attr(data-placeholder);

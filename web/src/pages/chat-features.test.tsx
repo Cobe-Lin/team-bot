@@ -1,3 +1,4 @@
+import {Editor} from '@tiptap/react';
 import {screen, waitFor} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {afterEach, beforeEach, expect, test, vi} from 'vitest';
@@ -189,4 +190,60 @@ test('search jump loads older pages, computes exact scrollTop and stabilizes on 
   for (const cb of callbacks) cb([], {} as ResizeObserver);
   // Target offset = 900 - 100 + 0 = 800; centered = 800 - (600 - 80) / 2 = 540.
   expect(scrollToSpy).toHaveBeenCalledWith({top: 540, behavior: 'auto'});
+});
+
+test('typing in group chat does not re-render existing messages or thrash localStorage per keystroke', async () => {
+  const group = {
+    id: 4,
+    kind: 'group',
+    title: '研发群',
+    project_id: 5,
+    project_name: 'shop',
+    created_by: 1,
+    updated_at: '2026-12-01T00:00:00Z',
+    avatar_url: null,
+    last_message: '',
+    unread: 0,
+    members: [
+      {id: 1, user_id: 1, bot_id: null, name: 'Alice', avatar_url: null, added_by: null, repo_ids: [], env_var_ids: []},
+      {id: 2, user_id: null, bot_id: 7, name: '后端工程师', avatar_url: null, added_by: 1, repo_ids: [], env_var_ids: []},
+    ],
+    busy_bot_ids: [],
+    queued_bot_ids: [],
+  };
+  const existing = Array.from({length: 12}, (_, i) =>
+    msg(100 + i, {chat_id: 4, content: `第 ${i + 1} 条历史消息 **重点**`}),
+  );
+
+  mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/chats': () => [200, [group]],
+    'GET /api/chats/4': () => [200, group],
+    'GET /api/chats/4/messages?limit=50': () => [200, existing],
+    'POST /api/chats/4/read': () => [200, {}],
+  });
+
+  const setItemSpy = vi.spyOn(Storage.prototype, 'setItem');
+  const setOptionsSpy = vi.spyOn(Editor.prototype, 'setOptions');
+  renderAt('/chats/4');
+  await screen.findByText('第 12 条历史消息');
+  const box = await screen.findByRole('textbox', {name: '消息'});
+  setItemSpy.mockClear();
+  setOptionsSpy.mockClear();
+
+  // Type a 20-char sentence including an @mention without waiting for the 400ms draft debounce.
+  await userEvent.click(box);
+  await userEvent.type(box, '手机上快速输入一大段话测试性能 @后端');
+
+  // Typing must never call editor.setOptions (which forces ProseMirror setProps/updateState mid-IME).
+  expect(setOptionsSpy).not.toHaveBeenCalled();
+
+  // Draft persistence must be debounced rather than writing localStorage synchronously on every keystroke.
+  const draftWrites = setItemSpy.mock.calls.filter(([k]) => String(k).startsWith('team-bot:draft:'));
+  expect(draftWrites.length).toBeLessThan(3);
+
+  // @mention autocomplete still opens cleanly inside GroupComposer.
+  expect(await screen.findByRole('option', {name: /后端工程师/})).toBeInTheDocument();
+  setItemSpy.mockRestore();
+  setOptionsSpy.mockRestore();
 });
