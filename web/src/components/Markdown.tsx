@@ -5,7 +5,7 @@
  * metric cards (see src/openui); fenced code blocks get a compact language bar
  * with one-click copy.
  */
-import {Children, isValidElement, lazy, Suspense, useEffect, useRef, useState, type ReactElement} from 'react';
+import {Children, isValidElement, lazy, memo, Suspense, useEffect, useRef, useState, type ReactElement} from 'react';
 import ReactMarkdown from 'react-markdown';
 import type {Components, Options} from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -135,7 +135,7 @@ const GFM: Options['remarkPlugins'] = [[remarkGfm, {singleTilde: false}]];
  * @param inverted Styled for dark user bubbles (`bg-slate-900 text-white`).
  * @param preserveBreaks Preserves single newlines inside paragraphs (Shift+Enter in chat).
  */
-export function Markdown({
+export const Markdown = memo(function Markdown({
   children,
   streaming = false,
   inverted = false,
@@ -153,4 +153,4 @@ export function Markdown({
       </ReactMarkdown>
     </div>
   );
-}
+});

@@ -2,8 +2,8 @@
  * @fileoverview Project group chats: creation, members, per-bot repo and env
  * bindings, and @-mention autocomplete.
  */
-import {useMemo, useRef, useState} from 'react';
-import type {FormEvent, ReactNode} from 'react';
+import {memo, useCallback, useMemo, useRef, useState} from 'react';
+import type {FormEvent, ReactNode, RefObject} from 'react';
 import {Link, useNavigate} from 'react-router';
 
 import {useAuth} from '../auth';
@@ -477,6 +477,131 @@ export function mentionQuery(text: string, caret: number): {query: string; start
   return m ? {query: m[2], start: caret - m[2].length - 1} : null;
 }
 
+/**
+ * Wraps `Composer` with `@`-mention autocomplete so mention state changes stay
+ * local to the composer and never re-render `GroupView` or `MessageList`.
+ */
+const GroupComposer = memo(function GroupComposer({
+  chatId,
+  busy,
+  busyBots,
+  onSent,
+  onStop,
+  candidates,
+  composerRef,
+  quote,
+  onQuoteClear,
+}: {
+  chatId: number;
+  busy: boolean;
+  busyBots: BusyBot[];
+  onSent(msg: ChatMessage): void;
+  onStop(botId?: number): void;
+  candidates: Candidate[];
+  composerRef: RefObject<ComposerHandle | null>;
+  quote: ChatMessage | null;
+  onQuoteClear(): void;
+}) {
+  const [mention, setMention] = useState<{query: string; start: number} | null>(null);
+  const [mentionDismissed, setMentionDismissed] = useState(false);
+  const [active, setActive] = useState(0);
+  const mentionRef = useRef<{query: string; start: number} | null>(null);
+
+  const q = mentionDismissed ? null : mention;
+  const matches = useMemo(
+    () => (q ? candidates.filter((c) => c.label.toLowerCase().includes(q.query.toLowerCase())).slice(0, 8) : []),
+    [q, candidates],
+  );
+
+  const pick = useCallback(
+    (c: Candidate) => {
+      const cur = mentionRef.current;
+      if (!cur) return;
+      composerRef.current?.replaceBeforeCaret(cur.query.length + 1, `@${c.insert} `);
+      mentionRef.current = null;
+      setMention(null);
+      setMentionDismissed(false);
+      setActive(0);
+    },
+    [composerRef],
+  );
+
+  const handleBeforeCaretChange = useCallback((before: string) => {
+    const next = mentionQuery(before, before.length);
+    const prev = mentionRef.current;
+    if (prev?.query === next?.query && prev?.start === next?.start) return;
+    mentionRef.current = next;
+    setMention(next);
+    setMentionDismissed(false);
+    setActive(0);
+  }, []);
+
+  const matchesRef = useRef(matches);
+  matchesRef.current = matches;
+  const activeRef = useRef(active);
+  activeRef.current = active;
+
+  const interceptKeyDown = useCallback(
+    (e: globalThis.KeyboardEvent): boolean => {
+      const list = matchesRef.current;
+      if (!list.length) return false;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        setActive((i) => (i + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length);
+        return true;
+      }
+      if ((e.key === 'Enter' || e.key === 'Tab') && !e.isComposing) {
+        e.preventDefault();
+        pick(list[Math.min(activeRef.current, list.length - 1)]);
+        return true;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setMentionDismissed(true);
+        return true;
+      }
+      return false;
+    },
+    [pick],
+  );
+
+  return (
+    <div className="relative">
+      {matches.length > 0 && (
+        <ul role="listbox" aria-label="提及成员" className="absolute bottom-full left-3 z-10 mb-1 w-64 overflow-hidden rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
+          {matches.map((c, i) => (
+            <li key={c.key} role="option" aria-selected={i === active}>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => pick(c)}
+                className={`flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-sm ${i === active ? 'bg-indigo-50' : 'hover:bg-slate-50'}`}
+              >
+                {c.avatar ? <BotAvatar bot={{avatar_url: c.avatar, name: c.label}} size={22} /> : <InitialAvatar name={c.label} size={22} />}
+                <span className="truncate">{c.label}</span>
+                {c.bot && <Badge tone="indigo">Bot</Badge>}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <Composer
+        chatId={chatId}
+        busy={busy}
+        busyBots={busyBots}
+        onSent={onSent}
+        onStop={onStop}
+        placeholder="@ 提及 bot 让它开始工作；Enter 发送"
+        composerRef={composerRef}
+        quote={quote}
+        onQuoteClear={onQuoteClear}
+        onBeforeCaretChange={handleBeforeCaretChange}
+        interceptKeyDown={interceptKeyDown}
+      />
+    </div>
+  );
+});
+
 /** Group conversation: messages, members panel and mention-aware composer. */
 export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg: ChatMessage): ReactNode}) {
   const {authed} = useAuth();
@@ -491,31 +616,35 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
       ),
     [chat.members, stream.busy, stream.queued],
   );
-  const stopBot = (botId?: number) => {
-    void authed(`/api/chats/${chat.id}/interrupt`, {
-      body: botId === undefined ? {} : {bot_id: botId},
-    }).catch(() => undefined);
-  };
+  const stopBot = useCallback(
+    (botId?: number) => {
+      void authed(`/api/chats/${chat.id}/interrupt`, {
+        body: botId === undefined ? {} : {bot_id: botId},
+      }).catch(() => undefined);
+    },
+    [authed, chat.id],
+  );
   const [panel, setPanel] = useState(false);
   const [searching, setSearching] = useState(false);
   const jumpRef = useRef<JumpToMessageFn | null>(null);
   const searchQueryRef = useRef('');
   const [recalledTexts, setRecalledTexts] = useState<Record<number, string>>({});
-  const [beforeCaret, setBeforeCaret] = useState('');
-  const [mentionDismissed, setMentionDismissed] = useState(false);
   const [quote, setQuote] = useState<ChatMessage | null>(null);
-  const [active, setActive] = useState(0);
   const composerRef = useRef<ComposerHandle>(null);
 
-  const handleRecalled = (updated: ChatMessage, originalContent: string) => {
-    stream.upsert(updated);
-    if (originalContent.trim()) {
-      setRecalledTexts((prev) => ({...prev, [updated.id]: originalContent}));
-    }
-  };
-  const handleReedit = (content: string) => {
+  const handleRecalled = useCallback(
+    (updated: ChatMessage, originalContent: string) => {
+      stream.upsert(updated);
+      if (originalContent.trim()) {
+        setRecalledTexts((prev) => ({...prev, [updated.id]: originalContent}));
+      }
+    },
+    [stream.upsert],
+  );
+  const handleReedit = useCallback((content: string) => {
     composerRef.current?.appendMarkdown(content);
-  };
+  }, []);
+  const clearQuote = useCallback(() => setQuote(null), []);
 
   const candidates: Candidate[] = useMemo(
     () => [
@@ -529,35 +658,6 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
     ],
     [chat],
   );
-  const q = mentionDismissed ? null : mentionQuery(beforeCaret, beforeCaret.length);
-  const matches = q ? candidates.filter((c) => c.label.toLowerCase().includes(q.query.toLowerCase())).slice(0, 8) : [];
-
-  const pick = (c: Candidate) => {
-    if (!q) return;
-    composerRef.current?.replaceBeforeCaret(q.query.length + 1, `@${c.insert} `);
-    setMentionDismissed(false);
-    setActive(0);
-  };
-
-  const interceptKeyDown = (e: globalThis.KeyboardEvent): boolean => {
-    if (!matches.length) return false;
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault();
-      setActive((i) => (i + (e.key === 'ArrowDown' ? 1 : matches.length - 1)) % matches.length);
-      return true;
-    }
-    if ((e.key === 'Enter' || e.key === 'Tab') && !e.isComposing) {
-      e.preventDefault();
-      pick(matches[Math.min(active, matches.length - 1)]);
-      return true;
-    }
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      setMentionDismissed(true);
-      return true;
-    }
-    return false;
-  };
 
   return (
     <div className="flex h-full">
@@ -635,43 +735,17 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
             onClose={() => setSearching(false)}
           />
         )}
-        <div className="relative">
-          {matches.length > 0 && (
-            <ul role="listbox" aria-label="提及成员" className="absolute bottom-full left-3 z-10 mb-1 w-64 overflow-hidden rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
-              {matches.map((c, i) => (
-                <li key={c.key} role="option" aria-selected={i === active}>
-                  <button
-                    type="button"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => pick(c)}
-                    className={`flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-sm ${i === active ? 'bg-indigo-50' : 'hover:bg-slate-50'}`}
-                  >
-                    {c.avatar ? <BotAvatar bot={{avatar_url: c.avatar, name: c.label}} size={22} /> : <InitialAvatar name={c.label} size={22} />}
-                    <span className="truncate">{c.label}</span>
-                    {c.bot && <Badge tone="indigo">Bot</Badge>}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-          <Composer
-            chatId={chat.id}
-            busy={stream.busy.length > 0}
-            busyBots={busyBots}
-            onSent={stream.upsert}
-            onStop={stopBot}
-            placeholder="@ 提及 bot 让它开始工作；Enter 发送"
-            composerRef={composerRef}
-            quote={quote}
-            onQuoteClear={() => setQuote(null)}
-            onBeforeCaretChange={(before) => {
-              setBeforeCaret(before);
-              setMentionDismissed(false);
-              setActive(0);
-            }}
-            interceptKeyDown={interceptKeyDown}
-          />
-        </div>
+        <GroupComposer
+          chatId={chat.id}
+          busy={stream.busy.length > 0}
+          busyBots={busyBots}
+          onSent={stream.upsert}
+          onStop={stopBot}
+          candidates={candidates}
+          composerRef={composerRef}
+          quote={quote}
+          onQuoteClear={clearQuote}
+        />
       </div>
       {panel && (
         <>
