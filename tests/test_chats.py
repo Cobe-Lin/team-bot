@@ -376,3 +376,48 @@ def test_message_search(client, alice, bob, fake):
     # % and _ are matched literally, not as wildcards.
     assert client.get(url, params={"q": "%"}, headers=alice).json() == []
     assert client.get(url, params={"q": "QUARTER_Y"}, headers=alice).json() == []
+
+    # Space-separated tokens match anywhere in the same message (AND semantics).
+    multi = client.get(url, params={"q": "下周 review"}, headers=alice).json()
+    assert any("QUARTERLY review" in m["content"] for m in multi)
+
+    # Attachment filenames are searchable even when the message text doesn't repeat them.
+    att = client.post(
+        f"/api/chats/{chat['id']}/attachments",
+        files={"file": ("ttunguz-2027-predictions.mp4", b"fake-video", "video/mp4")},
+        headers=alice,
+    ).json()
+    att_msg = client.post(
+        f"/api/chats/{chat['id']}/messages",
+        json={"content": "成片已发出", "attachment_ids": [att["id"]]},
+        headers=alice,
+    ).json()
+    settle(client)
+    by_filename = client.get(url, params={"q": "predictions"}, headers=alice).json()
+    assert [m["id"] for m in by_filename if m["user_id"]] == [att_msg["id"]]
+    cross_field = client.get(url, params={"q": "成片 2027"}, headers=alice).json()
+    assert [m["id"] for m in cross_field if m["user_id"]] == [att_msg["id"]]
+
+    # Cursor pagination (`before` + `X-Has-More`) exposes older matches past the page limit.
+    for i in range(3):
+        send(client, alice, chat["id"], f"分页测试记录 #{i}")
+        settle(client)
+    collected: list[dict] = []
+    before: int | None = None
+    pages = 0
+    while True:
+        params: dict[str, object] = {"q": "分页测试记录", "limit": 2}
+        if before is not None:
+            params["before"] = before
+        resp = client.get(url, params=params, headers=alice)
+        batch = resp.json()
+        if before is not None:
+            assert all(m["id"] < before for m in batch)
+        collected.extend(batch)
+        pages += 1
+        if resp.headers.get("x-has-more") != "1":
+            break
+        before = batch[-1]["id"]
+    assert pages >= 2
+    assert len({m["id"] for m in collected}) == len(collected)
+    assert any("#0" in m["content"] for m in collected)

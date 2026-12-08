@@ -1735,26 +1735,30 @@ export function useChatStream(chatId: number, initialBusy: number[], initialQueu
   return {messages, busy, queued, hasMore, error, upsert, loadOlder, loadThrough, connected};
 }
 
-/** Finds the bounding rect of the first case-insensitive match of `keyword` inside `root`. */
+/** Finds the bounding rect of the first case-insensitive match of `keyword` (or its tokens) inside `root`. */
 function findKeywordRect(root: HTMLElement, keyword: string): DOMRect | null {
-  const needle = keyword.trim().toLowerCase();
-  if (!needle || typeof document.createTreeWalker !== 'function') return null;
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  let node: Node | null = walker.nextNode();
-  while (node) {
-    const val = node.nodeValue;
-    if (val) {
-      const idx = val.toLowerCase().indexOf(needle);
-      if (idx >= 0) {
-        const range = document.createRange();
-        if (typeof range.getBoundingClientRect !== 'function') return null;
-        range.setStart(node, idx);
-        range.setEnd(node, idx + needle.length);
-        const rect = range.getBoundingClientRect();
-        if (rect.height > 0 || rect.width > 0) return rect;
+  const cleaned = keyword.replace(/[\u2006\u200b]+/g, ' ').trim().toLowerCase();
+  if (!cleaned || typeof document.createTreeWalker !== 'function') return null;
+  const tokens = cleaned.split(/\s+/).filter(Boolean);
+  const candidates = tokens.length > 1 ? [cleaned, ...[...tokens].sort((a, b) => b.length - a.length)] : [cleaned];
+  for (const needle of candidates) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node: Node | null = walker.nextNode();
+    while (node) {
+      const val = node.nodeValue;
+      if (val) {
+        const idx = val.toLowerCase().indexOf(needle);
+        if (idx >= 0) {
+          const range = document.createRange();
+          if (typeof range.getBoundingClientRect !== 'function') return null;
+          range.setStart(node, idx);
+          range.setEnd(node, idx + needle.length);
+          const rect = range.getBoundingClientRect();
+          if (rect.height > 0 || rect.width > 0) return rect;
+        }
       }
+      node = walker.nextNode();
     }
-    node = walker.nextNode();
   }
   return null;
 }
