@@ -421,3 +421,94 @@ def test_message_search(client, alice, bob, fake):
     assert pages >= 2
     assert len({m["id"] for m in collected}) == len(collected)
     assert any("#0" in m["content"] for m in collected)
+
+
+def test_global_message_search_and_time_range(client, alice, bob, fake):
+    from datetime import UTC, datetime
+
+    from team_bot.models import Message
+
+    bot_a = make_bot(client, alice, name="情报助手")
+    bot_b = make_bot(client, bob, name="Bob私有Bot")
+    dm_a = open_dm(client, alice, bot_a["id"])
+    dm_b = open_dm(client, bob, bot_b["id"])
+    project = client.post("/api/projects", json={"name": "alpha"}, headers=alice).json()
+    group_a = client.post(
+        "/api/chats",
+        json={
+            "kind": "group",
+            "title": "研发群",
+            "project_id": project["id"],
+            "bot_ids": [bot_a["id"]],
+        },
+        headers=alice,
+    ).json()
+
+    m1 = client.post(
+        f"/api/chats/{dm_a['id']}/messages",
+        json={"content": "2027 年度预测初稿"},
+        headers=alice,
+    ).json()
+    settle(client)
+    m2 = client.post(
+        f"/api/chats/{group_a['id']}/messages",
+        json={"content": "2027 预测复盘结论"},
+        headers=alice,
+    ).json()
+    settle(client)
+    m3 = client.post(
+        f"/api/chats/{group_a['id']}/messages",
+        json={"content": "十二月周会纪要"},
+        headers=alice,
+    ).json()
+    settle(client)
+    client.post(
+        f"/api/chats/{dm_b['id']}/messages",
+        json={"content": "2027 机密预测"},
+        headers=bob,
+    )
+    settle(client)
+
+    with client.app.state.session_factory() as session:
+        session.get(Message, m1["id"]).created_at = datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
+        session.get(Message, m2["id"]).created_at = datetime(2026, 12, 2, 10, 0, tzinfo=UTC)
+        session.get(Message, m3["id"]).created_at = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
+        session.commit()
+
+    # Global search spans Alice's DM and group, attaches chat metadata, and never leaks Bob's chat.
+    hits = client.get("/api/chats/messages/search", params={"q": "2027"}, headers=alice).json()
+    user_hits = [m for m in hits if m["user_id"]]
+    assert {m["id"] for m in user_hits} == {m1["id"], m2["id"]}
+    by_id = {m["id"]: m for m in user_hits}
+    assert by_id[m1["id"]]["chat_title"] == "情报助手"
+    assert by_id[m1["id"]]["chat_kind"] == "dm"
+    assert by_id[m2["id"]]["chat_title"] == "研发群"
+    assert by_id[m2["id"]]["chat_kind"] == "group"
+    assert all(m["chat_id"] != dm_b["id"] for m in hits)
+
+    # Bob only sees his own chat.
+    bob_hits = client.get("/api/chats/messages/search", params={"q": "2027"}, headers=bob).json()
+    assert bob_hits and all(m["chat_id"] == dm_b["id"] for m in bob_hits)
+
+    # Time-range filtering works with keywords and without keywords (date-only browsing).
+    dec_hits = client.get(
+        "/api/chats/messages/search",
+        params={"q": "2027", "since": "2026-12-01", "until": "2026-12-03"},
+        headers=alice,
+    ).json()
+    assert [m["id"] for m in dec_hits if m["user_id"]] == [m2["id"]]
+
+    date_only = client.get(
+        f"/api/chats/{group_a['id']}/messages/search",
+        params={"since": "2026-12-04T00:00:00Z", "until": "2026-12-06T00:00:00Z"},
+        headers=alice,
+    ).json()
+    assert [m["id"] for m in date_only if m["user_id"]] == [m3["id"]]
+
+    # Invalid inverted range returns 422.
+    bad = client.get(
+        "/api/chats/messages/search",
+        params={"q": "2027", "since": "2026-12-08", "until": "2026-12-01"},
+        headers=alice,
+    )
+    assert bad.status_code == 422

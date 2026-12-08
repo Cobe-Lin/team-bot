@@ -17,7 +17,7 @@ import {Badge, Button, EmptyState, Loading, Modal, Notice, SearchField, Select, 
 import {useApi} from '../hooks';
 import type {Bot, ChatDetail, ChatMember, ChatMessage, DirectoryUser, EnvVar, Project} from '../types';
 import {BotAvatar} from './BotsPage';
-import {ChatHeader, ChatsPage, Composer, InitialAvatar, MessageList, useChatStream} from './ChatsPage';
+import {ChatHeader, chatMessageUrl, ChatsPage, Composer, InitialAvatar, MessageList, useChatStream, usePendingJump} from './ChatsPage';
 import type {BusyBot, ComposerHandle, JumpToMessageFn} from './ChatsPage';
 
 /** Checkbox row used by the pickers below. */
@@ -605,6 +605,7 @@ const GroupComposer = memo(function GroupComposer({
 /** Group conversation: messages, members panel and mention-aware composer. */
 export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg: ChatMessage): ReactNode}) {
   const {authed} = useAuth();
+  const navigate = useNavigate();
   const stream = useChatStream(chat.id, chat.busy_bot_ids, chat.queued_bot_ids);
   const avatars = useMemo(() => new Map(chat.members.filter((m) => m.bot_id).map((m) => [m.bot_id!, m.avatar_url])), [chat]);
   const busyBots: BusyBot[] = useMemo(
@@ -628,6 +629,7 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
   const [searching, setSearching] = useState(false);
   const jumpRef = useRef<JumpToMessageFn | null>(null);
   const searchQueryRef = useRef('');
+  usePendingJump(Boolean(stream.messages), jumpRef);
   const [recalledTexts, setRecalledTexts] = useState<Record<number, string>>({});
   const [quote, setQuote] = useState<ChatMessage | null>(null);
   const composerRef = useRef<ComposerHandle>(null);
@@ -732,6 +734,7 @@ export function GroupView({chat, renderCard}: {chat: ChatDetail; renderCard?(msg
               searchQueryRef.current = q;
             }}
             jump={(id) => jumpRef.current?.(id, searchQueryRef.current) ?? Promise.resolve(false)}
+            onOpenChatMessage={(cid, mid, kw) => navigate(chatMessageUrl(cid, mid, kw))}
             onClose={() => setSearching(false)}
           />
         )}

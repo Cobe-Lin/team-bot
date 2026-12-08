@@ -87,3 +87,71 @@ test('loads older search pages via before cursor and renders matched attachment 
   expect(screen.queryByRole('button', {name: '加载更早的匹配消息'})).not.toBeInTheDocument();
   expect(screen.getByText('共找到 51 条匹配消息')).toBeInTheDocument();
 });
+
+test('switches to global cross-chat search with custom date range and navigates to another chat', async () => {
+  const seenUrls: string[] = [];
+  const otherChatHit = {
+    ...msg(88, '跨会话命中的 2027 预测简报'),
+    chat_id: 2,
+    chat_title: 'Twitter 情报员',
+    chat_kind: 'dm' as const,
+  };
+  const api = mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+  });
+  // Intercept dynamic query string with local-timezone ISO bounds.
+  api.mockImplementation(async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    seenUrls.push(url);
+    if (url === '/api/auth/refresh') {
+      return new Response(JSON.stringify(tokenFor(alice)), {
+        status: 200,
+        headers: {'Content-Type': 'application/json'},
+      });
+    }
+    if (url.startsWith('/api/chats/messages/search?')) {
+      return new Response(JSON.stringify([otherChatHit]), {
+        status: 200,
+        headers: {'Content-Type': 'application/json'},
+      });
+    }
+    return new Response(JSON.stringify([]), {
+      status: 200,
+      headers: {'Content-Type': 'application/json'},
+    });
+  });
+
+  const onOpenChatMessage = vi.fn();
+  const onClose = vi.fn();
+  render(
+    <AuthProvider>
+      <MessageSearch
+        chatId={3}
+        chatTitle="ai-blog"
+        jump={vi.fn(async () => true)}
+        onOpenChatMessage={onOpenChatMessage}
+        onClose={onClose}
+      />
+    </AuthProvider>,
+  );
+
+  await userEvent.click(await screen.findByRole('tab', {name: '全部会话'}));
+  await userEvent.click(screen.getByRole('button', {name: '自定义'}));
+  const fromInput = screen.getByLabelText('开始日期');
+  const toInput = screen.getByLabelText('结束日期');
+  await userEvent.clear(fromInput);
+  await userEvent.type(fromInput, '2026-12-01');
+  await userEvent.clear(toInput);
+  await userEvent.type(toInput, '2026-12-03');
+  await userEvent.type(screen.getByLabelText('搜索关键词'), '2027');
+
+  expect(await screen.findByText('Twitter 情报员')).toBeInTheDocument();
+  const globalReq = seenUrls.find(
+    (u) => u.startsWith('/api/chats/messages/search?') && u.includes('q=2027') && u.includes('since=') && u.includes('until='),
+  );
+  expect(globalReq).toBeTruthy();
+
+  await userEvent.click(screen.getByRole('button', {name: /Twitter 情报员/}));
+  expect(onOpenChatMessage).toHaveBeenCalledWith(2, 88, '2027');
+  expect(onClose).toHaveBeenCalled();
+});

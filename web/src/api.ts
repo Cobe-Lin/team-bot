@@ -131,6 +131,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   memory_unavailable: '当前会话不支持记忆，或后台助手引擎不可用',
   title_required: '请填写记忆标题',
   content_required: '请填写记忆内容',
+  invalid_time_range: '时间范围无效，请检查开始和结束日期',
 };
 
 /** Error raised for non-2xx API responses. */

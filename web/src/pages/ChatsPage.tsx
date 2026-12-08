@@ -4,7 +4,7 @@
  */
 import {createContext, memo, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import type {ClipboardEvent, DragEvent, FormEvent, MutableRefObject, ReactNode} from 'react';
-import {Link, useNavigate, useParams} from 'react-router';
+import {Link, useNavigate, useParams, useSearchParams} from 'react-router';
 import {EditorContent, useEditor, useEditorState} from '@tiptap/react';
 import type {Editor} from '@tiptap/react';
 import type {Node as PMNode} from '@tiptap/pm/model';
@@ -115,8 +115,48 @@ function NewDmModal({open, onClose}: {open: boolean; onClose(): void}) {
 
 type ChatFilter = 'all' | 'unread' | 'group' | 'dm';
 
+/** Builds a chat URL that opens directly on a specific message and highlights `keyword`. */
+export function chatMessageUrl(chatId: number, messageId: number, keyword: string): string {
+  const params = new URLSearchParams({jump: String(messageId)});
+  if (keyword.trim()) params.set('q', keyword.trim());
+  return `/chats/${chatId}?${params.toString()}`;
+}
+
+/**
+ * Executes a pending `?jump=<id>&q=<keyword>` navigation once the chat's
+ * message list has mounted, then strips the transient query parameters.
+ */
+export function usePendingJump(
+  messagesReady: boolean,
+  jumpRef: MutableRefObject<JumpToMessageFn | null>,
+): void {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const rawJump = searchParams.get('jump');
+  const rawQuery = searchParams.get('q') ?? '';
+
+  useEffect(() => {
+    if (!messagesReady || !rawJump || !jumpRef.current) return;
+    const id = Number(rawJump);
+    const next = new URLSearchParams(searchParams);
+    next.delete('jump');
+    next.delete('q');
+    setSearchParams(next, {replace: true});
+    if (Number.isInteger(id) && id > 0) {
+      void jumpRef.current(id, rawQuery || undefined);
+    }
+  }, [messagesReady, rawJump, rawQuery, searchParams, setSearchParams, jumpRef]);
+}
+
 /** Conversation list with unread counts; refreshes on realtime activity. */
-function ChatList({activeId, extraActions}: {activeId: number | null; extraActions?: ReactNode}) {
+function ChatList({
+  activeId,
+  extraActions,
+  onGlobalSearch,
+}: {
+  activeId: number | null;
+  extraActions?: ReactNode;
+  onGlobalSearch?(): void;
+}) {
   const shared = useChats();
   const own = useApi<Chat[]>(shared ? null : '/api/chats');
   const chats = shared?.chats ?? own;
@@ -154,6 +194,17 @@ function ChatList({activeId, extraActions}: {activeId: number | null; extraActio
       <div className="flex items-center justify-between gap-2 px-4 pt-3 pb-2">
         <h1 className="text-lg font-semibold">聊天</h1>
         <div className="flex items-center gap-1">
+          {onGlobalSearch && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={onGlobalSearch}
+              aria-label="全局搜索聊天记录"
+              title="跨会话搜索历史消息"
+            >
+              <Icon name="search" size={16} />
+            </Button>
+          )}
           {extraActions}
           <Button size="sm" variant="primary" onClick={() => setPicking(true)}>
             <Icon name="plus" size={16} />
@@ -2156,6 +2207,7 @@ function DmView({chat}: {chat: ChatDetail}) {
   const composerRef = useRef<ComposerHandle>(null);
   const jumpRef = useRef<JumpToMessageFn | null>(null);
   const searchQueryRef = useRef('');
+  usePendingJump(Boolean(stream.messages), jumpRef);
 
   const handleRecalled = useCallback(
     (updated: ChatMessage, originalContent: string) => {
@@ -2236,6 +2288,7 @@ function DmView({chat}: {chat: ChatDetail}) {
             searchQueryRef.current = q;
           }}
           jump={(id) => jumpRef.current?.(id, searchQueryRef.current) ?? Promise.resolve(false)}
+          onOpenChatMessage={(cid, mid, kw) => navigate(chatMessageUrl(cid, mid, kw))}
           onClose={() => setSearching(false)}
         />
       )}
@@ -2295,12 +2348,30 @@ export function ChatsPage({
 }) {
   const {id} = useParams();
   const chatId = id ? Number(id) : null;
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [globalSearch, setGlobalSearch] = useState<{open: boolean; query: string}>({open: false, query: ''});
+
+  useEffect(() => {
+    if (searchParams.get('globalSearch') !== '1') return;
+    const initialQ = searchParams.get('q') ?? '';
+    const next = new URLSearchParams(searchParams);
+    next.delete('globalSearch');
+    next.delete('q');
+    setSearchParams(next, {replace: true});
+    setGlobalSearch({open: true, query: initialQ});
+  }, [searchParams, setSearchParams]);
+
   return (
     <div className="flex h-full">
       <section
         className={`w-full shrink-0 border-r border-slate-200 bg-slate-50 md:w-72 lg:w-80 ${chatId !== null ? 'hidden md:block' : ''}`}
       >
-        <ChatList activeId={chatId} extraActions={listActions} />
+        <ChatList
+          activeId={chatId}
+          extraActions={listActions}
+          onGlobalSearch={() => setGlobalSearch({open: true, query: ''})}
+        />
       </section>
       <section className={`min-w-0 flex-1 bg-white ${chatId === null ? 'hidden md:block' : ''}`}>
         {chatId === null ? (
@@ -2336,6 +2407,16 @@ export function ChatsPage({
           <ChatPane chatId={chatId} renderGroup={renderGroup} />
         )}
       </section>
+      {globalSearch.open && (
+        <MessageSearch
+          key={globalSearch.query}
+          chatId={null}
+          initialScope="all"
+          initialQuery={globalSearch.query}
+          onOpenChatMessage={(cid, mid, kw) => navigate(chatMessageUrl(cid, mid, kw))}
+          onClose={() => setGlobalSearch({open: false, query: ''})}
+        />
+      )}
     </div>
   );
 }
