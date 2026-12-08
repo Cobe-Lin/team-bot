@@ -62,3 +62,28 @@ test('a jump that cannot load the message explains instead of closing', async ()
   await userEvent.click(await screen.findByRole('button', {name: /周报已发出/}));
   expect(await screen.findByText(/那条消息加载不出来了/)).toBeInTheDocument();
 });
+
+test('loads older search pages via before cursor and renders matched attachment names', async () => {
+  const firstPage = Array.from({length: 50}, (_, i) => msg(200 - i, `2027 预测第 ${50 - i} 条`));
+  const olderHit = {
+    ...msg(10, '成片已发'),
+    meta: {attachments: [{id: 9, filename: 'ttunguz-2027-predictions.mp4', size: 123, content_type: 'video/mp4'}]},
+  };
+  mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/chats/3/messages/search?q=2027': () => [200, firstPage],
+    'GET /api/chats/3/messages/search?q=2027&before=151': () => [200, [olderHit]],
+  });
+  render(
+    <AuthProvider>
+      <MessageSearch chatId={3} chatTitle="ai-blog" jump={vi.fn(async () => true)} onClose={() => {}} />
+    </AuthProvider>,
+  );
+
+  await userEvent.type(await screen.findByLabelText('搜索关键词'), '2027');
+  const moreBtn = await screen.findByRole('button', {name: '加载更早的匹配消息'});
+  await userEvent.click(moreBtn);
+  expect(await screen.findByText(/ttunguz-/)).toBeInTheDocument();
+  expect(screen.queryByRole('button', {name: '加载更早的匹配消息'})).not.toBeInTheDocument();
+  expect(screen.getByText('共找到 51 条匹配消息')).toBeInTheDocument();
+});

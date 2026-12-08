@@ -12,13 +12,14 @@ from fastapi import (
     HTTPException,
     Query,
     Request,
+    Response,
     UploadFile,
     WebSocket,
     status,
 )
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import String, cast, func, select
+from sqlalchemy import String, cast, exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from team_bot.auth.deps import CurrentUser, SessionDep
@@ -610,32 +611,51 @@ def list_messages(
     return [trim_trace(message_dict(session, m)) for m in reversed(rows)]
 
 
+def _like_pattern(token: str) -> str:
+    escaped = token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped.lower()}%"
+
+
 @router.get("/{chat_id}/messages/search")
 def search_messages(
     chat_id: int,
+    response: Response,
     session: SessionDep,
     user: CurrentUser,
     q: str = Query(min_length=1, max_length=100),
-    limit: int = Query(default=30, ge=1, le=100),
+    before: int | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
 ) -> list[dict]:
-    """Searches the chat's history by keyword, newest first.
+    """Searches the chat's history by keyword(s), newest first, with cursor pagination.
 
-    Only finished text messages match; ``%`` and ``_`` in the query are
-    matched literally.
+    Space-separated tokens all must match (in message text or any attachment
+    filename); ``%`` and ``_`` in the query are matched literally.
     """
     get_member_chat(session, chat_id, user)
-    pattern = f"%{q.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')}%"
-    rows = session.scalars(
-        select(Message)
-        .where(
-            Message.chat_id == chat_id,
-            Message.kind == "text",
-            Message.content.like(pattern, escape="\\"),
+    tokens = [t for t in re.split(r"[\s\u2006\u200b]+", q) if t]
+    if not tokens:
+        response.headers["X-Has-More"] = "0"
+        return []
+    query = select(Message).where(Message.chat_id == chat_id, Message.kind == "text")
+    if before is not None:
+        query = query.where(Message.id < before)
+    for token in tokens:
+        pat = _like_pattern(token)
+        query = query.where(
+            or_(
+                func.lower(func.coalesce(Message.content, "")).like(pat, escape="\\"),
+                exists(
+                    select(1).where(
+                        Attachment.message_id == Message.id,
+                        func.lower(func.coalesce(Attachment.filename, "")).like(pat, escape="\\"),
+                    )
+                ),
+            )
         )
-        .order_by(Message.id.desc())
-        .limit(limit)
-    )
-    return [trim_trace(message_dict(session, m)) for m in rows]
+    rows = list(session.scalars(query.order_by(Message.id.desc()).limit(limit + 1)))
+    has_more = len(rows) > limit
+    response.headers["X-Has-More"] = "1" if has_more else "0"
+    return [trim_trace(message_dict(session, m)) for m in rows[:limit]]
 
 
 @router.get("/{chat_id}/messages/{message_id}")
