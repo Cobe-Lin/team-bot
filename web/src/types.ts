@@ -381,6 +381,9 @@ export interface ChatMessage {
   };
   status: 'done' | 'streaming' | 'error' | 'interrupted';
   created_at: string;
+  /** Present on cross-chat search results so cards can show which chat matched. */
+  chat_title?: string;
+  chat_kind?: 'dm' | 'group';
 }
 
 /** Token accounting a harness reported for one reply. */

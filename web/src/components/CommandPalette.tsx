@@ -107,6 +107,18 @@ export function CommandPalette({open, onClose}: {open: boolean; onClose(): void}
     }
     list.push(
       {
+        id: 'act:global-search',
+        group: '快捷操作',
+        label: '全局搜索聊天记录',
+        hint: '跨会话 · 支持时间范围',
+        icon: 'search',
+        keywords: '全局 搜索 历史 消息 聊天记录 search history',
+        run: () => {
+          navigate('/chats?globalSearch=1');
+          onClose();
+        },
+      },
+      {
         id: 'act:new-bot',
         group: '快捷操作',
         label: '新建 Bot',
@@ -132,10 +144,25 @@ export function CommandPalette({open, onClose}: {open: boolean; onClose(): void}
   }, [user?.is_admin, chatsCtx?.chats.data, bots.data, projects.data, navigate, authed, onClose, theme]);
 
   const matched = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const raw = query.trim();
+    const q = raw.toLowerCase();
     if (!q) return items.slice(0, 14);
-    return items.filter((item) => item.keywords.toLowerCase().includes(q)).slice(0, 18);
-  }, [items, query]);
+    const filtered = items.filter((item) => item.keywords.toLowerCase().includes(q)).slice(0, 17);
+    const searchAction: CommandItem = {
+      id: `act:search-query:${raw}`,
+      group: '聊天记录',
+      label: `在全部会话中搜索「${raw}」`,
+      hint: '支持按时间范围筛选',
+      icon: 'search',
+      keywords: raw,
+      run: () => {
+        const params = new URLSearchParams({globalSearch: '1', q: raw});
+        navigate(`/chats?${params.toString()}`);
+        onClose();
+      },
+    };
+    return [...filtered, searchAction];
+  }, [items, query, navigate, onClose]);
 
   const safeActive = matched.length ? Math.min(active, matched.length - 1) : 0;
 

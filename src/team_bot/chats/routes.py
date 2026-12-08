@@ -3,7 +3,7 @@
 import logging
 import re
 import uuid
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -358,6 +358,138 @@ def _notify_changed(session: Session, hub, chat: Chat, extra: list[int] = ()) ->
     hub.publish(ids, {"type": "chat.updated", "chat_id": chat.id})
 
 
+def _like_pattern(token: str) -> str:
+    escaped = token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped.lower()}%"
+
+
+def _parse_search_bound(raw: str | None, *, end_of_day: bool = False) -> datetime | None:
+    """Parses a search ``since`` / ``until`` bound (ISO 8601 or ``YYYY-MM-DD``) as UTC."""
+    if raw is None or not raw.strip():
+        return None
+    text = raw.strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        try:
+            dt = datetime.strptime(text, "%Y-%m-%d").replace(tzinfo=UTC)
+        except ValueError as exc:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT, detail="invalid_time_range"
+            ) from exc
+        if end_of_day:
+            dt = dt.replace(hour=23, minute=59, second=59, microsecond=999999)
+        return dt
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, detail="invalid_time_range"
+        ) from exc
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def _chat_labels(session: Session, chat_ids: set[int]) -> dict[int, tuple[str, str]]:
+    """Resolves ``chat_id -> (display_title, kind)`` for global search results."""
+    if not chat_ids:
+        return {}
+    chats = list(session.scalars(select(Chat).where(Chat.id.in_(chat_ids))))
+    labels: dict[int, tuple[str, str]] = {}
+    for chat in chats:
+        title = chat.title
+        if chat.kind == "dm":
+            bots = bot_members(session, chat.id)
+            bot = session.get(Bot, bots[0].bot_id) if bots else None
+            if bot:
+                title = bot.name
+        labels[chat.id] = (title or ("群聊" if chat.kind == "group" else "私聊"), chat.kind)
+    return labels
+
+
+def _run_message_search(
+    *,
+    session: Session,
+    response: Response,
+    chat_filter,
+    q: str,
+    since: str | None,
+    until: str | None,
+    before: int | None,
+    limit: int,
+    include_chat_info: bool,
+) -> list[dict]:
+    start_dt = _parse_search_bound(since, end_of_day=False)
+    end_dt = _parse_search_bound(until, end_of_day=True)
+    if start_dt is not None and end_dt is not None and start_dt > end_dt:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="invalid_time_range")
+
+    tokens = [t for t in re.split(r"[\s\u2006\u200b]+", q) if t]
+    if not tokens and start_dt is None and end_dt is None:
+        response.headers["X-Has-More"] = "0"
+        return []
+
+    query = select(Message).where(chat_filter, Message.kind == "text")
+    if start_dt is not None:
+        query = query.where(Message.created_at >= start_dt)
+    if end_dt is not None:
+        query = query.where(Message.created_at <= end_dt)
+    if before is not None:
+        query = query.where(Message.id < before)
+    for token in tokens:
+        pat = _like_pattern(token)
+        query = query.where(
+            or_(
+                func.lower(func.coalesce(Message.content, "")).like(pat, escape="\\"),
+                exists(
+                    select(1).where(
+                        Attachment.message_id == Message.id,
+                        func.lower(func.coalesce(Attachment.filename, "")).like(pat, escape="\\"),
+                    )
+                ),
+            )
+        )
+    rows = list(session.scalars(query.order_by(Message.id.desc()).limit(limit + 1)))
+    has_more = len(rows) > limit
+    response.headers["X-Has-More"] = "1" if has_more else "0"
+    page = rows[:limit]
+    labels = _chat_labels(session, {m.chat_id for m in page}) if include_chat_info else {}
+    out: list[dict] = []
+    for m in page:
+        item = trim_trace(message_dict(session, m))
+        if include_chat_info:
+            title, kind = labels.get(m.chat_id, ("", "dm"))
+            item["chat_title"] = title
+            item["chat_kind"] = kind
+        out.append(item)
+    return out
+
+
+@router.get("/messages/search")
+def search_all_messages(
+    response: Response,
+    session: SessionDep,
+    user: CurrentUser,
+    q: str = Query(default="", max_length=100),
+    since: str | None = None,
+    until: str | None = None,
+    before: int | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+) -> list[dict]:
+    """Searches message history across every chat the caller belongs to, newest first."""
+    my_chats = select(ChatMember.chat_id).where(ChatMember.user_id == user.id)
+    return _run_message_search(
+        session=session,
+        response=response,
+        chat_filter=Message.chat_id.in_(my_chats),
+        q=q,
+        since=since,
+        until=until,
+        before=before,
+        limit=limit,
+        include_chat_info=True,
+    )
+
+
 @router.patch("/{chat_id}")
 def rename_chat(
     chat_id: int, body: ChatPatch, request: Request, session: SessionDep, user: CurrentUser
@@ -611,51 +743,31 @@ def list_messages(
     return [trim_trace(message_dict(session, m)) for m in reversed(rows)]
 
 
-def _like_pattern(token: str) -> str:
-    escaped = token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"%{escaped.lower()}%"
-
-
 @router.get("/{chat_id}/messages/search")
 def search_messages(
     chat_id: int,
     response: Response,
     session: SessionDep,
     user: CurrentUser,
-    q: str = Query(min_length=1, max_length=100),
+    q: str = Query(default="", max_length=100),
+    since: str | None = None,
+    until: str | None = None,
     before: int | None = None,
     limit: int = Query(default=50, ge=1, le=200),
 ) -> list[dict]:
-    """Searches the chat's history by keyword(s), newest first, with cursor pagination.
-
-    Space-separated tokens all must match (in message text or any attachment
-    filename); ``%`` and ``_`` in the query are matched literally.
-    """
+    """Searches one chat's history by keyword(s) and/or time range, newest first."""
     get_member_chat(session, chat_id, user)
-    tokens = [t for t in re.split(r"[\s\u2006\u200b]+", q) if t]
-    if not tokens:
-        response.headers["X-Has-More"] = "0"
-        return []
-    query = select(Message).where(Message.chat_id == chat_id, Message.kind == "text")
-    if before is not None:
-        query = query.where(Message.id < before)
-    for token in tokens:
-        pat = _like_pattern(token)
-        query = query.where(
-            or_(
-                func.lower(func.coalesce(Message.content, "")).like(pat, escape="\\"),
-                exists(
-                    select(1).where(
-                        Attachment.message_id == Message.id,
-                        func.lower(func.coalesce(Attachment.filename, "")).like(pat, escape="\\"),
-                    )
-                ),
-            )
-        )
-    rows = list(session.scalars(query.order_by(Message.id.desc()).limit(limit + 1)))
-    has_more = len(rows) > limit
-    response.headers["X-Has-More"] = "1" if has_more else "0"
-    return [trim_trace(message_dict(session, m)) for m in rows[:limit]]
+    return _run_message_search(
+        session=session,
+        response=response,
+        chat_filter=Message.chat_id == chat_id,
+        q=q,
+        since=since,
+        until=until,
+        before=before,
+        limit=limit,
+        include_chat_info=False,
+    )
 
 
 @router.get("/{chat_id}/messages/{message_id}")
