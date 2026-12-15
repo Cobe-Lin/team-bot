@@ -122,11 +122,57 @@ function components(streaming: boolean): Components {
 const settled = components(false);
 const live = components(true);
 
+const HTML_BR_ONLY = /^\s*(?:<br\s*\/?>\s*)+$/i;
+const HTML_BR_TAG = /<br\s*\/?>/gi;
+const BLOCK_PARENTS = new Set(['root', 'blockquote', 'listItem']);
+
+interface MdastNode {
+  type: string;
+  value?: string;
+  children?: MdastNode[];
+}
+
+/**
+ * Safely converts standalone `<br>` / `<br/>` / `<br />` HTML nodes into real
+ * Markdown line breaks (`break` nodes) while leaving inline/fenced code and all
+ * other raw HTML untouched as escaped text.
+ */
+function remarkHtmlBr() {
+  const walk = (parent: MdastNode) => {
+    const children = parent.children;
+    if (!Array.isArray(children)) return;
+    const isBlockParent = BLOCK_PARENTS.has(parent.type);
+    const next: MdastNode[] = [];
+    let changed = false;
+    for (const child of children) {
+      if (child.type === 'html' && typeof child.value === 'string' && HTML_BR_ONLY.test(child.value)) {
+        const count = child.value.match(HTML_BR_TAG)?.length ?? 1;
+        const breaks: MdastNode[] = Array.from({length: count}, () => ({type: 'break'}));
+        if (isBlockParent) {
+          next.push({type: 'paragraph', children: breaks});
+        } else {
+          next.push(...breaks);
+        }
+        changed = true;
+      } else {
+        walk(child);
+        next.push(child);
+      }
+    }
+    if (changed) parent.children = next;
+  };
+  return (tree: MdastNode) => {
+    walk(tree);
+  };
+}
+
 /**
  * GFM, but only `~~text~~` strikes through: Chinese replies write ranges as
  * `3~5 天`, and a single tilde would cross out everything between two of them.
+ * Also converts `<br>` / `<br/>` tags (commonly emitted in GFM tables) into real
+ * line breaks without enabling raw HTML interpretation.
  */
-const GFM: Options['remarkPlugins'] = [[remarkGfm, {singleTilde: false}]];
+const GFM: Options['remarkPlugins'] = [[remarkGfm, {singleTilde: false}], remarkHtmlBr];
 
 /**
  * Renders untrusted Markdown safely (raw HTML is not interpreted).
