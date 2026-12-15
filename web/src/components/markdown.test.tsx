@@ -71,3 +71,30 @@ describe('strikethrough', () => {
     expect(container).toHaveTextContent('预计 3~5 天，最多 10~20 分钟。');
   });
 });
+
+describe('HTML <br> line breaks', () => {
+  it('renders <br>, <br/> and <br /> as real line breaks in paragraphs and table cells', () => {
+    const md = [
+      '**自动注册**<br>（文档 1 及评论 `c2`）',
+      '',
+      '| 问题 | 说明 |',
+      '| --- | --- |',
+      '| 第一行<br/>第二行<BR />第三行 | 正常 |',
+    ].join('\n');
+    const {container} = render(<Markdown>{md}</Markdown>);
+    expect(container.querySelectorAll('p br')).toHaveLength(1);
+    expect(container.querySelectorAll('td br')).toHaveLength(2);
+    expect(container.textContent).not.toContain('<br>');
+    expect(container.textContent).not.toContain('<br/>');
+    expect(container.querySelector('code')).toHaveTextContent('c2');
+  });
+
+  it('keeps <br> inside code spans/blocks literal and does not render unsafe HTML', () => {
+    const md = '行内代码 `<br>` 不转义，危险标签 <script>alert(1)</script> 也不执行。\n\n```html\n<br />\n```';
+    const {container} = render(<Markdown>{md}</Markdown>);
+    expect(container.querySelectorAll('br')).toHaveLength(0);
+    expect(container.querySelector('script')).toBeNull();
+    expect(container.querySelector('p code')).toHaveTextContent('<br>');
+    expect(container.querySelector('pre code')).toHaveTextContent('<br />');
+  });
+});
