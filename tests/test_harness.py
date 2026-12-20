@@ -5,6 +5,7 @@ from team_bot.harness.acp import AcpDriver
 from team_bot.harness.base import (
     SessionId,
     TextDelta,
+    Thinking,
     ToolFinished,
     ToolStarted,
     TurnControl,
@@ -391,3 +392,122 @@ async def test_registry_passes_catalog_env_to_acp_driver_and_invalidates():
     [second] = await reg.describe(refresh=True)
     assert second["models"][0]["id"] == "builtin:bigmodel-coding-plan\\GLM-5.4"
     assert seen[-1] == ({"ZCODE_PROVIDER": "builtin:bigmodel-coding-plan"}, True)
+
+
+def test_acp_inline_auth_error_detection():
+    from team_bot.harness.acp import _extract_inline_auth_error, _is_auth_error_text
+
+    real = (
+        "\n⚠ UNAUTHENTICATED (code 401): Request had invalid authentication credentials. "
+        "Expected OAuth 2 access token, login cookie or other valid authentication credential.\n"
+    )
+    extracted = _extract_inline_auth_error(real)
+    assert extracted is not None and extracted.startswith("UNAUTHENTICATED (code 401):")
+    assert _extract_inline_auth_error("\n⚠ 注意：不要删除数据库\n") is None
+    assert _extract_inline_auth_error("解释为什么报 ⚠ UNAUTHENTICATED (code 401): ...") is None
+    assert _is_auth_error_text("UNAUTHENTICATED (code 401): invalid authentication credentials")
+    assert not _is_auth_error_text("network timeout")
+
+
+async def test_acp_inline_401_retries_once_resuming_session(tmp_path):
+    """A mid-turn inline 401 restarts the ACP process, resumes the session, and continues."""
+    state_file = tmp_path / "attempt.txt"
+    drv = AcpDriver("antigravity", "Antigravity", f"{sys.executable} {FAKES / 'fake_acp.py'}")
+    req = TurnRequest(
+        "build the report",
+        str(tmp_path),
+        env={
+            "FAKE_LOAD_SESSION": "1",
+            "FAKE_AUTH_ERROR": "inline_once",
+            "FAKE_AUTH_STATE": str(state_file),
+        },
+    )
+    events = await collect(drv.run(req, allow(), TurnControl()))
+    # SessionId emitted once (not duplicated when resuming the same session).
+    assert [e for e in events if isinstance(e, SessionId)] == [SessionId("s-1")]
+    # Attempt 1's tool event was preserved, and the raw ⚠ 401 warning was NOT leaked as TextDelta.
+    assert any(isinstance(e, ToolFinished) and e.id == "t-auth-1" and e.ok for e in events)
+    streamed = "".join(e.text for e in events if isinstance(e, TextDelta))
+    assert "⚠ UNAUTHENTICATED" not in streamed
+    assert "replayed-history" not in streamed
+    assert any(isinstance(e, Thinking) and "401 UNAUTHENTICATED" in e.text for e in events)
+    done = events[-1]
+    assert isinstance(done, TurnDone)
+    assert done.text.startswith("recovered;attempt=2;resumed=True;prompt=")
+    # Continuation prompt is sent instead of re-sending the original prompt after tools ran.
+    assert "build the report" not in done.text
+    assert state_file.read_text().strip() == "2"
+
+
+async def test_acp_persistent_inline_401_yields_turn_error(tmp_path):
+    """If the retry also hits inline 401, the turn fails with TurnError instead of TurnDone."""
+    state_file = tmp_path / "attempt.txt"
+    drv = AcpDriver("antigravity", "Antigravity", f"{sys.executable} {FAKES / 'fake_acp.py'}")
+    req = TurnRequest(
+        "build the report",
+        str(tmp_path),
+        env={
+            "FAKE_LOAD_SESSION": "1",
+            "FAKE_AUTH_ERROR": "inline_always",
+            "FAKE_AUTH_STATE": str(state_file),
+        },
+    )
+    events = await collect(drv.run(req, allow(), TurnControl()))
+    streamed = "".join(e.text for e in events if isinstance(e, TextDelta))
+    assert "⚠ UNAUTHENTICATED" not in streamed
+    assert isinstance(events[-1], TurnError)
+    assert "UNAUTHENTICATED (code 401)" in events[-1].message
+    assert not events[-1].interrupted
+    assert state_file.read_text().strip() == "2"
+
+
+async def test_acp_inline_401_without_load_session_does_not_replay_after_tools(tmp_path):
+    """When loadSession is unavailable after tools already ran, fail cleanly without retrying."""
+    state_file = tmp_path / "attempt.txt"
+    drv = AcpDriver("antigravity", "Antigravity", f"{sys.executable} {FAKES / 'fake_acp.py'}")
+    req = TurnRequest(
+        "send email",
+        str(tmp_path),
+        env={
+            "FAKE_AUTH_ERROR": "inline_once",
+            "FAKE_AUTH_STATE": str(state_file),
+        },
+    )
+    events = await collect(drv.run(req, allow(), TurnControl()))
+    assert isinstance(events[-1], TurnError)
+    assert "UNAUTHENTICATED (code 401)" in events[-1].message
+    assert state_file.read_text().strip() == "1"
+
+
+async def test_acp_inline_401_flushes_if_normal_prose_follows(tmp_path):
+    """A chunk starting with ⚠ UNAUTHENTICATED is flushed as normal text if more prose follows."""
+    drv = AcpDriver("antigravity", "Antigravity", f"{sys.executable} {FAKES / 'fake_acp.py'}")
+    req = TurnRequest(
+        "explain the error",
+        str(tmp_path),
+        env={"FAKE_AUTH_ERROR": "prose_false_positive"},
+    )
+    events = await collect(drv.run(req, allow(), TurnControl()))
+    assert isinstance(events[-1], TurnDone)
+    assert "⚠ UNAUTHENTICATED (code 401)" in events[-1].text
+    assert "上面是示例报错说明。" in events[-1].text
+
+
+async def test_acp_rpc_401_before_progress_retries_with_original_prompt(tmp_path):
+    """A pre-progress JSON-RPC 401 retries in a fresh process with the original prompt."""
+    state_file = tmp_path / "attempt.txt"
+    drv = AcpDriver("antigravity", "Antigravity", f"{sys.executable} {FAKES / 'fake_acp.py'}")
+    req = TurnRequest(
+        "hello world",
+        str(tmp_path),
+        env={
+            "FAKE_LOAD_SESSION": "1",
+            "FAKE_AUTH_ERROR": "rpc_once",
+            "FAKE_AUTH_STATE": str(state_file),
+        },
+    )
+    events = await collect(drv.run(req, allow(), TurnControl()))
+    done = events[-1]
+    assert isinstance(done, TurnDone)
+    assert "attempt=2" in done.text and "prompt=hello world" in done.text
+    assert state_file.read_text().strip() == "2"

@@ -17,6 +17,7 @@ import shlex
 import shutil
 import tempfile
 from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from team_bot import __version__
@@ -497,12 +498,80 @@ class AcpDriver:
     async def run(
         self, req: TurnRequest, approver: Approver, control: TurnControl
     ) -> AsyncIterator[Event]:
-        """Runs one turn, streaming events."""
+        """Runs one turn, streaming events.
+
+        If an ACP agent (such as ``agy acp``) fails mid-turn due to an expired
+        OAuth token (``UNAUTHENTICATED`` / ``401``), closes the stale process
+        and retries once in a fresh process resuming the same session so the
+        newly refreshed token is picked up. If recovery still fails or cannot
+        safely resume, yields :class:`TurnError` instead of a false
+        :class:`TurnDone`.
+        """
+        mcp = [
+            {
+                "name": s.name,
+                "command": s.command,
+                "args": s.args,
+                "env": [{"name": k, "value": v} for k, v in s.env.items()],
+            }
+            for s in req.mcp
+        ]
+        state = _TurnState()
+        cancel_task = asyncio.create_task(control.interrupted.wait())
+        try:
+            for auth_attempt in range(_MAX_AUTH_RETRIES + 1):
+                state.retry_auth = False
+                async for event in self._run_attempt(
+                    req, mcp, approver, control, cancel_task, state, auth_attempt
+                ):
+                    yield event
+                if not state.retry_auth:
+                    return
+                log.warning(
+                    "%s: auth error on session %s (%s); retrying in a fresh process",
+                    self.name,
+                    state.last_session_id,
+                    state.last_auth_error,
+                )
+                yield Thinking(
+                    "检测到认证令牌过期（401 UNAUTHENTICATED），正在自动重启连接并继续执行…\n"
+                )
+        except Exception as exc:  # noqa: BLE001 - surfaced to the chat as an error
+            yield TurnError(f"{self.name}: {exc}", interrupted=control.interrupted.is_set())
+        finally:
+            if not cancel_task.done():
+                cancel_task.cancel()
+
+    async def _run_attempt(
+        self,
+        req: TurnRequest,
+        mcp: list[dict],
+        approver: Approver,
+        control: TurnControl,
+        cancel_task: asyncio.Task[bool],
+        state: "_TurnState",
+        auth_attempt: int,
+    ) -> AsyncIterator[Event]:
+        """Executes a single ACP subprocess attempt, updating ``state`` if a retry is needed."""
         queue: asyncio.Queue[Event] = asyncio.Queue()
         text: list[str] = []
         message_texts: dict[str, str] = {}
         open_tools: set[str] = set()
         calls: dict[str, dict] = {}
+        held_auth_chunk: str | None = None
+        inline_auth_error: str | None = None
+        attempt_progress = False
+
+        def flush_held_auth() -> None:
+            nonlocal held_auth_chunk, inline_auth_error, attempt_progress
+            if held_auth_chunk is None:
+                return
+            chunk = held_auth_chunk
+            held_auth_chunk = None
+            inline_auth_error = None
+            text.append(chunk)
+            attempt_progress = True
+            queue.put_nowait(TextDelta(chunk))
 
         async def on_permission(params: dict) -> dict:
             options = params.get("options") or []
@@ -519,6 +588,7 @@ class AcpDriver:
             return {"outcome": {"outcome": "cancelled"}}
 
         def on_notification(method: str, params: dict) -> None:
+            nonlocal held_auth_chunk, inline_auth_error, attempt_progress
             if method != "session/update":
                 return
             upd = params.get("update") or {}
@@ -527,18 +597,33 @@ class AcpDriver:
                 content = upd.get("content") or {}
                 if content.get("type") == "text":
                     chunk = content.get("text", "")
+                    if not chunk:
+                        return
                     mid = str(upd.get("messageId") or "")
-                    if mid and chunk and chunk == message_texts.get(mid, ""):
+                    if held_auth_chunk is not None:
+                        if chunk == held_auth_chunk:
+                            return
+                        flush_held_auth()
+                    if mid and chunk == message_texts.get(mid, ""):
                         # ZCode re-sends each finished message of the turn as
                         # one complete chunk after streaming it; without this
                         # check every reply would appear twice.
                         return
                     if mid:
                         message_texts[mid] = message_texts.get(mid, "") + chunk
-                    elif chunk and chunk == "".join(text):
+                    elif chunk == "".join(text):
                         # The same replay from an agent that sends no ids.
                         return
+                    if err := _extract_inline_auth_error(chunk):
+                        # Hold the warning chunk until turn end: if the agent
+                        # stops right here, treat it as an auth error rather
+                        # than a normal reply; if more text follows, flush it.
+                        held_auth_chunk = chunk
+                        inline_auth_error = err
+                        return
                     text.append(chunk)
+                    if chunk.strip():
+                        attempt_progress = True
                     queue.put_nowait(TextDelta(chunk))
             elif kind == "usage_update":
                 cost = upd.get("cost") or {}
@@ -554,11 +639,13 @@ class AcpDriver:
                 if content.get("type") == "text" and content.get("text"):
                     queue.put_nowait(Thinking(content["text"]))
             elif kind == "tool_call":
+                flush_held_auth()
                 tid = upd.get("toolCallId", "")
                 calls[tid] = {**calls.get(tid, {}), **upd}
                 if tid in open_tools:
                     return
                 open_tools.add(tid)
+                attempt_progress = True
                 tr = _tool_request(upd)
                 queue.put_nowait(ToolStarted(tid, tr.tool, tr.summary, tr.input))
             elif kind == "tool_call_update" and upd.get("status") in ("completed", "failed"):
@@ -581,21 +668,15 @@ class AcpDriver:
         )
         rpc.on_request("session/request_permission", on_permission)
         rpc.on_notification(on_notification)
-        mcp = [
-            {
-                "name": s.name,
-                "command": s.command,
-                "args": s.args,
-                "env": [{"name": k, "value": v} for k, v in s.env.items()],
-            }
-            for s in req.mcp
-        ]
         prompt_task: asyncio.Task | None = None
+        session_id: str | None = None
+        can_load = False
+
         try:
             await rpc.start()
             init = await rpc.request("initialize", _INIT_PARAMS)
             can_load = bool((init or {}).get("agentCapabilities", {}).get("loadSession"))
-            resume = req.resume if can_load else None
+            resume = (state.retry_resume if auth_attempt > 0 else req.resume) if can_load else None
             while True:
                 session_id = None
                 session: dict = {}
@@ -613,25 +694,43 @@ class AcpDriver:
                     message_texts.clear()
                     open_tools.clear()
                     calls.clear()
+                    held_auth_chunk = None
+                    inline_auth_error = None
+                    attempt_progress = False
                     while not queue.empty():  # drop replayed history
                         queue.get_nowait()
                 loaded = session_id is not None
-                prompt = req.prompt
-                # ACP has no system prompt: a new session gets the persona inline,
-                # and so does a reloaded one whose persona was edited since.
-                persona = req.persona_changed
-                if session_id is None:
-                    session = await rpc.request("session/new", {"cwd": req.cwd, "mcpServers": mcp})
-                    session_id = session["sessionId"]
-                    prompt = req.fresh_prompt()
-                    persona = True
-                if persona and req.system_prompt:
-                    prompt = f"<instructions>\n{req.system_prompt}\n</instructions>\n\n{prompt}"
-                elif loaded and req.memory_update:
-                    prompt = f"<memory_update>\n{req.memory_update}\n</memory_update>\n\n{prompt}"
+                if auth_attempt > 0 and state.had_progress and not loaded:
+                    # Never start a blank session after tools already ran;
+                    # replaying the original prompt could duplicate side effects.
+                    yield TurnError(f"{self.name}: {state.last_auth_error or 'UNAUTHENTICATED'}")
+                    return
+                if auth_attempt > 0 and loaded and state.use_continuation:
+                    prompt = _AUTH_RETRY_PROMPT
+                else:
+                    prompt = req.prompt
+                    # ACP has no system prompt: a new session gets the persona inline,
+                    # and so does a reloaded one whose persona was edited since.
+                    persona = req.persona_changed
+                    if session_id is None:
+                        session = await rpc.request(
+                            "session/new", {"cwd": req.cwd, "mcpServers": mcp}
+                        )
+                        session_id = session["sessionId"]
+                        prompt = req.fresh_prompt()
+                        persona = True
+                    if persona and req.system_prompt:
+                        prompt = f"<instructions>\n{req.system_prompt}\n</instructions>\n\n{prompt}"
+                    elif loaded and req.memory_update:
+                        prompt = (
+                            f"<memory_update>\n{req.memory_update}\n</memory_update>\n\n{prompt}"
+                        )
                 if self.session_catalog:
                     await self._select(rpc, session_id, session, req)
-                yield SessionId(session_id)
+                state.last_session_id = session_id
+                if session_id != state.last_yielded_sid:
+                    state.last_yielded_sid = session_id
+                    yield SessionId(session_id)
                 prompt_task = asyncio.create_task(
                     rpc.request(
                         "session/prompt",
@@ -645,7 +744,6 @@ class AcpDriver:
                 # model before continuing"); start over in a fresh session.
                 log.warning("%s: resumed session %s failed, starting fresh", self.name, session_id)
                 resume = None
-            cancel_task = asyncio.create_task(control.interrupted.wait())
             cancelled = False
             while True:
                 get = asyncio.create_task(queue.get())
@@ -661,7 +759,24 @@ class AcpDriver:
                     continue
                 while not queue.empty():
                     yield queue.get_nowait()
-                result = prompt_task.result() or {}
+                try:
+                    result = prompt_task.result() or {}
+                except Exception as exc:
+                    progressed = state.had_progress or attempt_progress
+                    if (
+                        not cancelled
+                        and not control.interrupted.is_set()
+                        and auth_attempt < _MAX_AUTH_RETRIES
+                        and _is_auth_error_text(str(exc))
+                        and ((can_load and session_id is not None) or not progressed)
+                    ):
+                        state.had_progress = progressed
+                        state.last_auth_error = str(exc)
+                        state.retry_resume = session_id if (can_load and session_id) else req.resume
+                        state.use_continuation = progressed
+                        state.retry_auth = True
+                        break
+                    raise
                 if isinstance(result.get("usage"), dict):
                     tokens = result["usage"]
                     yield Usage(
@@ -673,20 +788,77 @@ class AcpDriver:
                 stop = result.get("stopReason")
                 if stop == "cancelled" or cancelled:
                     yield TurnError("interrupted", interrupted=True)
-                elif stop in ("refusal",):
+                    return
+                if inline_auth_error is not None:
+                    progressed = state.had_progress or attempt_progress
+                    if (
+                        not control.interrupted.is_set()
+                        and auth_attempt < _MAX_AUTH_RETRIES
+                        and ((can_load and session_id is not None) or not progressed)
+                    ):
+                        state.had_progress = progressed
+                        state.last_auth_error = inline_auth_error
+                        state.retry_resume = session_id if (can_load and session_id) else None
+                        state.use_continuation = True
+                        state.retry_auth = True
+                        break
+                    yield TurnError(f"{self.name}: {inline_auth_error}")
+                    return
+                if stop in ("refusal",):
                     yield TurnError(f"agent stopped: {stop}")
-                else:
-                    yield TurnDone("".join(text))
+                    return
+                state.all_text.extend(text)
+                yield TurnDone("".join(state.all_text))
                 return
-        except Exception as exc:  # noqa: BLE001 - surfaced to the chat as an error
-            yield TurnError(f"{self.name}: {exc}", interrupted=control.interrupted.is_set())
         finally:
             if prompt_task and not prompt_task.done():
                 prompt_task.cancel()
             await rpc.close()
 
+        if state.retry_auth:
+            state.all_text.extend(text)
+            for tid in list(open_tools):
+                open_tools.discard(tid)
+                yield ToolFinished(tid, False, "认证令牌过期，正在重启连接并继续执行")
+
+
+@dataclass
+class _TurnState:
+    """Mutable cross-attempt state for :meth:`AcpDriver.run`."""
+
+    all_text: list[str] = field(default_factory=list)
+    had_progress: bool = False
+    last_yielded_sid: str | None = None
+    last_session_id: str | None = None
+    retry_resume: str | None = None
+    use_continuation: bool = False
+    last_auth_error: str | None = None
+    retry_auth: bool = False
+
 
 _SETUP_ERRORS = ("CONFIGURATION_ERROR", "Select a model")
+_MAX_AUTH_RETRIES = 1
+_AUTH_RETRY_PROMPT = (
+    "上一轮因认证令牌过期中断（401 UNAUTHENTICATED），"
+    "请直接基于当前会话已完成的步骤继续完成未竟任务，不要重复已成功执行的步骤。"
+)
+_INLINE_AUTH_ERROR_RE = re.compile(
+    r"^\s*⚠\s*(?:[^\n]*\b)?UNAUTHENTICATED\b[^\n]*(?:401|invalid authentication credentials)",
+    re.IGNORECASE,
+)
+
+
+def _extract_inline_auth_error(chunk: str) -> str | None:
+    """Extracts the error text from an inline ``⚠ UNAUTHENTICATED (code 401)`` chunk."""
+    if not _INLINE_AUTH_ERROR_RE.match(chunk):
+        return None
+    return chunk.strip().lstrip("⚠").strip()
+
+
+def _is_auth_error_text(text: str) -> bool:
+    """Whether an RPC/exception message indicates a 401 OAuth authentication failure."""
+    upper = text.upper()
+    return "UNAUTHENTICATED" in upper and ("401" in upper or "AUTHENTICATION CREDENTIALS" in upper)
 
 
 async def _stale_session(task: asyncio.Task, queue: asyncio.Queue, control: TurnControl) -> bool:

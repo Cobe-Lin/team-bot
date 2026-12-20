@@ -73,6 +73,30 @@ def update(sid, upd):
     send({"method": "session/update", "params": {"sessionId": sid, "update": upd}})
 
 
+def _next_attempt() -> int:
+    """Tracks invocation count across separate fake_acp subprocesses via a state file."""
+    state_file = os.environ.get("FAKE_AUTH_STATE")
+    if not state_file:
+        return 1
+    try:
+        n = int(open(state_file, encoding="utf-8").read().strip()) + 1
+    except FileNotFoundError:
+        n = 1
+    with open(state_file, "w", encoding="utf-8") as f:
+        f.write(str(n))
+    return n
+
+
+AUTH_MODE = os.environ.get("FAKE_AUTH_ERROR", "")
+AUTH_ATTEMPT = _next_attempt() if AUTH_MODE else 1
+LOADED_SIDS: set[str] = set()
+AUTH_401_CHUNK = (
+    "\n⚠ UNAUTHENTICATED (code 401): Request had invalid authentication credentials. "
+    "Expected OAuth 2 access token, login cookie or other valid authentication credential. "
+    "See https://developers.google.com/identity/sign-in/web/devconsole-project.\n"
+)
+
+
 while (msg := read()) is not None:
     method, mid, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
     if method == "initialize":
@@ -88,6 +112,27 @@ while (msg := read()) is not None:
     elif method == "session/new":
         send({"id": mid, "result": {"sessionId": "s-1", "configOptions": config_options()}})
     elif method == "session/load":
+        sid = params.get("sessionId", "s-1")
+        LOADED_SIDS.add(sid)
+        if AUTH_MODE:
+            # Replay an old message and old 401 warning during session/load to verify
+            # the driver drops replayed history and does not re-trigger on it.
+            update(
+                sid,
+                {
+                    "sessionUpdate": "agent_message_chunk",
+                    "messageId": "m-replayed",
+                    "content": {"type": "text", "text": "replayed-history"},
+                },
+            )
+            update(
+                sid,
+                {
+                    "sessionUpdate": "agent_message_chunk",
+                    "messageId": "m-replayed-err",
+                    "content": {"type": "text", "text": AUTH_401_CHUNK},
+                },
+            )
         send({"id": mid, "result": {}})
     elif method == "session/prompt" and params["sessionId"] != "s-1":
         message = "ZCode turn failed: CONFIGURATION_ERROR Select a model before continuing"
@@ -103,6 +148,83 @@ while (msg := read()) is not None:
         else:
             CONFIG[params["configId"]] = params["value"]
             send({"id": mid, "result": {"configOptions": config_options()}})
+    elif method == "session/prompt" and AUTH_MODE:
+        sid = params["sessionId"]
+        text = params["prompt"][0]["text"]
+        if AUTH_MODE == "rpc_once" and AUTH_ATTEMPT == 1:
+            send(
+                {
+                    "id": mid,
+                    "error": {
+                        "code": -32603,
+                        "message": "UNAUTHENTICATED (code 401): invalid authentication credentials",
+                    },
+                }
+            )
+            continue
+        if AUTH_MODE == "prose_false_positive":
+            update(
+                sid,
+                {
+                    "sessionUpdate": "agent_message_chunk",
+                    "messageId": "m-prose",
+                    "content": {"type": "text", "text": AUTH_401_CHUNK},
+                },
+            )
+            update(
+                sid,
+                {
+                    "sessionUpdate": "agent_message_chunk",
+                    "messageId": "m-prose",
+                    "content": {"type": "text", "text": "上面是示例报错说明。"},
+                },
+            )
+            send({"id": mid, "result": {"stopReason": "end_turn"}})
+            continue
+        if AUTH_MODE in ("inline_once", "inline_always") and (
+            AUTH_MODE == "inline_always" or AUTH_ATTEMPT == 1
+        ):
+            if AUTH_ATTEMPT == 1:
+                tc = {
+                    "toolCallId": "t-auth-1",
+                    "title": "echo step1",
+                    "kind": "execute",
+                    "rawInput": {"command": "echo step1"},
+                }
+                update(sid, {"sessionUpdate": "tool_call", **tc, "status": "pending"})
+                update(
+                    sid,
+                    {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "t-auth-1",
+                        "status": "completed",
+                        "rawOutput": {"output": "step1-ok"},
+                    },
+                )
+            update(
+                sid,
+                {
+                    "sessionUpdate": "agent_message_chunk",
+                    "messageId": f"m-err-{AUTH_ATTEMPT}",
+                    "content": {"type": "text", "text": AUTH_401_CHUNK},
+                },
+            )
+            send({"id": mid, "result": {"stopReason": "end_turn"}})
+            continue
+        # Recovered attempt!
+        resumed = sid in LOADED_SIDS
+        update(
+            sid,
+            {
+                "sessionUpdate": "agent_message_chunk",
+                "messageId": f"m-ok-{AUTH_ATTEMPT}",
+                "content": {
+                    "type": "text",
+                    "text": f"recovered;attempt={AUTH_ATTEMPT};resumed={resumed};prompt={text}",
+                },
+            },
+        )
+        send({"id": mid, "result": {"stopReason": "end_turn"}})
     elif method == "session/prompt":
         text = params["prompt"][0]["text"]
         tc = {
