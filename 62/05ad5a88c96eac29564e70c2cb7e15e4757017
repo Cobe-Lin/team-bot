@@ -1,0 +1,42 @@
+web/package.json
+  h_d670cb64284b26 15-18
+web/pnpm-lock.yaml
+  h_d670cb64284b26 17-28,1089-1238,1286-1288,1646-1649,1847-1849,2044-2046,2078-2116,2228-2230,2463-2465,3399-3571,3617-3618,3877-3878,4086-4087,4511-4512,4551-4624,4807-4808,5007-5008
+web/src/components/composerExtensions.ts
+  h_d670cb64284b26 1-184
+web/src/components/composerMarkdown.test.ts
+  h_d670cb64284b26 1-46
+web/src/components/composerMarkdown.ts
+  h_d670cb64284b26 1-375
+web/src/components/icons.tsx
+  h_d670cb64284b26 65
+web/src/index.css
+  h_d670cb64284b26 209-307
+web/src/pages/ChatsPage.tsx
+  h_d670cb64284b26 5-6,8-9,16-17,672-676,687-694,703-705,717-721,728,734-736,739-740,743-878,899-902,904-908,910-917,920-924,928,930,933-934,941-950,952-954,956,960,981-998,1001-1009,1011-1016,1019,1022,1025-1027,1030-1041,1227-1237,1254,1259,1262-1263,1270,1273-1274,1281,1284-1285,1292-1293,1295-1296,1303-1304,1306-1307,1313-1315,1317-1318,1320,1324-1326,1328-1329,1331,1333-1378,1386,1404-1405,1959,1970,2045
+web/src/pages/GroupChat.tsx
+  h_d670cb64284b26 21,482,504-505,508,517,532,537-539,542-543,547-549,552-557,559,638,664,667-669,672
+web/src/pages/chat-features.test.tsx
+  h_d670cb64284b26 1,57,69,80,82-88,91-92,94,97-98,100-115
+web/src/pages/m6.test.tsx
+  h_d670cb64284b26 126,128
+web/src/pages/m7.test.tsx
+  h_d670cb64284b26 143
+web/src/pages/paste.test.tsx
+  h_d670cb64284b26 69
+web/src/pages/recall.test.tsx
+  h_d670cb64284b26 91
+web/src/test-setup.ts
+  h_d670cb64284b26 5-18
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6205ad5a88c96eac29564e70c2cb7e15e4757017",
+  "prompts": {},
+  "humans": {
+    "h_d670cb64284b26": {
+      "author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
