@@ -1,0 +1,16 @@
+web/src/components/Markdown.tsx
+  h_d670cb64284b26 125-168,172-173,175
+web/src/components/markdown.test.tsx
+  h_d670cb64284b26 74-100
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "95faefd01c50ffb7cd987eca541770f463c43b61",
+  "prompts": {},
+  "humans": {
+    "h_d670cb64284b26": {
+      "author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
