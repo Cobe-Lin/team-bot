@@ -1,0 +1,30 @@
+src/team_bot/chats/routes.py
+  h_d670cb64284b26 6,361-492,752-754,758,760-770
+tests/test_chats.py
+  h_d670cb64284b26 424-514
+web/src/api.ts
+  h_d670cb64284b26 134
+web/src/components/CommandPalette.tsx
+  h_d670cb64284b26 109-120,147-148,150-165
+web/src/components/MessageSearch.tsx
+  h_d670cb64284b26 2-5,7,21-23,33-77,139-160,164-165,167,171-180,186-193,204-208,216,219-226,235,238,256,259,263-264,282-286,288,310-325,338-341,353,382-461,467,471-473,477-479,500-504
+web/src/components/messagesearch.test.tsx
+  h_d670cb64284b26 90-157
+web/src/pages/ChatsPage.tsx
+  h_d670cb64284b26 7,118-149,151-159,197-207,2210,2291,2351-2364,2370-2374,2410-2419
+web/src/pages/GroupChat.tsx
+  h_d670cb64284b26 20,608,632,737
+web/src/types.ts
+  h_d670cb64284b26 384-386
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "77aa0b4b9e319657341dfaf0ec774df548483c4e",
+  "prompts": {},
+  "humans": {
+    "h_d670cb64284b26": {
+      "author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
