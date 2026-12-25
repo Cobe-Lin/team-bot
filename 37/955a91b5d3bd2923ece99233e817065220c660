@@ -1,0 +1,16 @@
+README.md
+  h_d670cb64284b26 19-26
+README.zh-CN.md
+  h_d670cb64284b26 19-22,24-26
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "37955a91b5d3bd2923ece99233e817065220c660",
+  "prompts": {},
+  "humans": {
+    "h_d670cb64284b26": {
+      "author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
