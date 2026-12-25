@@ -1,0 +1,28 @@
+src/team_bot/chats/context.py
+  h_d670cb64284b26 282-295
+src/team_bot/mcp_proxy.py
+  h_d670cb64284b26 252,259-265,268-270,273,275-281
+src/team_bot/meetings/routes.py
+  h_d670cb64284b26 53,55,135,137-149
+src/team_bot/meetings/service.py
+  h_d670cb64284b26 10-11,13,15,51-74,84,88-89,96-97,99,108-289,363,375,377-378,390,392,402-403,405,411,413
+src/team_bot/tools/registry.py
+  h_d670cb64284b26 740,743,745,748,756,759,777,781,793,798-832,842,856,859,863
+tests/test_meetings.py
+  h_d670cb64284b26 328-391
+web/src/pages/CalendarPage.tsx
+  h_d670cb64284b26 116-120,122,861,1014-1017,1020-1024,1037-1048,1059,1068-1081,1084-1103
+web/src/pages/calendar.test.tsx
+  h_d670cb64284b26 248-279
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1f58d26e8f17d323612fcebe54ac47d88ecfffa3",
+  "prompts": {},
+  "humans": {
+    "h_d670cb64284b26": {
+      "author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
