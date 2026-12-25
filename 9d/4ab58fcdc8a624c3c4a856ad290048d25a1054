@@ -1,0 +1,20 @@
+src/team_bot/chats/hub.py
+  h_d670cb64284b26 79
+web/src/pages/ChatsPage.tsx
+  h_d670cb64284b26 1283
+web/src/realtime.test.tsx
+  h_d670cb64284b26 22-23,31-33,39-44,88,90,92-95,98-102,138,140-143
+web/src/realtime.tsx
+  h_d670cb64284b26 3-4,29-30,33-34,37-38,41-42,52-53,74,81-89,106-153,157,161-162,175,177-178,183,185,190,194-198,211,213,224,239-242,251,267
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9d4ab58fcdc8a624c3c4a856ad290048d25a1054",
+  "prompts": {},
+  "humans": {
+    "h_d670cb64284b26": {
+      "author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
