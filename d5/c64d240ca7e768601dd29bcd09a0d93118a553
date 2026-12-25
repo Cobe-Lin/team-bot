@@ -1,0 +1,96 @@
+src/team_bot/app.py
+  h_d670cb64284b26 63,184
+src/team_bot/chats/runner.py
+  h_d670cb64284b26 48-49,144-145,306,309-310,312,470-480,521-530,565-589,867-868,877-894,934-935,971,978,986,993
+src/team_bot/extensions/jobs.py
+  h_d670cb64284b26 5,35,39,201,229-274
+src/team_bot/harness/acp.py
+  h_d670cb64284b26 670-671
+src/team_bot/harness/base.py
+  h_d670cb64284b26 154-155,163-164
+src/team_bot/harness/claude.py
+  h_d670cb64284b26 73-75,80-81
+src/team_bot/harness/codex.py
+  h_d670cb64284b26 142-145,212-232,237-243
+src/team_bot/harness/fake.py
+  h_d670cb64284b26 121-133
+src/team_bot/harness/oneshot.py
+  h_d670cb64284b26 4,21,24,41,48,62,69-78,88-91,102-152
+src/team_bot/memories/extractor.py
+  h_d670cb64284b26 435-437,445,516-522,525-536
+src/team_bot/memories/routes.py
+  h_d670cb64284b26 214-216
+src/team_bot/migrations/versions/0025_token_usage.py
+  h_d670cb64284b26 1-313
+src/team_bot/models/__init__.py
+  h_d670cb64284b26 16,43
+src/team_bot/models/usage.py
+  h_d670cb64284b26 1-81
+src/team_bot/schedules/routes.py
+  h_d670cb64284b26 15,170-175
+src/team_bot/schedules/service.py
+  h_d670cb64284b26 130,140
+src/team_bot/usage/__init__.py
+  h_d670cb64284b26 1
+src/team_bot/usage/routes.py
+  h_d670cb64284b26 1-141
+src/team_bot/usage/service.py
+  h_d670cb64284b26 1-714
+tests/test_runner_queue.py
+  h_d670cb64284b26 122-143
+tests/test_usage.py
+  h_d670cb64284b26 1-242
+web/index.html
+  h_d670cb64284b26 12-18
+web/src/App.tsx
+  h_d670cb64284b26 12,87
+web/src/components/Approvals.tsx
+  h_d670cb64284b26 29,670-671,676-692,700-723,729-730,732,744-746,750-762
+web/src/components/CommandPalette.tsx
+  h_d670cb64284b26 1-259
+web/src/components/Markdown.tsx
+  h_d670cb64284b26 5-6,8,13,16,22,29-40,43-91,101-117
+web/src/components/Shell.tsx
+  h_d670cb64284b26 2-4,12,15,18-27,29-46,52-53,55-104,156,173-196,225,229-258,262-266,275-279,297-304,316
+web/src/components/icons.tsx
+  h_d670cb64284b26 37,55-60
+web/src/components/ui.tsx
+  h_d670cb64284b26 315,325
+web/src/index.css
+  h_d670cb64284b26 35-37,39,150
+web/src/main.tsx
+  h_d670cb64284b26 10-12
+web/src/pages/AdminUsagePage.tsx
+  h_d670cb64284b26 1-1090
+web/src/pages/AdminUsersPage.tsx
+  h_d670cb64284b26 4,6,10-11,13,20,23-29,40-49,55-57,62-66,68-79,82-91,95-96,100,102-111,117,121-128
+web/src/pages/BotsPage.tsx
+  h_d670cb64284b26 4,9,11,38-39,46-68,136-149,154-156,160,162,194-206,208,213
+web/src/pages/CalendarPage.tsx
+  h_d670cb64284b26 2-4,10,16-17,22-26,28-67,83-86,93-97,148,174,179-205,219,223-253,258-261,269-284,287-303,310,313-361,368-371,379,381,397,412-423,428,432,436-438,441,446,448,454,460,462-464,468,470-478,480-503,511-556,563,570,575,581,587,589-590,593-595,600,603-616,623,627-630,635,641,645,679-692,694-701,703,708,710,715,727-734,736,740,743-751,753-762,764-790,792-795,797-801,804-874,881,899-902,904-905,907-926,928-975,978-979,981,984-989,995,1007,1009,1013,1018-1019,1022,1035,1038-1041,1043-1055,1059-1075,1079,1084,1087-1091,1094,1097-1101,1104-1108,1114,1120,1122-1150,1152-1154,1156,1159,1161-1162
+web/src/pages/ChatsPage.tsx
+  h_d670cb64284b26 13,111-112,120,130,132-145,160-188,199-201,441,453-454,541-557,592-601,644-652,656,669-670,672,690,693,695-714,881-972,1120,1133-1134,1145,1198-1205,1208,1213-1215,1236,1243-1254,1494-1521
+web/src/pages/GroupChat.tsx
+  h_d670cb64284b26 22,486-499,605,643,645
+web/src/pages/calendar.test.tsx
+  h_d670cb64284b26 218-247
+web/src/pages/m7.test.tsx
+  h_d670cb64284b26 159-250
+web/src/pages/usage.test.tsx
+  h_d670cb64284b26 1-363
+web/src/theme.ts
+  h_d670cb64284b26 1-71
+web/src/types.ts
+  h_d670cb64284b26 581-730
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d5c64d240ca7e768601dd29bcd09a0d93118a553",
+  "prompts": {},
+  "humans": {
+    "h_d670cb64284b26": {
+      "author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
