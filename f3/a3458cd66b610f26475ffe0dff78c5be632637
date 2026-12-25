@@ -1,0 +1,18 @@
+src/team_bot/meetings/feishu.py
+  h_d670cb64284b26 13-14,16-19,21-22,58,64-66,68-82,231-609
+src/team_bot/meetings/service.py
+  h_d670cb64284b26 27,429-448,462-463,465-468,478,490-495,517,520-523,525-528,531,538-539,585-588,621-627,704,707,710-711
+tests/test_meetings.py
+  h_d670cb64284b26 14,16,393-623
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f3a3458cd66b610f26475ffe0dff78c5be632637",
+  "prompts": {},
+  "humans": {
+    "h_d670cb64284b26": {
+      "author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
