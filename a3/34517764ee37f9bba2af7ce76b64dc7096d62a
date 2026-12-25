@@ -1,0 +1,18 @@
+web/src/components/icons.tsx
+  h_d670cb64284b26 62-65
+web/src/pages/ChatsPage.tsx
+  h_d670cb64284b26 874,1007-1129,1134,1138-1143,1146-1151,1153-1160,1163-1165,1167,1169-1192,1195-1199,1201,1203-1231,1234-1238,1240,1242,1244-1246,1250-1324,1326-1331,1333-1337,1339-1340,1342-1348,1350-1369,1371-1376
+web/src/pages/paste.test.tsx
+  h_d670cb64284b26 98
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a334517764ee37f9bba2af7ce76b64dc7096d62a",
+  "prompts": {},
+  "humans": {
+    "h_d670cb64284b26": {
+      "author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
