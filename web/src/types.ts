@@ -229,6 +229,8 @@ export interface Harness {
   detail: string | null;
   models: {id: string; label: string}[];
   efforts: {id: string; label: string}[];
+  /** Per-model reasoning efforts when models differ; empty array means not tunable. */
+  model_efforts?: Record<string, {id: string; label: string}[]>;
   default_model: string | null;
   default_effort: string | null;
   /** The CLI is on PATH; with `available` false it is present but does not run. */

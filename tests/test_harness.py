@@ -103,6 +103,7 @@ async def test_codex_catalog():
     cat = await FakeCodex().catalog()
     assert cat.default_model == "gpt-x"
     assert [e.id for e in cat.efforts] == ["low", "medium"]
+    assert [e.id for e in cat.model_efforts["gpt-x"]] == ["low", "medium"]
 
 
 async def test_acp_driver(tmp_path):
@@ -196,6 +197,11 @@ async def test_acp_dynamic_config_mode_and_raw_output(tmp_path):
     assert finished.ok and finished.output == "raw-ok"
     # Model switched to m-b, unsupported effort "max" was skipped, and mode reset to default.
     assert events[-1] == TurnDone("chose=yes;has_instr=False;cfg=m-b/low;mode=default")
+
+    # Catalog also captures per-model efforts so the UI can filter them dynamically.
+    cat = await drv.catalog(env={"FAKE_DYNAMIC_EFFORT": "1"})
+    assert [e.id for e in cat.model_efforts["m-a"]] == ["low", "max"]
+    assert [e.id for e in cat.model_efforts["m-b"]] == ["low"]
 
 
 def test_acp_tool_request_normalizes_antigravity_tools():

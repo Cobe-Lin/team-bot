@@ -205,12 +205,19 @@ class Option:
 
 @dataclass(frozen=True)
 class Catalog:
-    """Models and reasoning efforts a driver supports."""
+    """Models and reasoning efforts a driver supports.
+
+    ``model_efforts`` optionally maps each model ``id`` to the specific list of
+    efforts that model accepts (an empty list means the model has no tunable
+    reasoning effort). Models absent from ``model_efforts`` fall back to
+    ``efforts``.
+    """
 
     models: list[Option]
     efforts: list[Option]
     default_model: str | None = None
     default_effort: str | None = None
+    model_efforts: dict[str, list[Option]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

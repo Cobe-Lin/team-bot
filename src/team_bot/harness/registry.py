@@ -66,7 +66,9 @@ class HarnessRegistry:
     async def _describe(self, driver: HarnessDriver, *, refresh: bool = False) -> dict:
         status = await driver.detect()
         info = {"name": driver.name, "label": driver.label, **asdict(status)}
-        info.update(models=[], efforts=[], default_model=None, default_effort=None)
+        info.update(
+            models=[], efforts=[], default_model=None, default_effort=None, model_efforts={}
+        )
         if status.available:
             try:
                 if isinstance(driver, AcpDriver):

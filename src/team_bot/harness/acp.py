@@ -447,10 +447,58 @@ class AcpDriver:
                     res = await asyncio.wait_for(
                         rpc.request("session/new", {"cwd": cwd, "mcpServers": []}), 30
                     )
+                    return await self._session_catalog(rpc, res or {})
                 finally:
                     await rpc.close()
-            return parse_session_catalog(res or {})
         return Catalog([Option("default", "默认")], [], default_model="default")
+
+    async def _session_catalog(self, rpc: JsonRpcProcess, session: dict) -> Catalog:
+        """Builds a catalog from ``session/new``, probing per-model effort options."""
+        base = parse_session_catalog(session)
+        found = _config_options(session)
+        model_opt = found.get("model")
+        session_id = session.get("sessionId")
+        if (
+            not session_id
+            or not model_opt
+            or model_opt["id"] is None
+            or len(model_opt["options"]) <= 1
+            or (found.get("effort") is None and self.name != "antigravity")
+        ):
+            return base
+        model_efforts: dict[str, list[Option]] = {}
+        all_efforts: dict[str, Option] = {o.id: o for o in base.efforts}
+        current = model_opt["current"]
+        if current:
+            model_efforts[str(current)] = list(base.efforts)
+        got_dynamic = False
+        for mid, _ in model_opt["options"]:
+            if mid == current:
+                continue
+            with contextlib.suppress(Exception):
+                updated = await asyncio.wait_for(
+                    rpc.request(
+                        "session/set_config_option",
+                        {"sessionId": session_id, "configId": model_opt["id"], "value": mid},
+                    ),
+                    5,
+                )
+                if isinstance(updated, dict) and updated.get("configOptions") is not None:
+                    got_dynamic = True
+                    eff = _config_options(updated).get("effort")
+                    opts = [Option(v, label) for v, label in eff["options"]] if eff else []
+                    model_efforts[mid] = opts
+                    for o in opts:
+                        all_efforts.setdefault(o.id, o)
+        if not got_dynamic:
+            return base
+        return Catalog(
+            base.models,
+            list(all_efforts.values()),
+            default_model=base.default_model,
+            default_effort=base.default_effort,
+            model_efforts=model_efforts,
+        )
 
     async def _select(
         self, rpc: JsonRpcProcess, session_id: str, session: dict, req: TurnRequest

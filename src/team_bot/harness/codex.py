@@ -99,17 +99,25 @@ class CodexDriver:
             res = await asyncio.wait_for(rpc.request("model/list", {}), 30)
         finally:
             await rpc.close()
-        models, efforts, default_model, default_effort = [], {}, None, None
+        models, efforts, model_efforts, default_model, default_effort = [], {}, {}, None, None
         for m in res.get("data", []):
             models.append(Option(m["id"], m.get("displayName") or m["id"]))
-            for e in m.get("supportedReasoningEfforts", []):
-                efforts.setdefault(
-                    e["reasoningEffort"], Option(e["reasoningEffort"], e["reasoningEffort"])
-                )
+            per_model = [
+                Option(e["reasoningEffort"], e["reasoningEffort"])
+                for e in m.get("supportedReasoningEfforts", [])
+            ]
+            if per_model:
+                model_efforts[m["id"]] = per_model
+                for opt in per_model:
+                    efforts.setdefault(opt.id, opt)
             if m.get("isDefault"):
                 default_model, default_effort = m["id"], m.get("defaultReasoningEffort")
         self._catalog = Catalog(
-            models, list(efforts.values()) or _FALLBACK_EFFORTS, default_model, default_effort
+            models,
+            list(efforts.values()) or _FALLBACK_EFFORTS,
+            default_model,
+            default_effort,
+            model_efforts=model_efforts,
         )
         return self._catalog
 

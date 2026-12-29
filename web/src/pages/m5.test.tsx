@@ -111,6 +111,71 @@ test('allow_reference shows a credential warning', async () => {
   expect(screen.getByText(/可能产生费用或泄露凭据/)).toBeInTheDocument();
 });
 
+test('bot editor filters reasoning efforts per selected model and clears unsupported ones', async () => {
+  mockApi({
+    ...common,
+    'GET /api/harnesses': () => [
+      200,
+      [
+        {
+          name: 'antigravity',
+          label: 'Antigravity',
+          available: true,
+          version: '1.6.4',
+          detail: null,
+          models: [
+            {id: 'gemini-4-neon', label: 'Gemini Neon'},
+            {id: 'gemini-4-carbon', label: 'Gemini Carbon'},
+            {id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)'},
+          ],
+          efforts: [
+            {id: 'low', label: 'Low'},
+            {id: 'medium', label: 'Medium'},
+            {id: 'high', label: 'High'},
+            {id: 'xhigh', label: 'Extra'},
+          ],
+          model_efforts: {
+            'gemini-4-neon': [
+              {id: 'low', label: 'Low'},
+              {id: 'medium', label: 'Medium'},
+              {id: 'high', label: 'High'},
+              {id: 'xhigh', label: 'Extra'},
+            ],
+            'gemini-4-carbon': [
+              {id: 'low', label: 'Low'},
+              {id: 'medium', label: 'Medium'},
+              {id: 'high', label: 'High'},
+            ],
+            'gemini-pro-orchestrator-neon': [],
+          },
+          default_model: 'gemini-4-neon',
+          default_effort: 'high',
+        },
+      ],
+    ],
+  });
+  renderAt('/bots/new');
+  await screen.findByRole('option', {name: /Antigravity/});
+  await userEvent.selectOptions(screen.getByLabelText('Harness'), 'antigravity');
+  const effortSelect = screen.getByLabelText('推理强度') as HTMLSelectElement;
+  const modelSelect = screen.getByLabelText('模型') as HTMLSelectElement;
+
+  // Default model (Neon) offers Extra; pick it.
+  expect(Array.from(effortSelect.options).map((o) => o.value)).toEqual(['', 'low', 'medium', 'high', 'xhigh']);
+  await userEvent.selectOptions(effortSelect, 'xhigh');
+  expect(effortSelect.value).toBe('xhigh');
+
+  // Switching to Carbon drops Extra and resets effort back to default.
+  await userEvent.selectOptions(modelSelect, 'gemini-4-carbon');
+  expect(Array.from(effortSelect.options).map((o) => o.value)).toEqual(['', 'low', 'medium', 'high']);
+  expect(effortSelect.value).toBe('');
+
+  // Switching to Orchestrator disables effort selection.
+  await userEvent.selectOptions(modelSelect, 'gemini-pro-orchestrator-neon');
+  expect(effortSelect).toBeDisabled();
+  expect(effortSelect.options[0].textContent).toBe('该模型不支持调节');
+});
+
 const settingsOut = {
   image_api_base: null,
   image_api_key_set: false,

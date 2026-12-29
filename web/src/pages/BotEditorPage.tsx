@@ -562,6 +562,17 @@ export function BotEditorPage() {
   const publicOnly = system || shared;
 
   const harness = harnesses.data?.find((h) => h.name === form.harness);
+  const {options: effortOptions, tunable: effortTunable} = effortsForModel(harness, form.model);
+  const validEffort = harness ? (effortOptions.some((x) => x.id === form.effort) ? form.effort : '') : form.effort;
+
+  function changeModel(nextModel: string) {
+    const next = effortsForModel(harness, nextModel);
+    setForm((f) => ({
+      ...f,
+      model: nextModel,
+      effort: next.options.some((x) => x.id === f.effort) ? f.effort : '',
+    }));
+  }
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
@@ -569,7 +580,8 @@ export function BotEditorPage() {
     setError(null);
     setMessage(null);
     try {
-      const body = toBody(form, isNew, system, background, shared);
+      const effectiveForm = harness ? {...form, effort: validEffort} : form;
+      const body = toBody(effectiveForm, isNew, system, background, shared);
       const saved = isNew
         ? await authed<Bot>('/api/bots', {body})
         : await authed<Bot>(`/api/bots/${id}`, {method: 'PATCH', body});
@@ -679,7 +691,7 @@ export function BotEditorPage() {
             fallbackName={form.harness}
             account={accountHarness ? pickedAccount(accounts.data ?? [], form.harness, form.account_id) : undefined}
             model={form.model}
-            effort={harness?.efforts.find((x) => x.id === form.effort)?.label}
+            effort={effortOptions.find((x) => x.id === validEffort)?.label}
           />
           <div className={accountHarness ? 'grid gap-x-4 sm:grid-cols-2' : ''}>
           <Select
@@ -708,14 +720,19 @@ export function BotEditorPage() {
             <Select
               label="模型"
               value={form.model}
-              onChange={(e) => set('model', e.target.value)}
+              onChange={(e) => changeModel(e.target.value)}
               options={modelOptions(harness?.models ?? [], form.model)}
             />
             <Select
               label="推理强度"
-              value={form.effort}
+              value={validEffort}
+              disabled={!effortTunable}
               onChange={(e) => set('effort', e.target.value)}
-              options={[{value: '', label: '默认'}, ...(harness?.efforts ?? []).map((m) => ({value: m.id, label: m.label}))]}
+              options={
+                effortTunable
+                  ? [{value: '', label: '默认'}, ...effortOptions.map((m) => ({value: m.id, label: m.label}))]
+                  : [{value: '', label: '该模型不支持调节'}]
+              }
             />
           </div>
           {accountHarness && <AccountModelNote account={pickedAccount(accounts.data ?? [], form.harness, form.account_id)} model={form.model} />}
@@ -931,4 +948,19 @@ function RuntimeSummary({
 function AccountModelNote({account, model}: {account: HarnessAccount | undefined; model: string}) {
   if (!account?.model || model) return null;
   return <p className="-mt-2 mb-3 text-xs text-slate-500">模型留默认时使用账号「{account.name}」指定的 {account.model}。</p>;
+}
+
+/** Reasoning effort choices valid for `model` (falling back to harness-wide efforts). */
+export function effortsForModel(
+  harness: Harness | undefined,
+  model: string,
+): {options: {id: string; label: string}[]; tunable: boolean} {
+  if (!harness) return {options: [], tunable: true};
+  const effective = model || harness.default_model || '';
+  const byModel = harness.model_efforts;
+  if (byModel && effective && Object.prototype.hasOwnProperty.call(byModel, effective)) {
+    const list = byModel[effective] ?? [];
+    return {options: list, tunable: list.length > 0};
+  }
+  return {options: harness.efforts ?? [], tunable: true};
 }
