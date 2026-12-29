@@ -1,0 +1,28 @@
+src/team_bot/harness/acp.py
+  h_d670cb64284b26 450,455-502
+src/team_bot/harness/base.py
+  h_d670cb64284b26 208-214,220
+src/team_bot/harness/codex.py
+  h_d670cb64284b26 102,105-112,116-120
+src/team_bot/harness/registry.py
+  h_d670cb64284b26 69-71
+tests/test_harness.py
+  h_d670cb64284b26 106,201-205
+web/src/pages/BotEditorPage.tsx
+  h_d670cb64284b26 565-575,583-584,694,723,728-729,731-735,952-966
+web/src/pages/m5.test.tsx
+  h_d670cb64284b26 114-178
+web/src/types.ts
+  h_d670cb64284b26 232-233
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9086647b5c580078f23b007839af93d9824ee6d7",
+  "prompts": {},
+  "humans": {
+    "h_d670cb64284b26": {
+      "author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
