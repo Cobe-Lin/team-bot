@@ -1,0 +1,20 @@
+src/team_bot/accounts/cli.py
+  h_d670cb64284b26 17,172,176,185,215-216,219-221,363-364
+src/team_bot/accounts/service.py
+  h_d670cb64284b26 24-30,60-65,216-218,237-264,266-267,272-275,330,332
+tests/test_accounts.py
+  h_d670cb64284b26 442-443,455-456,461,472,475-497,508,512,518-519,521
+web/src/pages/ModelsPage.tsx
+  h_d670cb64284b26 141-146,269,279
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "70922af479f9d138ef317bb6a5a0fe851ad9622e",
+  "prompts": {},
+  "humans": {
+    "h_d670cb64284b26": {
+      "author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
