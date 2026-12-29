@@ -1,0 +1,32 @@
+src/team_bot/accounts/cli.py
+  h_d670cb64284b26 26,157,159,173,182,203-225,277,281,295-325,336,353,357,365-367
+src/team_bot/accounts/routes.py
+  h_d670cb64284b26 19,38,122,127,131-136,206-207,213-214,427-434,441,443-444,449-450,463-480
+src/team_bot/accounts/service.py
+  h_d670cb64284b26 23-28,36,45,50,56-58,205-245,250-251,296-302
+src/team_bot/chats/context.py
+  h_d670cb64284b26 162-164
+src/team_bot/harness/acp.py
+  h_d670cb64284b26 130,377,392,397-408,441,443,678,680,682
+tests/test_accounts.py
+  h_d670cb64284b26 417-503
+web/src/pages/BotEditorPage.tsx
+  h_d670cb64284b26 862
+web/src/pages/ModelsPage.tsx
+  h_d670cb64284b26 23,27,43,79,176,275,409,411,483-485,546-548,554-557,562-564,571,574,576,583,590-607,617-621,624-642,647-649,653-669,674-677
+web/src/pages/models.test.tsx
+  h_d670cb64284b26 206-261
+web/src/types.ts
+  h_d670cb64284b26 515,537,542
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "be6863519e3d1d862dbed2f856c81474ad7a6759",
+  "prompts": {},
+  "humans": {
+    "h_d670cb64284b26": {
+      "author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
