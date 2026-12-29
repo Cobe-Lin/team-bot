@@ -665,7 +665,9 @@ function LoginDialog({account, onClose}: {account: HarnessAccount; onClose(): vo
               </Button>
             </form>
           ) : (
-            <p className="text-xs text-slate-500">等待登录中…</p>
+            <p className="text-xs text-slate-500">
+              {account.harness === 'antigravity' ? '正在验证授权码…' : '等待登录中…'}
+            </p>
           )}
         </div>
       )}

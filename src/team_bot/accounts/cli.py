@@ -312,6 +312,7 @@ class Logins:
         ):
             raise RuntimeError("当前没有等待输入授权码的登录会话，请重新发起登录")
         job.submitted.append(cleaned)
+        job.needs_input = False
         try:
             job.proc.stdin.write((cleaned + "\n").encode())
             await job.proc.stdin.drain()
@@ -319,8 +320,15 @@ class Logins:
         except OSError as exc:
             raise RuntimeError("登录进程已结束，请重新发起登录") from exc
         if job.task is not None:
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(asyncio.shield(job.task), 30)
+            try:
+                await asyncio.wait_for(asyncio.shield(job.task), 25)
+            except TimeoutError:
+                await self.cancel(account_id)
+                job.status = "failed"
+                job.message = (
+                    "验证超时（25 秒无响应），请检查服务器网络或 HTTP/HTTPS 代理"
+                    "是否能访问 oauth2.googleapis.com"
+                )
         return job
 
     async def _follow(self, job: LoginJob, spec: LoginSpec, shown: asyncio.Event) -> None:
