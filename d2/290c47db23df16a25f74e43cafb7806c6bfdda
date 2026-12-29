@@ -1,0 +1,30 @@
+.gitignore
+  h_d670cb64284b26 231
+src/team_bot/accounts/service.py
+  h_d670cb64284b26 212,219-222,238-246
+src/team_bot/projects/routes.py
+  h_d670cb64284b26 20,121-180
+src/team_bot/projects/ssh_key.py
+  h_d670cb64284b26 1-241
+tests/test_accounts.py
+  h_d670cb64284b26 535-557
+tests/test_projects.py
+  h_d670cb64284b26 459-541
+web/src/pages/ProjectsPage.tsx
+  h_d670cb64284b26 9,15,18-19,27-90,98,145-154,202-208,228,238,265-272,310-325,356-388,399-407,409,414-422,462-472,536,567-577,623-642,672-883
+web/src/pages/projects-ssh.test.tsx
+  h_d670cb64284b26 1-80
+web/src/types.ts
+  h_d670cb64284b26 151-165
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d2290c47db23df16a25f74e43cafb7806c6bfdda",
+  "prompts": {},
+  "humans": {
+    "h_d670cb64284b26": {
+      "author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
