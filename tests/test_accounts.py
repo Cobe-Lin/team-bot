@@ -488,6 +488,7 @@ def test_antigravity_subscription_login_and_isolation(client, alice, fake, tmp_p
     ctx2 = _context(client, alice, fake, "antigravity", account_id=acc2["id"])
     assert ctx1.env[ANTIGRAVITY_DIR_ENV].endswith(f"accounts/{acc1['id']}/antigravity/.gemini")
     assert ctx2.env[ANTIGRAVITY_DIR_ENV].endswith(f"accounts/{acc2['id']}/antigravity/.gemini")
+    assert ctx1.env["DBUS_SESSION_BUS_ADDRESS"] == "disabled:"
     assert ctx1.driver_key.endswith(f"#account-{acc1['id']}")
     assert ctx2.driver_key.endswith(f"#account-{acc2['id']}")
     assert ctx1.driver_key != ctx2.driver_key

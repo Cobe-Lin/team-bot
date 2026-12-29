@@ -295,7 +295,14 @@ def account_env(cipher: Cipher, home: Path, account: HarnessAccount) -> dict[str
         return {"CODEX_HOME": str(codex_home(home, account.id))}
     if account.harness == "antigravity":
         ag_home = antigravity_home(home, account.id)
-        env = {ANTIGRAVITY_DIR_ENV: str(ag_home / ".gemini")}
+        env = {
+            ANTIGRAVITY_DIR_ENV: str(ag_home / ".gemini"),
+            # Disable D-Bus Secret Service (gnome-keyring) on Linux desktop hosts so
+            # agy stores tokens per account (<gemini-dir>/antigravity-cli/antigravity-oauth-token)
+            # instead of overwriting a single user-global keyring entry.
+            "DBUS_SESSION_BUS_ADDRESS": "disabled:",
+            "GNOME_KEYRING_CONTROL": "",
+        }
         if sys.platform == "darwin":
             # On macOS, agy checks the user's login Keychain unless HOME is isolated.
             env["HOME"] = str(ag_home)

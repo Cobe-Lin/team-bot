@@ -215,6 +215,8 @@ def antigravity_login(ag_home: Path) -> LoginSpec:
             "HOME": str(ag_home),
             "XDG_CONFIG_HOME": str(ag_home / ".config"),
             "XDG_DATA_HOME": str(ag_home / ".local" / "share"),
+            "DBUS_SESSION_BUS_ADDRESS": "disabled:",
+            "GNOME_KEYRING_CONTROL": "",
         },
         done_file=ag_home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token",
         needs_code=False,
