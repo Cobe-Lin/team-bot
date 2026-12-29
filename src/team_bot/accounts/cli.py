@@ -14,6 +14,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from team_bot.accounts.service import ANTIGRAVITY_TOKEN_FILES, antigravity_env
 from team_bot.harness.base import HarnessDriver, TurnControl, TurnDone, TurnError, TurnRequest
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
@@ -168,10 +169,11 @@ class LoginSpec:
     Attributes:
         argv: Command line.
         env: Extra environment (the account's CLI home).
-        done_file: File the CLI writes on success.
+        done_file: Primary file the CLI writes on success (its parent is cwd).
         needs_code: Whether the CLI must print a device code too.
         needs_input: Whether the user pastes an authorization code back to stdin.
         name: CLI name for messages.
+        alt_done_files: Additional candidate files that also indicate success.
     """
 
     argv: list[str]
@@ -180,6 +182,7 @@ class LoginSpec:
     needs_code: bool
     name: str
     needs_input: bool = False
+    alt_done_files: tuple[Path, ...] = ()
 
 
 def codex_login(codex_home: Path) -> LoginSpec:
@@ -209,16 +212,13 @@ def antigravity_login(ag_home: Path) -> LoginSpec:
     exe = binary("agy")
     if exe is None:
         raise RuntimeError("服务器上没有安装 agy，请先安装 Antigravity CLI")
+    cli_dir = ag_home / ".gemini" / "antigravity-cli"
+    token_files = tuple(cli_dir / name for name in ANTIGRAVITY_TOKEN_FILES)
     return LoginSpec(
         argv=[exe, "login", "--no-browser"],
-        env={
-            "HOME": str(ag_home),
-            "XDG_CONFIG_HOME": str(ag_home / ".config"),
-            "XDG_DATA_HOME": str(ag_home / ".local" / "share"),
-            "DBUS_SESSION_BUS_ADDRESS": "disabled:",
-            "GNOME_KEYRING_CONTROL": "",
-        },
-        done_file=ag_home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token",
+        env=antigravity_env(ag_home),
+        done_file=token_files[0],
+        alt_done_files=token_files[1:],
         needs_code=False,
         needs_input=True,
         name="agy",
@@ -360,7 +360,8 @@ class Logins:
             return
         finally:
             shown.set()
-        if code == 0 and spec.done_file.is_file() and spec.done_file.stat().st_size > 0:
+        done_files = (spec.done_file, *spec.alt_done_files)
+        if code == 0 and any(p.is_file() and p.stat().st_size > 0 for p in done_files):
             job.status, job.message = "done", "登录成功"
         elif job.status == "running":
             job.status = "failed"

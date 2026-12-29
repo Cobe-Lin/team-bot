@@ -439,7 +439,8 @@ def test_antigravity_subscription_login_and_isolation(client, alice, fake, tmp_p
         == 422
     )
 
-    # Fake agy CLI: prints Google OAuth URL, reads pasted code from stdin, writes token under HOME.
+    # Fake agy 1.6.4+ CLI: prints Google OAuth URL, reads pasted code from stdin,
+    # writes unified token under isolated HOME.
     exe = _script(
         tmp_path,
         'echo "Open this URL in a browser to sign in with Google:"\n'
@@ -451,12 +452,13 @@ def test_antigravity_subscription_login_and_isolation(client, alice, fake, tmp_p
         "  exit 1\n"
         "fi\n"
         'mkdir -p "$HOME/.gemini/antigravity-cli"\n'
-        'echo "{\\"code\\":\\"$code\\"}" > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"\n'
+        'touch "$HOME/.gemini/antigravity-unified-session"\n'
+        'echo "{\\"code\\":\\"$code\\"}" > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified"\n'
         'echo "Signed in successfully"\n',
     )
     monkeypatch.setattr(cli, "binary", lambda name: exe if name == "agy" else None)
 
-    # Account 1 succeeds with pasted code.
+    # Account 1 succeeds with pasted code (unified token file).
     job = client.post(f"/api/accounts/{acc1['id']}/login", headers=alice).json()
     assert job["status"] == "running" and job["needs_input"] is True
     assert job["url"] == "https://accounts.google.com/o/oauth2/auth?state=s1"
@@ -467,7 +469,31 @@ def test_antigravity_subscription_login_and_isolation(client, alice, fake, tmp_p
     ).json()
     assert done["status"] == "done"
     tok1 = antigravity_token_path(client.app.state.settings.home, acc1["id"])
+    assert tok1.name == "antigravity-oauth-token-unified"
     assert tok1.is_file() and "good-oauth-code" in tok1.read_text()
+
+    # Legacy token filename (agy <= 1.6.1 / SSH mode) is also accepted.
+    acc3 = _create(
+        client, alice, harness="antigravity", name="Carol AG", kind="subscription", secret=None
+    )
+    legacy_dir = tmp_path / "legacy"
+    legacy_dir.mkdir()
+    legacy_exe = _script(
+        legacy_dir,
+        'echo "https://accounts.google.com/o/oauth2/auth?state=s3"\n'
+        "read -r code\n"
+        'mkdir -p "$HOME/.gemini/antigravity-cli"\n'
+        'echo "{\\"legacy\\":\\"$code\\"}" > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"\n',
+    )
+    monkeypatch.setattr(cli, "binary", lambda name: legacy_exe if name == "agy" else None)
+    client.post(f"/api/accounts/{acc3['id']}/login", headers=alice)
+    done3 = client.post(
+        f"/api/accounts/{acc3['id']}/login/code",
+        json={"code": "legacy-code"},
+        headers=alice,
+    ).json()
+    assert done3["status"] == "done"
+    monkeypatch.setattr(cli, "binary", lambda name: exe if name == "agy" else None)
 
     # Account 2 failure scrubs the pasted code from the error message.
     client.post(f"/api/accounts/{acc2['id']}/login", headers=alice)
@@ -479,16 +505,20 @@ def test_antigravity_subscription_login_and_isolation(client, alice, fake, tmp_p
     assert failed["status"] == "failed"
     assert "bad-secret-code" not in failed["message"] and "***" in failed["message"]
 
-    # Both accounts stay isolated in DB, context driver_key, and AcpDriver --gemini-dir args.
+    # All accounts stay isolated in DB, context driver_key, HOME, and --gemini-dir args.
     by_id = {a["id"]: a for a in client.get("/api/accounts", headers=alice).json()}
     assert by_id[acc1["id"]]["logged_in"] is True
     assert by_id[acc2["id"]]["logged_in"] is False
+    assert by_id[acc3["id"]]["logged_in"] is True
 
     ctx1 = _context(client, alice, fake, "antigravity", account_id=acc1["id"])
     ctx2 = _context(client, alice, fake, "antigravity", account_id=acc2["id"])
     assert ctx1.env[ANTIGRAVITY_DIR_ENV].endswith(f"accounts/{acc1['id']}/antigravity/.gemini")
     assert ctx2.env[ANTIGRAVITY_DIR_ENV].endswith(f"accounts/{acc2['id']}/antigravity/.gemini")
+    assert ctx1.env["HOME"].endswith(f"accounts/{acc1['id']}/antigravity")
+    assert ctx2.env["HOME"].endswith(f"accounts/{acc2['id']}/antigravity")
     assert ctx1.env["DBUS_SESSION_BUS_ADDRESS"] == "disabled:"
+    assert ctx1.env["SSH_CONNECTION"] == ""
     assert ctx1.driver_key.endswith(f"#account-{acc1['id']}")
     assert ctx2.driver_key.endswith(f"#account-{acc2['id']}")
     assert ctx1.driver_key != ctx2.driver_key

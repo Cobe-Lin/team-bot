@@ -21,11 +21,13 @@ ZCode accounts get their own data root (``ZCODE_HOME``) under
 there, a Coding Plan API key is written to the bridge's owner-only
 ``v2/acp-accounts.json`` and selected with ``ZCODE_PROVIDER``.
 
-Antigravity accounts get their own isolated data directory under
-``<home>/accounts/<id>/antigravity/.gemini``: ``agy login --no-browser``
-stores the OAuth token there, and ``AcpDriver`` passes ``--gemini-dir`` so
-bots stay isolated per account while keeping the server user's real ``HOME``
-for shell tools on Linux.
+Antigravity accounts get their own isolated home under
+``<home>/accounts/<id>/antigravity``: ``agy login --no-browser`` stores its
+OAuth token under ``.gemini/antigravity-cli/`` (``antigravity-oauth-token-unified``
+on ``agy`` 1.6.4+, or ``antigravity-oauth-token`` on older/SSH installs). Both
+login and ``agy acp`` run with that ``HOME`` (plus ``--gemini-dir``),
+``DBUS_SESSION_BUS_ADDRESS="disabled:"``, and blanked ``SSH_*`` variables so
+multiple accounts stay strictly isolated on both Linux desktop and macOS.
 """
 
 import contextlib
@@ -33,7 +35,6 @@ import json
 import os
 import secrets
 import shutil
-import sys
 from pathlib import Path
 
 from sqlalchemy import select
@@ -55,6 +56,12 @@ HARNESS_KINDS = {
 
 ANTIGRAVITY_DIR_ENV = "TEAM_BOT_ANTIGRAVITY_DIR"
 """Internal env var carrying an Antigravity account's ``--gemini-dir`` path to ``AcpDriver``."""
+
+ANTIGRAVITY_TOKEN_FILES = (
+    "antigravity-oauth-token-unified",
+    "antigravity-oauth-token",
+)
+"""OAuth token filenames written by ``agy login`` across CLI versions."""
 
 REGIONS = {
     "codebuddy": ("", "internal", "ioa"),
@@ -206,8 +213,9 @@ def antigravity_home(home: Path, account_id: int) -> Path:
     """Creates (if needed) and returns the account's isolated Antigravity home.
 
     ``agy login --no-browser`` writes its OAuth token under
-    ``<ag_home>/.gemini/antigravity-cli/antigravity-oauth-token``; ``agy acp``
-    reads the same directory via ``--gemini-dir <ag_home>/.gemini``.
+    ``<ag_home>/.gemini/antigravity-cli/`` (``antigravity-oauth-token-unified``
+    or ``antigravity-oauth-token``), and ``agy acp`` runs with the same
+    isolated ``HOME`` and ``--gemini-dir <ag_home>/.gemini``.
     """
     base = account_dir(home, account_id)
     ag_home = base / "antigravity"
@@ -226,21 +234,45 @@ def antigravity_home(home: Path, account_id: int) -> Path:
     return ag_home
 
 
+def antigravity_env(ag_home: Path) -> dict[str, str]:
+    """Isolation env shared by ``agy login`` and ``agy acp``.
+
+    ``agy`` 1.6.4+ checks ``$HOME/.gemini/antigravity-unified-session`` (always
+    relative to ``HOME``, ignoring ``--gemini-dir``) and switches token filename
+    when ``SSH_CONNECTION``/``SSH_CLIENT``/``SSH_TTY`` are non-empty. Using the
+    same isolated ``HOME``, XDG directories, disabled D-Bus keyring, and blanked
+    SSH variables for both login and runtime keeps multiple accounts strictly
+    isolated whether the server runs under systemd, launchd, desktop, or SSH.
+    """
+    return {
+        "HOME": str(ag_home),
+        "XDG_CONFIG_HOME": str(ag_home / ".config"),
+        "XDG_DATA_HOME": str(ag_home / ".local" / "share"),
+        "DBUS_SESSION_BUS_ADDRESS": "disabled:",
+        "GNOME_KEYRING_CONTROL": "",
+        "SSH_CONNECTION": "",
+        "SSH_CLIENT": "",
+        "SSH_TTY": "",
+    }
+
+
+def antigravity_token_paths(home: Path, account_id: int) -> tuple[Path, ...]:
+    """Candidate OAuth token files created by ``agy login`` for ``account_id``."""
+    cli_dir = account_dir(home, account_id) / "antigravity" / ".gemini" / "antigravity-cli"
+    return tuple(cli_dir / name for name in ANTIGRAVITY_TOKEN_FILES)
+
+
 def antigravity_token_path(home: Path, account_id: int) -> Path:
-    """Path to the OAuth token file created by ``agy login`` for ``account_id``."""
-    return (
-        account_dir(home, account_id)
-        / "antigravity"
-        / ".gemini"
-        / "antigravity-cli"
-        / "antigravity-oauth-token"
-    )
+    """Primary OAuth token file created by ``agy login`` for ``account_id``."""
+    return antigravity_token_paths(home, account_id)[0]
 
 
 def antigravity_logged_in(home: Path, account_id: int) -> bool:
     """Whether the account's isolated Antigravity directory holds an OAuth token."""
-    path = antigravity_token_path(home, account_id)
-    return path.is_file() and path.stat().st_size > 0
+    return any(
+        path.is_file() and path.stat().st_size > 0
+        for path in antigravity_token_paths(home, account_id)
+    )
 
 
 def logged_in(home: Path, account: HarnessAccount, has_secret: bool) -> bool:
@@ -295,18 +327,10 @@ def account_env(cipher: Cipher, home: Path, account: HarnessAccount) -> dict[str
         return {"CODEX_HOME": str(codex_home(home, account.id))}
     if account.harness == "antigravity":
         ag_home = antigravity_home(home, account.id)
-        env = {
+        return {
             ANTIGRAVITY_DIR_ENV: str(ag_home / ".gemini"),
-            # Disable D-Bus Secret Service (gnome-keyring) on Linux desktop hosts so
-            # agy stores tokens per account (<gemini-dir>/antigravity-cli/antigravity-oauth-token)
-            # instead of overwriting a single user-global keyring entry.
-            "DBUS_SESSION_BUS_ADDRESS": "disabled:",
-            "GNOME_KEYRING_CONTROL": "",
+            **antigravity_env(ag_home),
         }
-        if sys.platform == "darwin":
-            # On macOS, agy checks the user's login Keychain unless HOME is isolated.
-            env["HOME"] = str(ag_home)
-        return env
     if account.harness == "zcode":
         zhome = zcode_home(home, account.id)
         env = {"ZCODE_HOME": str(zhome), "ZCODE_DATA_BASE_DIR": str(zhome.parent)}

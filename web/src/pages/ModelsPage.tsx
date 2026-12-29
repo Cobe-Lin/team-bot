@@ -138,7 +138,12 @@ export function ModelsPage() {
     if (loaded && hash) document.getElementById(`harness-${hash.slice(1)}`)?.scrollIntoView({block: 'start'});
   }, [loaded, hash]);
 
-  async function run(key: number | string, fn: () => Promise<unknown>, after: () => void = accounts.reload) {
+  const reloadAll = () => {
+    accounts.reload();
+    harnesses.reload();
+  };
+
+  async function run(key: number | string, fn: () => Promise<unknown>, after: () => void = reloadAll) {
     setBusy(key);
     setError(null);
     try {
@@ -261,7 +266,7 @@ export function ModelsPage() {
           onClose={() => setEditing(null)}
           onSaved={(saved) => {
             setEditing(null);
-            accounts.reload();
+            reloadAll();
             if (canLogin(saved) && !saved.logged_in) setLogin(saved);
           }}
         />
@@ -271,8 +276,7 @@ export function ModelsPage() {
           account={login}
           onClose={() => {
             setLogin(null);
-            accounts.reload();
-            harnesses.reload();
+            reloadAll();
           }}
         />
       )}
