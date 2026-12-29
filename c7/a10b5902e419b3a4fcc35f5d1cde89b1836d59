@@ -1,0 +1,18 @@
+src/team_bot/accounts/cli.py
+  h_d670cb64284b26 218-219
+src/team_bot/accounts/service.py
+  h_d670cb64284b26 298-305
+tests/test_accounts.py
+  h_d670cb64284b26 491
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c7a10b5902e419b3a4fcc35f5d1cde89b1836d59",
+  "prompts": {},
+  "humans": {
+    "h_d670cb64284b26": {
+      "author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
