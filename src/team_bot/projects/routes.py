@@ -15,7 +15,7 @@ from team_bot.projects.access import (
     get_accessible_project,
     get_owned_project,
 )
-from team_bot.projects.clone import BadRepoUrl, parse_repo_url
+from team_bot.projects.clone import BadRepoUrl, Cloner, parse_repo_url
 from team_bot.projects.service import NAME_RE, check_name, git_init, resolve_existing_dir
 from team_bot.projects.ssh_key import ensure_ssh_key, read_ssh_key, test_ssh_host
 
@@ -34,6 +34,13 @@ class RepoIn(BaseModel):
     name: str | None = Field(default=None, max_length=64)
     url: str | None = Field(default=None, max_length=1024)
     path: str | None = Field(default=None, max_length=1024)
+    shallow: bool = False
+
+
+class RetryCloneIn(BaseModel):
+    """Options when retrying a failed clone."""
+
+    shallow: bool = False
 
 
 class ProjectIn(BaseModel):
@@ -60,6 +67,16 @@ class ProjectPatch(BaseModel):
     danger_config: dict | None = None
 
 
+class CloneProgressOut(BaseModel):
+    """Live progress of a running ``git clone``."""
+
+    stage: str
+    percent: int | None = None
+    detail: str = ""
+    elapsed_seconds: int = 0
+    shallow: bool = False
+
+
 class RepoOut(BaseModel):
     """A repo attached to a project."""
 
@@ -70,10 +87,12 @@ class RepoOut(BaseModel):
     url: str | None
     status: str
     error: str | None
+    clone_progress: CloneProgressOut | None = None
 
 
-def repo_out(repo: Repo) -> RepoOut:
+def repo_out(repo: Repo, cloner: Cloner | None = None) -> RepoOut:
     """Serializes a repo."""
+    prog = cloner.progress(repo.id) if (cloner is not None and repo.status == "cloning") else None
     return RepoOut(
         id=repo.id,
         name=repo.name,
@@ -82,6 +101,7 @@ def repo_out(repo: Repo) -> RepoOut:
         url=repo.url,
         status=repo.status,
         error=repo.error,
+        clone_progress=CloneProgressOut(**prog.as_dict()) if prog is not None else None,
     )
 
 
@@ -100,7 +120,9 @@ class ProjectOut(BaseModel):
     created_at: datetime
 
 
-def project_out(session: Session, project: Project, user: User) -> ProjectOut:
+def project_out(
+    session: Session, project: Project, user: User, cloner: Cloner | None = None
+) -> ProjectOut:
     """Serializes a project for ``user``."""
     repos = session.scalars(select(Repo).where(Repo.project_id == project.id).order_by(Repo.id))
     owner = session.get(User, project.owner_id)
@@ -113,7 +135,7 @@ def project_out(session: Session, project: Project, user: User) -> ProjectOut:
         owner_name=owner.display_name if owner else "",
         is_owner=project.owner_id == user.id,
         danger_config=project.danger_config or {},
-        repos=[repo_out(r) for r in repos],
+        repos=[repo_out(r, cloner) for r in repos],
         created_at=project.created_at,
     )
 
@@ -179,11 +201,12 @@ async def test_ssh_key(body: SshTestIn, _: CurrentUser) -> SshTestOut:
 
 
 @router.get("")
-def list_projects(session: SessionDep, user: CurrentUser) -> list[ProjectOut]:
+def list_projects(request: Request, session: SessionDep, user: CurrentUser) -> list[ProjectOut]:
     """Lists projects the user owns or joined through a group chat."""
     ids = accessible_project_ids(session, user)
     rows = session.scalars(select(Project).where(Project.id.in_(ids)).order_by(Project.name))
-    return [project_out(session, p, user) for p in rows]
+    cloner = request.app.state.cloner
+    return [project_out(session, p, user, cloner) for p in rows]
 
 
 def _project_name(raw: str) -> str:
@@ -193,7 +216,9 @@ def _project_name(raw: str) -> str:
     return name
 
 
-def _plan_repo(session: Session, base: Path, body: RepoIn, user: User) -> tuple[str, Path, str | None]:
+def _plan_repo(
+    session: Session, base: Path, body: RepoIn, user: User
+) -> tuple[str, Path, str | None]:
     """Checks a repo request without touching disk; returns ``(name, path, url)``.
 
     Raises:
@@ -219,7 +244,11 @@ def _plan_repo(session: Session, base: Path, body: RepoIn, user: User) -> tuple[
 
 
 def _attach_repo(
-    request: Request, session: Session, project: Project, plan: tuple[str, Path, str | None], body: RepoIn
+    request: Request,
+    session: Session,
+    project: Project,
+    plan: tuple[str, Path, str | None],
+    body: RepoIn,
 ) -> Repo:
     """Creates the repo row and its directory, or starts its clone."""
     name, path, url = plan
@@ -271,23 +300,31 @@ def create_project(
     session.flush()
     if not body.path and not plans:
         session.add(Repo(project_id=project.id, name=path.name, path=str(path)))
-    repos = [_attach_repo(request, session, project, p, r) for p, r in zip(plans, body.repos)]
+    repos = [
+        _attach_repo(request, session, project, p, r)
+        for p, r in zip(plans, body.repos, strict=True)
+    ]
     session.commit()
-    for repo in repos:
+    cloner = request.app.state.cloner
+    for repo, req_repo in zip(repos, body.repos, strict=True):
         if repo.url:
-            request.app.state.cloner.submit(repo.id, repo.url, Path(repo.path))
-    return project_out(session, project, user)
+            cloner.submit(repo.id, repo.url, Path(repo.path), shallow=req_repo.shallow)
+    return project_out(session, project, user, cloner)
 
 
 @router.get("/{project_id}")
-def get_project(project_id: int, session: SessionDep, user: CurrentUser) -> ProjectOut:
+def get_project(
+    project_id: int, request: Request, session: SessionDep, user: CurrentUser
+) -> ProjectOut:
     """Returns one project."""
-    return project_out(session, get_accessible_project(session, project_id, user), user)
+    return project_out(
+        session, get_accessible_project(session, project_id, user), user, request.app.state.cloner
+    )
 
 
 @router.patch("/{project_id}")
 def update_project(
-    project_id: int, body: ProjectPatch, session: SessionDep, user: CurrentUser
+    project_id: int, body: ProjectPatch, request: Request, session: SessionDep, user: CurrentUser
 ) -> ProjectOut:
     """Updates the name, description or project-level danger rules (owner only)."""
     project = get_owned_project(session, project_id, user)
@@ -304,13 +341,18 @@ def update_project(
     if body.danger_config is not None:
         project.danger_config = body.danger_config
     session.commit()
-    return project_out(session, project, user)
+    return project_out(session, project, user, request.app.state.cloner)
 
 
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_project(project_id: int, session: SessionDep, user: CurrentUser) -> None:
+def delete_project(
+    project_id: int, request: Request, session: SessionDep, user: CurrentUser
+) -> None:
     """Deletes the project record and its chats; files on disk are kept."""
-    session.delete(get_owned_project(session, project_id, user))
+    project = get_owned_project(session, project_id, user)
+    for r in session.scalars(select(Repo).where(Repo.project_id == project.id)):
+        request.app.state.cloner.cancel(r.id)
+    session.delete(project)
     session.commit()
 
 
@@ -323,14 +365,20 @@ def add_repo(
     plan = _plan_repo(session, Path(project.path), body, user)
     repo = _attach_repo(request, session, project, plan, body)
     session.commit()
+    cloner = request.app.state.cloner
     if repo.url:
-        request.app.state.cloner.submit(repo.id, repo.url, Path(repo.path))
-    return repo_out(repo)
+        cloner.submit(repo.id, repo.url, Path(repo.path), shallow=body.shallow)
+    return repo_out(repo, cloner)
 
 
 @router.post("/{project_id}/repos/{repo_id}/clone")
 def retry_clone(
-    project_id: int, repo_id: int, request: Request, session: SessionDep, user: CurrentUser
+    project_id: int,
+    repo_id: int,
+    request: Request,
+    session: SessionDep,
+    user: CurrentUser,
+    body: RetryCloneIn | None = None,
 ) -> RepoOut:
     """Clones a repo whose earlier clone failed again."""
     project = get_owned_project(session, project_id, user)
@@ -343,16 +391,20 @@ def retry_clone(
         raise HTTPException(status.HTTP_409_CONFLICT, detail="repo_dir_exists")
     repo.status, repo.error = "cloning", None
     session.commit()
-    request.app.state.cloner.submit(repo.id, repo.url, Path(repo.path))
-    return repo_out(repo)
+    cloner = request.app.state.cloner
+    cloner.submit(repo.id, repo.url, Path(repo.path), shallow=bool(body and body.shallow))
+    return repo_out(repo, cloner)
 
 
 @router.delete("/{project_id}/repos/{repo_id}", status_code=status.HTTP_204_NO_CONTENT)
-def remove_repo(project_id: int, repo_id: int, session: SessionDep, user: CurrentUser) -> None:
+def remove_repo(
+    project_id: int, repo_id: int, request: Request, session: SessionDep, user: CurrentUser
+) -> None:
     """Detaches a repo (files are kept)."""
     project = get_owned_project(session, project_id, user)
     repo = session.get(Repo, repo_id)
     if repo is None or repo.project_id != project.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="repo_not_found")
+    request.app.state.cloner.cancel(repo.id)
     session.delete(repo)
     session.commit()

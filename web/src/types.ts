@@ -135,6 +135,15 @@ export interface Project {
   created_at: string;
 }
 
+/** Live progress of a background `git clone`. */
+export interface CloneProgress {
+  stage: string;
+  percent: number | null;
+  detail: string;
+  elapsed_seconds: number;
+  shallow: boolean;
+}
+
 /** A local repository attached to a project. */
 export interface Repo {
   id: number;
@@ -146,6 +155,7 @@ export interface Repo {
   /** `cloning` while a background clone runs; `failed` keeps the reason in `error`. */
   status?: 'ready' | 'cloning' | 'failed';
   error?: string | null;
+  clone_progress?: CloneProgress | null;
 }
 
 /** Public metadata for the server's default SSH key (never includes the private key). */

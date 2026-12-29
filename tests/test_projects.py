@@ -539,3 +539,90 @@ def test_ssh_key_read_generate_and_host_test(client, alice, tmp_path, monkeypatc
         "host": "gitee.com",
         "message": "Hi alice! You've successfully authenticated",
     }
+
+
+def test_clone_progress_parsing_and_shallow_clone(client, alice):
+    import asyncio
+
+    from team_bot.projects.clone import parse_clone_progress
+
+    assert parse_clone_progress("remote: Enumerating objects: 1234, done.") == (
+        "枚举对象",
+        None,
+        "1234",
+    )
+    assert parse_clone_progress(
+        "Receiving objects:  42% (5184/12345), 117.20 MiB | 1.12 MiB/s"
+    ) == ("下载对象", 42, "5184/12345 · 117.20 MiB | 1.12 MiB/s")
+    assert parse_clone_progress("Resolving deltas: 100% (800/800), done.") == (
+        "解析增量",
+        100,
+        "800/800",
+    )
+    assert parse_clone_progress("Cloning into 'repo'...") is None
+
+    seen_shallow: list[bool] = []
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_clone(url, dest, *, shallow=False, on_progress=None):
+        seen_shallow.append(shallow)
+        if on_progress:
+            on_progress("下载对象", 42, "5184/12345 · 117 MiB | 1.1 MiB/s")
+        started.set()
+        await release.wait()
+        if "fail" in url:
+            raise RuntimeError("clone 超过 15 分钟，已中止")
+        (dest / ".git").mkdir(parents=True)
+
+    client.app.state.cloner.clone = slow_clone
+    project = make_project(client, alice)
+    pid = project["id"]
+    resp = client.post(
+        f"/api/projects/{pid}/repos",
+        json={"url": "https://example.com/fail-big.git", "shallow": False},
+        headers=alice,
+    )
+    assert resp.status_code == 201
+    rid = resp.json()["id"]
+    client.portal.call(started.wait)
+
+    # While cloning, GET /api/projects/{pid} exposes live clone_progress.
+    live = next(
+        r
+        for r in client.get(f"/api/projects/{pid}", headers=alice).json()["repos"]
+        if r["id"] == rid
+    )
+    assert live["status"] == "cloning"
+    assert live["clone_progress"]["stage"] == "下载对象"
+    assert live["clone_progress"]["percent"] == 42
+    assert live["clone_progress"]["shallow"] is False
+
+    # Let first clone fail, then retry with shallow=True.
+    client.portal.call(release.set)
+    client.portal.call(client.app.state.cloner.drain)
+    failed = next(
+        r
+        for r in client.get(f"/api/projects/{pid}", headers=alice).json()["repos"]
+        if r["id"] == rid
+    )
+    assert failed["status"] == "failed" and failed["clone_progress"] is None
+
+    async def ok_shallow(url, dest, *, shallow=False, on_progress=None):
+        seen_shallow.append(shallow)
+        (dest / ".git").mkdir(parents=True)
+
+    client.app.state.cloner.clone = ok_shallow
+    retried = client.post(
+        f"/api/projects/{pid}/repos/{rid}/clone", json={"shallow": True}, headers=alice
+    )
+    assert retried.status_code == 200
+    assert retried.json()["clone_progress"]["shallow"] is True
+    client.portal.call(client.app.state.cloner.drain)
+    done = next(
+        r
+        for r in client.get(f"/api/projects/{pid}", headers=alice).json()["repos"]
+        if r["id"] == rid
+    )
+    assert done["status"] == "ready" and done["clone_progress"] is None
+    assert seen_shallow == [False, True]

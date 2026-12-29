@@ -82,6 +82,13 @@ function sshPlatformFor(host: string | null | undefined) {
   };
 }
 
+function formatElapsed(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`;
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return s ? `${m}m ${s}s` : `${m}m`;
+}
+
 interface SshGuideState {
   host?: string | null;
   repoName?: string;
@@ -103,13 +110,16 @@ export function ProjectsPage() {
 
   useEffect(() => {
     if (!cloning) return;
-    const timer = setInterval(reload, 3000);
+    const timer = setInterval(reload, 1500);
     return () => clearInterval(timer);
   }, [cloning, reload]);
 
-  const retry = async (p: Project, repoId: number) => {
+  const retry = async (p: Project, repoId: number, shallow = false) => {
     try {
-      await authed(`/api/projects/${p.id}/repos/${repoId}/clone`, {method: 'POST'});
+      await authed(`/api/projects/${p.id}/repos/${repoId}/clone`, {
+        method: 'POST',
+        ...(shallow ? {body: {shallow: true}} : {}),
+      });
       projects.reload();
     } catch (e) {
       setError((e as Error).message);
@@ -197,7 +207,7 @@ export function ProjectsPage() {
                     key={r.id}
                     repo={r}
                     canEdit={p.is_owner}
-                    onRetry={() => retry(p, r.id)}
+                    onRetry={(shallow = false) => retry(p, r.id, shallow)}
                     onDetach={() => detach(p, r.id, r.name)}
                     onOpenSsh={() =>
                       setSshGuide({
@@ -316,28 +326,34 @@ function RepoRow({
 }: {
   repo: Repo;
   canEdit: boolean;
-  onRetry(): void;
+  onRetry(shallow?: boolean): void;
   onDetach(): void;
   onOpenSsh(): void;
 }) {
   const showSshHelp = repo.status === 'failed' && isGitAuthError(repo.error);
   const host = gitHostFromUrl(repo.url);
   const platform = sshPlatformFor(host);
+  const progress = repo.status === 'cloning' ? repo.clone_progress : null;
   return (
     <li className="px-4 py-2">
       <div className="flex items-center gap-2">
         <Icon name="terminal" size={16} className="shrink-0 text-slate-500" />
         <span className="text-sm font-medium">{repo.name}</span>
-        {repo.status === 'cloning' && <Badge tone="indigo">clone 中</Badge>}
+        {repo.status === 'cloning' && <Badge tone="indigo">{progress?.shallow ? '浅克隆中' : 'clone 中'}</Badge>}
         {repo.status === 'failed' && <Badge tone="red">clone 失败</Badge>}
         {repo.status !== 'cloning' && repo.status !== 'failed' && !repo.is_git && <Badge tone="amber">非 git</Badge>}
         <span className="min-w-0 flex-1 truncate font-mono text-xs text-slate-500" title={repo.url ?? repo.path}>
           {repo.url ?? repo.path}
         </span>
         {canEdit && repo.status === 'failed' && (
-          <Button size="sm" variant="ghost" onClick={onRetry} aria-label={`重试 clone ${repo.name}`}>
-            重试
-          </Button>
+          <div className="flex items-center gap-1">
+            <Button size="sm" variant="ghost" onClick={() => onRetry(false)} aria-label={`重试 clone ${repo.name}`}>
+              重试
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => onRetry(true)} aria-label={`浅克隆重试 ${repo.name}`}>
+              浅克隆重试
+            </Button>
+          </div>
         )}
         {canEdit && (
           <button
@@ -350,6 +366,30 @@ function RepoRow({
           </button>
         )}
       </div>
+      {repo.status === 'cloning' && (
+        <div className="ml-6 mt-1.5 space-y-1">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+            <span className="font-mono">
+              {progress
+                ? `${progress.stage}${progress.percent !== null ? ` ${progress.percent}%` : ''}${progress.detail ? ` · ${progress.detail}` : ''}`
+                : '正在连接仓库并拉取数据…'}
+            </span>
+            {progress && progress.elapsed_seconds > 0 && (
+              <span className="shrink-0 font-mono text-slate-400">已耗时 {formatElapsed(progress.elapsed_seconds)}</span>
+            )}
+          </div>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+            {progress?.percent !== null && progress?.percent !== undefined ? (
+              <div
+                className="h-full rounded-full bg-indigo-500 transition-all duration-300"
+                style={{width: `${Math.max(4, progress.percent)}%`}}
+              />
+            ) : (
+              <div className="h-full w-1/3 animate-pulse rounded-full bg-indigo-300" />
+            )}
+          </div>
+        </div>
+      )}
       {repo.status === 'failed' && repo.error && (
         <p className="mt-1 whitespace-pre-wrap break-all pl-6 font-mono text-xs text-red-700">{repo.error}</p>
       )}
@@ -393,6 +433,7 @@ function RepoRow({
 interface RepoDraft {
   url: string;
   name: string;
+  shallow: boolean;
 }
 
 /** Editable list of repos for a new project: an address to clone, or a name for an empty repo. */
@@ -423,35 +464,48 @@ function RepoDrafts({
       </p>
       <ul className="space-y-2">
         {value.map((d, i) => (
-          <li key={i} className="flex flex-col gap-2 rounded-md border border-slate-200 p-2 sm:flex-row sm:items-start">
-            <input
-              aria-label={`仓库 ${i + 1} 地址`}
-              value={d.url}
-              onChange={(e) => set(i, {url: e.target.value})}
-              placeholder="https://github.com/org/app.git 或 git@github.com:org/app.git"
-              className="min-w-0 flex-[2] rounded-md border border-slate-300 px-3 py-1.5 font-mono text-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-            />
-            <div className="flex min-w-0 flex-1 gap-2">
+          <li key={i} className="space-y-1.5 rounded-md border border-slate-200 p-2">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
               <input
-                aria-label={`仓库 ${i + 1} 目录名`}
-                value={d.name}
-                onChange={(e) => set(i, {name: e.target.value})}
-                placeholder={repoNameFromUrl(d.url) || '目录名'}
-                className="min-w-0 flex-1 rounded-md border border-slate-300 px-3 py-1.5 text-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                aria-label={`仓库 ${i + 1} 地址`}
+                value={d.url}
+                onChange={(e) => set(i, {url: e.target.value})}
+                placeholder="https://github.com/org/app.git 或 git@github.com:org/app.git"
+                className="min-w-0 flex-[2] rounded-md border border-slate-300 px-3 py-1.5 font-mono text-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
               />
-              <button
-                type="button"
-                aria-label={`删除仓库 ${i + 1}`}
-                onClick={() => onChange(value.filter((_, j) => j !== i))}
-                className="cursor-pointer rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-              >
-                <Icon name="close" size={14} />
-              </button>
+              <div className="flex min-w-0 flex-1 gap-2">
+                <input
+                  aria-label={`仓库 ${i + 1} 目录名`}
+                  value={d.name}
+                  onChange={(e) => set(i, {name: e.target.value})}
+                  placeholder={repoNameFromUrl(d.url) || '目录名'}
+                  className="min-w-0 flex-1 rounded-md border border-slate-300 px-3 py-1.5 text-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                />
+                <button
+                  type="button"
+                  aria-label={`删除仓库 ${i + 1}`}
+                  onClick={() => onChange(value.filter((_, j) => j !== i))}
+                  className="cursor-pointer rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                >
+                  <Icon name="close" size={14} />
+                </button>
+              </div>
             </div>
+            {d.url.trim() && (
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-600">
+                <input
+                  type="checkbox"
+                  checked={d.shallow}
+                  onChange={(e) => set(i, {shallow: e.target.checked})}
+                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                />
+                浅克隆（--depth 1，仅拉取最新提交，大仓库更快）
+              </label>
+            )}
           </li>
         ))}
       </ul>
-      <Button size="sm" variant="ghost" onClick={() => onChange([...value, {url: '', name: ''}])}>
+      <Button size="sm" variant="ghost" onClick={() => onChange([...value, {url: '', name: '', shallow: false}])}>
         <Icon name="plus" size={14} />
         添加仓库
       </Button>
@@ -501,7 +555,7 @@ function ProjectForm({
       path: adopting ? path.trim() : null,
       repos: repos
         .filter((r) => r.url.trim() || r.name.trim())
-        .map((r) => ({url: r.url.trim() || null, name: r.name.trim() || null})),
+        .map((r) => ({url: r.url.trim() || null, name: r.name.trim() || null, shallow: r.shallow})),
     };
     try {
       await authed('/api/projects', {body});
@@ -580,6 +634,7 @@ function RepoForm({
   const [url, setUrl] = useState('');
   const [name, setName] = useState('');
   const [path, setPath] = useState('');
+  const [shallow, setShallow] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const submit = async (e: FormEvent) => {
@@ -587,7 +642,7 @@ function RepoForm({
     setError(null);
     const body =
       mode === 'url'
-        ? {url: url.trim(), name: name.trim() || null}
+        ? {url: url.trim(), name: name.trim() || null, shallow}
         : mode === 'new'
           ? {name: name.trim()}
           : {name: name.trim(), path: path.trim()};
@@ -629,16 +684,27 @@ function RepoForm({
               placeholder="git@gitee.com:org/app.git 或 https://github.com/org/app.git"
               hint="后台自动 clone。私有仓库建议使用 SSH 地址并先添加服务器 SSH 公钥。"
             />
-            <p className="-mt-2 mb-3 text-xs text-slate-600">
-              还没配置权限？{' '}
-              <button
-                type="button"
-                onClick={() => onOpenSsh(gitHostFromUrl(url))}
-                className="cursor-pointer font-medium text-indigo-700 hover:underline"
-              >
-                查看服务器 SSH 公钥
-              </button>
-            </p>
+            <div className="-mt-2 mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+              <label className="inline-flex cursor-pointer items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={shallow}
+                  onChange={(e) => setShallow(e.target.checked)}
+                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                />
+                浅克隆（--depth 1，仅拉取最新提交，大仓库更快）
+              </label>
+              <span>
+                还没配置权限？{' '}
+                <button
+                  type="button"
+                  onClick={() => onOpenSsh(gitHostFromUrl(url))}
+                  className="cursor-pointer font-medium text-indigo-700 hover:underline"
+                >
+                  查看服务器 SSH 公钥
+                </button>
+              </span>
+            </div>
           </div>
         )}
         <TextInput
