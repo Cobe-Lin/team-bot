@@ -17,6 +17,7 @@ from team_bot.projects.access import (
 )
 from team_bot.projects.clone import BadRepoUrl, parse_repo_url
 from team_bot.projects.service import NAME_RE, check_name, git_init, resolve_existing_dir
+from team_bot.projects.ssh_key import ensure_ssh_key, read_ssh_key, test_ssh_host
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
@@ -115,6 +116,66 @@ def project_out(session: Session, project: Project, user: User) -> ProjectOut:
         repos=[repo_out(r) for r in repos],
         created_at=project.created_at,
     )
+
+
+class SshKeyOut(BaseModel):
+    """Public metadata for the server's default SSH key."""
+
+    exists: bool
+    key_type: str | None = None
+    public_key: str | None = None
+    fingerprint: str | None = None
+
+
+class SshTestIn(BaseModel):
+    """Host or Git URL to test SSH key authentication against."""
+
+    host: str = Field(min_length=1, max_length=512)
+
+
+class SshTestOut(BaseModel):
+    """Outcome of ``ssh -T git@<host>``."""
+
+    ok: bool
+    host: str
+    message: str
+
+
+@router.get("/ssh-key", response_model=SshKeyOut)
+def get_ssh_key(_: CurrentUser) -> SshKeyOut:
+    """Returns the server's default SSH public key, if one exists."""
+    info = read_ssh_key()
+    return SshKeyOut(
+        exists=info.exists,
+        key_type=info.key_type,
+        public_key=info.public_key,
+        fingerprint=info.fingerprint,
+    )
+
+
+@router.post("/ssh-key", response_model=SshKeyOut)
+async def create_ssh_key(_: CurrentUser) -> SshKeyOut:
+    """Generates a passwordless ``~/.ssh/id_ed25519`` keypair when none exists."""
+    try:
+        info = await ensure_ssh_key()
+    except RuntimeError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    return SshKeyOut(
+        exists=info.exists,
+        key_type=info.key_type,
+        public_key=info.public_key,
+        fingerprint=info.fingerprint,
+    )
+
+
+@router.post("/ssh-key/test", response_model=SshTestOut)
+async def test_ssh_key(body: SshTestIn, _: CurrentUser) -> SshTestOut:
+    """Tests whether the server's SSH key can authenticate with ``body.host``."""
+    try:
+        ok, host, message = await test_ssh_host(body.host)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+    return SshTestOut(ok=ok, host=host, message=message)
 
 
 @router.get("")

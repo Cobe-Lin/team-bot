@@ -532,3 +532,26 @@ def test_antigravity_subscription_login_and_isolation(client, alice, fake, tmp_p
     # Deleting account cleans up its token directory.
     assert client.delete(f"/api/accounts/{acc1['id']}", headers=alice).status_code == 204
     assert not tok1.exists()
+
+
+def test_antigravity_home_links_server_ssh_safely(tmp_path):
+    """Isolated Antigravity HOME links ~/.ssh & ~/.gitconfig without deleting targets on cleanup."""
+    from team_bot.accounts.service import antigravity_home, remove_files
+
+    server_home = tmp_path / "server"
+    (server_home / ".ssh").mkdir(parents=True)
+    key = server_home / ".ssh" / "id_ed25519.pub"
+    key.write_text("ssh-ed25519 AAAA test\n")
+    gitconfig = server_home / ".gitconfig"
+    gitconfig.write_text("[user]\n\tname = Bot\n")
+
+    bot_home = tmp_path / "team-bot"
+    ag = antigravity_home(bot_home, 42, server_home=server_home)
+    assert (ag / ".ssh").is_symlink() and (
+        ag / ".ssh" / "id_ed25519.pub"
+    ).read_text() == key.read_text()
+    assert (ag / ".gitconfig").is_symlink()
+
+    remove_files(bot_home, 42)
+    assert not ag.exists()
+    assert key.is_file() and gitconfig.is_file()

@@ -228,7 +228,7 @@ web/dist/
 *.tsbuildinfo
 
 # projects
-projects
+/projects
 
 # local artifacts
 .DS_Store

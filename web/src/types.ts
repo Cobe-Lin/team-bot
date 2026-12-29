@@ -148,6 +148,21 @@ export interface Repo {
   error?: string | null;
 }
 
+/** Public metadata for the server's default SSH key (never includes the private key). */
+export interface ServerSshKey {
+  exists: boolean;
+  key_type: string | null;
+  public_key: string | null;
+  fingerprint: string | null;
+}
+
+/** Result of probing SSH authentication against a Git host. */
+export interface SshKeyTest {
+  ok: boolean;
+  host: string;
+  message: string;
+}
+
 /** A danger rule from the built-in catalog. */
 export interface DangerRule {
   id: string;

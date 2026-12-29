@@ -209,13 +209,17 @@ def write_zcode_key(home: Path, account_id: int, family: str, key: str) -> None:
     tmp.replace(path)
 
 
-def antigravity_home(home: Path, account_id: int) -> Path:
+def antigravity_home(home: Path, account_id: int, server_home: Path | None = None) -> Path:
     """Creates (if needed) and returns the account's isolated Antigravity home.
 
     ``agy login --no-browser`` writes its OAuth token under
     ``<ag_home>/.gemini/antigravity-cli/`` (``antigravity-oauth-token-unified``
     or ``antigravity-oauth-token``), and ``agy acp`` runs with the same
     isolated ``HOME`` and ``--gemini-dir <ag_home>/.gemini``.
+
+    The server user's ``.ssh`` directory and ``.gitconfig`` are linked in when
+    present so ``git pull`` / ``git push`` inside Antigravity bot sessions can
+    still use the server's Git credentials.
     """
     base = account_dir(home, account_id)
     ag_home = base / "antigravity"
@@ -231,6 +235,15 @@ def antigravity_home(home: Path, account_id: int) -> Path:
     for p in dirs:
         p.mkdir(parents=True, exist_ok=True)
         p.chmod(0o700)
+    real_home = server_home or Path.home()
+    ssh_src = real_home / ".ssh"
+    ssh_link = ag_home / ".ssh"
+    if ssh_src.is_dir() and not (ssh_link.exists() or ssh_link.is_symlink()):
+        ssh_link.symlink_to(ssh_src, target_is_directory=True)
+    gitconfig_src = real_home / ".gitconfig"
+    gitconfig_link = ag_home / ".gitconfig"
+    if gitconfig_src.is_file() and not (gitconfig_link.exists() or gitconfig_link.is_symlink()):
+        gitconfig_link.symlink_to(gitconfig_src)
     return ag_home
 
 

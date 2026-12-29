@@ -456,3 +456,86 @@ def test_group_members_can_be_picked_from_the_user_directory(client, mailer, ali
         headers=alice,
     )
     assert resp.status_code == 404
+
+
+def test_ssh_key_read_generate_and_host_test(client, alice, tmp_path, monkeypatch):
+    import stat
+
+    from team_bot.projects import ssh_key
+
+    fake_ssh = tmp_path / "ssh"
+    monkeypatch.setattr(
+        ssh_key, "ssh_dir", lambda base=None: base if base is not None else fake_ssh
+    )
+
+    # Initially no key exists.
+    resp = client.get("/api/projects/ssh-key", headers=alice)
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "exists": False,
+        "key_type": None,
+        "public_key": None,
+        "fingerprint": None,
+    }
+
+    # Generating creates id_ed25519 (0600) + .pub and never exposes the private key.
+    created = client.post("/api/projects/ssh-key", headers=alice)
+    assert created.status_code == 200, created.text
+    data = created.json()
+    assert data["exists"] is True
+    assert data["key_type"] == "ssh-ed25519"
+    assert data["public_key"].startswith("ssh-ed25519 ")
+    assert data["fingerprint"].startswith("SHA256:")
+    assert "PRIVATE KEY" not in created.text
+    priv = fake_ssh / "id_ed25519"
+    assert stat.S_IMODE(priv.stat().st_mode) == 0o600
+    priv_bytes = priv.read_bytes()
+
+    # Re-calling POST is idempotent and does not overwrite the existing keypair.
+    again = client.post("/api/projects/ssh-key", headers=alice).json()
+    assert again == data
+    assert priv.read_bytes() == priv_bytes
+
+    # Host parsing and validation reject option injection and invalid hosts.
+    assert ssh_key.parse_ssh_host("git@gitee.com:switchbot/onero-rua.git") == ("gitee.com", None)
+    assert ssh_key.parse_ssh_host("ssh://git@git.example.com:2222/org/repo.git") == (
+        "git.example.com",
+        2222,
+    )
+    assert ssh_key.parse_ssh_host("https://github.com/org/repo.git") == ("github.com", None)
+    for bad in ("-oProxyCommand=id", "gitee.com evil", "gitee.com:99999", "https://"):
+        bad_resp = client.post("/api/projects/ssh-key/test", json={"host": bad}, headers=alice)
+        assert bad_resp.status_code == 422, (bad, bad_resp.text)
+
+    # Output classification handles Gitee/GitHub exit-1 success (stripping ANSI) and failures.
+    ok, msg = ssh_key._classify_ssh_output(
+        1,
+        "Warning: Permanently added 'gitee.com' (ED25519) to the list of known hosts.\n"
+        "Hi \x1b[36;01malice(@alice)\x1b[0m! You've \x1b[32msuccessfully\x1b[0m authenticated, "
+        "but GITEE.COM does not provide shell access.",
+    )
+    assert ok is True and "successfully authenticated" in msg and "\x1b[" not in msg
+    ok_fail, msg_fail = ssh_key._classify_ssh_output(
+        255, "git@gitee.com: Permission denied (publickey)."
+    )
+    assert ok_fail is False and "Permission denied" in msg_fail
+
+    # Test route delegates to test_ssh_host.
+    async def fake_test(raw):
+        host, _ = ssh_key.parse_ssh_host(raw)
+        return True, host, "Hi alice! You've successfully authenticated"
+
+    from team_bot.projects import routes as proj_routes
+
+    monkeypatch.setattr(proj_routes, "test_ssh_host", fake_test)
+    tested = client.post(
+        "/api/projects/ssh-key/test",
+        json={"host": "git@gitee.com:switchbot/onero-rua.git"},
+        headers=alice,
+    )
+    assert tested.status_code == 200
+    assert tested.json() == {
+        "ok": True,
+        "host": "gitee.com",
+        "message": "Hi alice! You've successfully authenticated",
+    }

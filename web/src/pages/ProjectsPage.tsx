@@ -6,19 +6,86 @@ import {useEffect, useState} from 'react';
 import type {FormEvent} from 'react';
 
 import {useAuth} from '../auth';
+import {copyText} from '../clipboard';
 import {DangerRulesEditor, toDangerConfig, toDangerValue} from '../components/DangerRules';
 import {MemoryModal} from '../components/MemoryPanel';
 import {Icon} from '../components/icons';
 import {Badge, Button, Card, EmptyState, Loading, Modal, Notice, PageHeader, TextInput} from '../components/ui';
 import {useApi} from '../hooks';
-import type {Project, Repo} from '../types';
+import type {Project, Repo, ServerSshKey, SshKeyTest} from '../types';
 
 const DIR_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const AUTH_ERROR_RE =
+  /permission denied \(publickey\)|host key verification failed|could not read from remote repository|authentication failed|could not read username/i;
 
 /** The folder name a clone of `url` gets by default, like `git clone`. */
 export function repoNameFromUrl(url: string): string {
   const last = url.trim().replace(/\/+$/, '').split(/[/:]/).pop() ?? '';
   return last.replace(/\.git$/, '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+|[.-]+$/g, '');
+}
+
+/** Extracts `host` (or `host:port`) from a Git URL such as `git@gitee.com:org/app.git`. */
+export function gitHostFromUrl(url: string | null | undefined): string | null {
+  const raw = (url ?? '').trim();
+  if (!raw) return null;
+  const scp = raw.match(/^(?:[A-Za-z0-9._-]+@)?([A-Za-z0-9.-]+):[^\s:]/);
+  if (scp) return scp[1].toLowerCase();
+  try {
+    const parsed = new URL(raw);
+    if (!parsed.hostname) return null;
+    return parsed.port ? `${parsed.hostname.toLowerCase()}:${parsed.port}` : parsed.hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function isGitAuthError(error: string | null | undefined): boolean {
+  return Boolean(error && AUTH_ERROR_RE.test(error));
+}
+
+function isHttpsUrl(url: string | null | undefined): boolean {
+  return /^https?:\/\//i.test((url ?? '').trim());
+}
+
+const KNOWN_SSH_PLATFORMS: {host: string; label: string; keyUrl: string; deployHint: string}[] = [
+  {
+    host: 'gitee.com',
+    label: 'Gitee',
+    keyUrl: 'https://gitee.com/profile/sshkeys',
+    deployHint: '个人设置 → 安全设置 → SSH 公钥（或单个仓库 → 管理 → 部署公钥管理）',
+  },
+  {
+    host: 'github.com',
+    label: 'GitHub',
+    keyUrl: 'https://github.com/settings/ssh/new',
+    deployHint: 'Settings → SSH and GPG keys → New SSH key（或单个仓库 → Settings → Deploy keys）',
+  },
+  {
+    host: 'gitlab.com',
+    label: 'GitLab',
+    keyUrl: 'https://gitlab.com/-/user_settings/ssh_keys',
+    deployHint: 'Preferences → SSH Keys（或单个仓库 → Settings → Repository → Deploy keys）',
+  },
+];
+
+function sshPlatformFor(host: string | null | undefined) {
+  const bare = (host ?? '').toLowerCase().split(':')[0];
+  const matched = KNOWN_SSH_PLATFORMS.find((p) => p.host === bare);
+  if (matched) return matched;
+  return {
+    host: host || 'gitee.com',
+    label: bare || '代码托管平台',
+    keyUrl: null,
+    deployHint: bare
+      ? `在 ${bare} 的「个人设置 → SSH 公钥」或对应仓库的「部署公钥」中添加`
+      : '在代码托管平台的「个人设置 → SSH 公钥」或仓库「部署公钥」中添加',
+  };
+}
+
+interface SshGuideState {
+  host?: string | null;
+  repoName?: string;
+  onRetry?: () => void;
 }
 
 /** Lists accessible projects with their repos. */
@@ -28,6 +95,7 @@ export function ProjectsPage() {
   const [addingTo, setAddingTo] = useState<Project | null>(null);
   const [rulesFor, setRulesFor] = useState<Project | null>(null);
   const [memoryFor, setMemoryFor] = useState<Project | null>(null);
+  const [sshGuide, setSshGuide] = useState<SshGuideState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const {authed} = useAuth();
   const cloning = projects.data?.some((p) => p.repos.some((r) => r.status === 'cloning')) ?? false;
@@ -74,10 +142,16 @@ export function ProjectsPage() {
         title="项目"
         subtitle="项目是服务器上的一个目录，可挂多个仓库（填地址自动 clone）；群聊必须绑定项目。"
         actions={
-          <Button variant="primary" onClick={() => setCreating(true)}>
-            <Icon name="plus" size={16} />
-            新建项目
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button onClick={() => setSshGuide({})}>
+              <Icon name="key" size={16} />
+              SSH 公钥
+            </Button>
+            <Button variant="primary" onClick={() => setCreating(true)}>
+              <Icon name="plus" size={16} />
+              新建项目
+            </Button>
+          </div>
         }
       />
       <Notice tone="error">{error ?? projects.error}</Notice>
@@ -125,6 +199,13 @@ export function ProjectsPage() {
                     canEdit={p.is_owner}
                     onRetry={() => retry(p, r.id)}
                     onDetach={() => detach(p, r.id, r.name)}
+                    onOpenSsh={() =>
+                      setSshGuide({
+                        host: gitHostFromUrl(r.url),
+                        repoName: r.name,
+                        onRetry: p.is_owner ? () => void retry(p, r.id) : undefined,
+                      })
+                    }
                   />
                 ))}
                 {p.repos.length === 0 && <li className="px-4 py-2 text-sm text-slate-500">还没有仓库</li>}
@@ -144,6 +225,7 @@ export function ProjectsPage() {
       <ProjectForm
         open={creating}
         onClose={() => setCreating(false)}
+        onOpenSsh={(host) => setSshGuide({host})}
         onSaved={() => {
           setCreating(false);
           projects.reload();
@@ -153,6 +235,7 @@ export function ProjectsPage() {
         <RepoForm
           project={addingTo}
           onClose={() => setAddingTo(null)}
+          onOpenSsh={(host) => setSshGuide({host})}
           onSaved={() => {
             setAddingTo(null);
             projects.reload();
@@ -177,6 +260,14 @@ export function ProjectsPage() {
           hint="项目级记忆对本项目下的所有群聊与 Bot 自动生效。群聊中 Bot 会自主维护，后台也会自动提炼长期要点。"
           emptyHint="还没有项目记忆。在项目群聊里交流即可自动沉淀，也可以点击上方手动添加。"
           onClose={() => setMemoryFor(null)}
+        />
+      )}
+      {sshGuide && (
+        <SshKeyModal
+          initialHost={sshGuide.host}
+          repoName={sshGuide.repoName}
+          onRetry={sshGuide.onRetry}
+          onClose={() => setSshGuide(null)}
         />
       )}
     </section>
@@ -216,7 +307,22 @@ function ProjectRulesForm({project, onClose, onSaved}: {project: Project; onClos
   );
 }
 
-function RepoRow({repo, canEdit, onRetry, onDetach}: {repo: Repo; canEdit: boolean; onRetry(): void; onDetach(): void}) {
+function RepoRow({
+  repo,
+  canEdit,
+  onRetry,
+  onDetach,
+  onOpenSsh,
+}: {
+  repo: Repo;
+  canEdit: boolean;
+  onRetry(): void;
+  onDetach(): void;
+  onOpenSsh(): void;
+}) {
+  const showSshHelp = repo.status === 'failed' && isGitAuthError(repo.error);
+  const host = gitHostFromUrl(repo.url);
+  const platform = sshPlatformFor(host);
   return (
     <li className="px-4 py-2">
       <div className="flex items-center gap-2">
@@ -247,6 +353,39 @@ function RepoRow({repo, canEdit, onRetry, onDetach}: {repo: Repo; canEdit: boole
       {repo.status === 'failed' && repo.error && (
         <p className="mt-1 whitespace-pre-wrap break-all pl-6 font-mono text-xs text-red-700">{repo.error}</p>
       )}
+      {showSshHelp && (
+        <div className="ml-6 mt-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-950">
+          <p className="leading-relaxed">
+            服务器尚未获得 <span className="font-medium">{platform.label}</span> 仓库访问权限。请将服务器 SSH 公钥添加到{' '}
+            {platform.label} 后再点「重试」。
+            {isHttpsUrl(repo.url) && (
+              <>
+                {' '}
+                当前是 HTTPS 地址，私有仓库建议改用 SSH 地址（如{' '}
+                <code className="rounded bg-amber-100 px-1 py-0.5 font-mono">git@{host ?? 'gitee.com'}:org/repo.git</code>
+                ）。
+              </>
+            )}
+          </p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <Button size="sm" onClick={onOpenSsh}>
+              <Icon name="key" size={14} />
+              配置 SSH 公钥
+            </Button>
+            {platform.keyUrl && (
+              <a
+                href={platform.keyUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 font-medium text-indigo-700 hover:underline"
+              >
+                前往 {platform.label} 添加公钥
+                <Icon name="external" size={12} />
+              </a>
+            )}
+          </div>
+        </div>
+      )}
     </li>
   );
 }
@@ -257,13 +396,30 @@ interface RepoDraft {
 }
 
 /** Editable list of repos for a new project: an address to clone, or a name for an empty repo. */
-function RepoDrafts({value, onChange}: {value: RepoDraft[]; onChange(v: RepoDraft[]): void}) {
+function RepoDrafts({
+  value,
+  onChange,
+  onOpenSsh,
+}: {
+  value: RepoDraft[];
+  onChange(v: RepoDraft[]): void;
+  onOpenSsh(host?: string | null): void;
+}) {
   const set = (i: number, patch: Partial<RepoDraft>) => onChange(value.map((d, j) => (j === i ? {...d, ...patch} : d)));
+  const firstHost = value.map((d) => gitHostFromUrl(d.url)).find(Boolean) ?? null;
   return (
     <fieldset className="mb-4">
       <legend className="mb-1 text-sm font-medium text-slate-700">仓库</legend>
       <p className="mb-2 text-xs text-slate-600">
-        填仓库地址会在后台自动 clone；只填目录名则新建空仓库。不添加时，项目目录本身就是一个仓库（git init）。
+        填仓库地址会在后台自动 clone；只填目录名则新建空仓库。不添加时，项目目录本身就是一个仓库（git init）。私有仓库需先配置{' '}
+        <button
+          type="button"
+          onClick={() => onOpenSsh(firstHost)}
+          className="cursor-pointer font-medium text-indigo-700 hover:underline"
+        >
+          服务器 SSH 公钥
+        </button>
+        。
       </p>
       <ul className="space-y-2">
         {value.map((d, i) => (
@@ -303,7 +459,17 @@ function RepoDrafts({value, onChange}: {value: RepoDraft[]; onChange(v: RepoDraf
   );
 }
 
-function ProjectForm({open, onClose, onSaved}: {open: boolean; onClose(): void; onSaved(): void}) {
+function ProjectForm({
+  open,
+  onClose,
+  onOpenSsh,
+  onSaved,
+}: {
+  open: boolean;
+  onClose(): void;
+  onOpenSsh(host?: string | null): void;
+  onSaved(): void;
+}) {
   const {authed, user} = useAuth();
   const [name, setName] = useState('');
   const [dir, setDir] = useState('');
@@ -367,7 +533,7 @@ function ProjectForm({open, onClose, onSaved}: {open: boolean; onClose(): void; 
           />
         )}
         <TextInput label="描述" value={description} onChange={(e) => setDescription(e.target.value)} />
-        <RepoDrafts value={repos} onChange={setRepos} />
+        <RepoDrafts value={repos} onChange={setRepos} onOpenSsh={onOpenSsh} />
         <details className="mb-4 text-sm">
           <summary className="cursor-pointer text-slate-700">使用服务器上已有目录</summary>
           <div className="mt-2">
@@ -398,7 +564,17 @@ const MODES: {key: RepoMode; label: string}[] = [
   {key: 'path', label: '已有目录'},
 ];
 
-function RepoForm({project, onClose, onSaved}: {project: Project; onClose(): void; onSaved(): void}) {
+function RepoForm({
+  project,
+  onClose,
+  onOpenSsh,
+  onSaved,
+}: {
+  project: Project;
+  onClose(): void;
+  onOpenSsh(host?: string | null): void;
+  onSaved(): void;
+}) {
   const {authed} = useAuth();
   const [mode, setMode] = useState<RepoMode>('url');
   const [url, setUrl] = useState('');
@@ -444,14 +620,26 @@ function RepoForm({project, onClose, onSaved}: {project: Project; onClose(): voi
           ))}
         </div>
         {mode === 'url' && (
-          <TextInput
-            label="仓库地址"
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            required
-            placeholder="https://github.com/org/app.git"
-            hint="后台自动 clone。私有仓库需要服务器已配置 git 凭据（SSH key 或 credential helper）。"
-          />
+          <div className="mb-1">
+            <TextInput
+              label="仓库地址"
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              required
+              placeholder="git@gitee.com:org/app.git 或 https://github.com/org/app.git"
+              hint="后台自动 clone。私有仓库建议使用 SSH 地址并先添加服务器 SSH 公钥。"
+            />
+            <p className="-mt-2 mb-3 text-xs text-slate-600">
+              还没配置权限？{' '}
+              <button
+                type="button"
+                onClick={() => onOpenSsh(gitHostFromUrl(url))}
+                className="cursor-pointer font-medium text-indigo-700 hover:underline"
+              >
+                查看服务器 SSH 公钥
+              </button>
+            </p>
+          </div>
         )}
         <TextInput
           label="目录名"
@@ -478,6 +666,218 @@ function RepoForm({project, onClose, onSaved}: {project: Project; onClose(): voi
           </Button>
         </div>
       </form>
+    </Modal>
+  );
+}
+
+/** Displays or generates the server's default SSH public key and tests host auth. */
+function SshKeyModal({
+  initialHost,
+  repoName,
+  onRetry,
+  onClose,
+}: {
+  initialHost?: string | null;
+  repoName?: string;
+  onRetry?: () => void;
+  onClose(): void;
+}) {
+  const {authed} = useAuth();
+  const [info, setInfo] = useState<ServerSshKey | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [generating, setGenerating] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [host, setHost] = useState(initialHost || 'gitee.com');
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<SshKeyTest | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    setError(null);
+    authed<ServerSshKey>('/api/projects/ssh-key')
+      .then((res) => {
+        if (alive) setInfo(res);
+      })
+      .catch((e: Error) => {
+        if (alive) setError(e.message);
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [authed]);
+
+  const generate = async () => {
+    setGenerating(true);
+    setError(null);
+    try {
+      const res = await authed<ServerSshKey>('/api/projects/ssh-key', {method: 'POST'});
+      setInfo(res);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const copy = async () => {
+    if (!info?.public_key) return;
+    if (await copyText(info.public_key)) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    }
+  };
+
+  const runTest = async (targetHost = host) => {
+    const cleaned = targetHost.trim();
+    if (!cleaned) return;
+    setTesting(true);
+    setError(null);
+    setTestResult(null);
+    try {
+      const res = await authed<SshKeyTest>('/api/projects/ssh-key/test', {body: {host: cleaned}});
+      setTestResult(res);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const platform = sshPlatformFor(host);
+
+  return (
+    <Modal open wide title="服务器 SSH 公钥（拉取私有仓库）" onClose={onClose}>
+      <Notice tone="error">{error}</Notice>
+      {loading ? (
+        <Loading />
+      ) : !info?.exists ? (
+        <div className="space-y-4">
+          <p className="text-sm leading-relaxed text-slate-700">
+            这台服务器还没有默认 SSH 密钥（<code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-xs">~/.ssh/id_ed25519</code>
+            ）。一键生成后，把公钥粘贴到 Gitee / GitHub / GitLab，即可直接 clone 和拉取私有仓库。
+          </p>
+          <Button variant="primary" disabled={generating} onClick={() => void generate()}>
+            <Icon name="key" size={16} />
+            {generating ? '生成中…' : '一键生成 SSH 密钥'}
+          </Button>
+        </div>
+      ) : (
+        <div className="space-y-4 text-sm text-slate-700">
+          <div>
+            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium text-slate-900">1. 复制服务器公钥</span>
+              <div className="flex items-center gap-2">
+                {info.fingerprint && (
+                  <span className="font-mono text-xs text-slate-500" title={info.fingerprint}>
+                    {info.fingerprint}
+                  </span>
+                )}
+                <Button size="sm" variant="primary" onClick={() => void copy()}>
+                  <Icon name={copied ? 'check' : 'copy'} size={14} />
+                  {copied ? '已复制公钥' : '复制公钥'}
+                </Button>
+              </div>
+            </div>
+            <pre className="overflow-x-auto whitespace-pre-wrap break-all rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800 select-all">
+              {info.public_key}
+            </pre>
+          </div>
+
+          <div className="space-y-2">
+            <p className="font-medium text-slate-900">2. 添加到代码托管平台</p>
+            <p className="text-xs leading-relaxed text-slate-600">{platform.deployHint}</p>
+            <div className="flex flex-wrap gap-2">
+              {KNOWN_SSH_PLATFORMS.map((p) => {
+                const active = p.host === host.toLowerCase().split(':')[0];
+                return (
+                  <a
+                    key={p.host}
+                    href={p.keyUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                      active
+                        ? 'border-indigo-300 bg-indigo-50 text-indigo-800 hover:bg-indigo-100'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    前往 {p.label} 添加公钥
+                    <Icon name="external" size={12} />
+                  </a>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-2 border-t border-slate-100 pt-3">
+            <p className="font-medium text-slate-900">3. 验证是否已生效</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                aria-label="测试主机"
+                value={host}
+                onChange={(e) => setHost(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void runTest();
+                  }
+                }}
+                placeholder="gitee.com 或 github.com"
+                className="min-w-[180px] flex-1 rounded-md border border-slate-300 px-3 py-1.5 font-mono text-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+              />
+              <Button disabled={testing || !host.trim()} onClick={() => void runTest()}>
+                <Icon name="check" size={14} />
+                {testing ? '测试中…' : '测试连接'}
+              </Button>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {KNOWN_SSH_PLATFORMS.map((p) => (
+                <button
+                  key={p.host}
+                  type="button"
+                  onClick={() => {
+                    setHost(p.host);
+                    setTestResult(null);
+                  }}
+                  className={`cursor-pointer rounded-full px-2.5 py-0.5 font-mono text-xs ${
+                    host.toLowerCase() === p.host
+                      ? 'bg-slate-800 text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {p.host}
+                </button>
+              ))}
+            </div>
+            {testResult && (
+              <Notice tone={testResult.ok ? 'info' : 'error'}>
+                {testResult.ok ? `已连通 ${testResult.host}：${testResult.message}` : `${testResult.host} 尚未通过：${testResult.message}`}
+              </Notice>
+            )}
+          </div>
+        </div>
+      )}
+      <div className="mt-5 flex justify-end gap-2">
+        {onRetry && (
+          <Button
+            variant={testResult?.ok ? 'primary' : 'secondary'}
+            onClick={() => {
+              onRetry();
+              onClose();
+            }}
+          >
+            {repoName ? `重试 clone ${repoName}` : '重试 clone'}
+          </Button>
+        )}
+        <Button variant={!onRetry || !testResult?.ok ? 'primary' : 'secondary'} onClick={onClose}>
+          关闭
+        </Button>
+      </div>
     </Modal>
   );
 }
