@@ -20,10 +20,11 @@ import type {AccountLogin, Harness, HarnessAccount, ServerLogin} from '../types'
 type AccountHarness = HarnessAccount['harness'];
 type Kind = HarnessAccount['kind'];
 
-const HARNESSES: AccountHarness[] = ['claude', 'codex', 'codebuddy', 'zcode'];
+const HARNESSES: AccountHarness[] = ['claude', 'codex', 'antigravity', 'codebuddy', 'zcode'];
 const HARNESS_LABEL: Record<AccountHarness, string> = {
   claude: 'Claude Code',
   codex: 'Codex',
+  antigravity: 'Antigravity',
   codebuddy: 'CodeBuddy（WorkBuddy）',
   zcode: 'ZCode',
 };
@@ -39,6 +40,7 @@ const KINDS: Record<AccountHarness, {value: Kind; label: string}[]> = {
     {value: 'subscription', label: '订阅账号（ChatGPT）'},
     {value: 'api_key', label: 'API Key'},
   ],
+  antigravity: [{value: 'subscription', label: '订阅账号（Google 登录）'}],
   // The CodeBuddy login is tied to the server user's home, so a per-account
   // subscription can't be isolated; the server login is the fallback instead.
   codebuddy: [{value: 'api_key', label: 'API Key'}],
@@ -74,7 +76,7 @@ function regionLabel(a: HarnessAccount) {
 
 /** Harnesses whose subscription accounts log in from this page. */
 const canLogin = (a: Pick<HarnessAccount, 'harness' | 'kind'>) =>
-  a.kind === 'subscription' && (a.harness === 'codex' || a.harness === 'zcode');
+  a.kind === 'subscription' && (a.harness === 'codex' || a.harness === 'zcode' || a.harness === 'antigravity');
 
 /** What the secret field holds for each harness and kind. */
 function secretHelp(harness: AccountHarness, kind: Kind) {
@@ -171,7 +173,7 @@ export function ModelsPage() {
     <section>
       <PageHeader
         title="模型配置"
-        subtitle="Bot 通过服务器上的 Claude Code、Codex、CodeBuddy、ZCode 等 CLI 运行。这里管理 CLI 的安装，以及团队共同维护的订阅账号和 API Key；某个账号额度用完时，把另一个设为默认，或在 bot 设置里单独指定。"
+        subtitle="Bot 通过服务器上的 Claude Code、Codex、Antigravity、CodeBuddy、ZCode 等 CLI 运行。这里管理 CLI 的安装，以及团队共同维护的订阅账号和 API Key；某个账号额度用完时，把另一个设为默认，或在 bot 设置里单独指定。"
         actions={
           <Button disabled={checking} onClick={() => void recheck()}>
             <Icon name="check" size={16} />
@@ -270,6 +272,7 @@ export function ModelsPage() {
           onClose={() => {
             setLogin(null);
             accounts.reload();
+            harnesses.reload();
           }}
         />
       )}
@@ -403,9 +406,9 @@ function AccountEditor({
   const [error, setError] = useState<string | null>(null);
   const help = secretHelp(harness, kind);
   const pasteAuth = harness === 'codex' && kind === 'subscription';
-  const webLogin = harness === 'zcode' && kind === 'subscription';
+  const webLogin = (harness === 'zcode' || harness === 'antigravity') && kind === 'subscription';
   const relay = (harness === 'claude' || harness === 'codebuddy') && kind === 'api_key';
-  const hasModel = harness !== 'codex';
+  const hasModel = harness !== 'codex' && harness !== 'antigravity';
   const secretRequired = isNew && !pasteAuth;
 
   function pickHarness(next: AccountHarness) {
@@ -477,7 +480,9 @@ function AccountEditor({
         />
         {webLogin ? (
           <p className="mb-4 text-sm text-slate-600">
-            保存后点「登录」，在浏览器里用 {region === 'bigmodel' ? '智谱 BigModel' : 'Z.ai'} 账号登录，不需要填写密钥。
+            {harness === 'antigravity'
+              ? '保存后点「登录」，在浏览器里用对应成员的 Google 账号完成授权，再把授权码或回调链接粘贴回来即可，不需要填写密钥。'
+              : `保存后点「登录」，在浏览器里用 ${region === 'bigmodel' ? '智谱 BigModel' : 'Z.ai'} 账号登录，不需要填写密钥。`}
           </p>
         ) : pasteAuth ? (
           <TextArea
@@ -538,44 +543,68 @@ function AccountEditor({
 }
 
 /**
- * Runs the login on the server (`codex login --device-auth` or
- * `zcode login --no-browser`) and shows the link, plus the code for Codex.
+ * Runs the login on the server (`codex login --device-auth`,
+ * `zcode login --no-browser`, or `agy login --no-browser`) and shows the link,
+ * plus the device code for Codex or an authorization-code input for Antigravity.
  */
 function LoginDialog({account, onClose}: {account: HarnessAccount; onClose(): void}) {
   const {authed} = useAuth();
   const [job, setJob] = useState<AccountLogin | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<'code' | 'url' | null>(null);
+  const [authCode, setAuthCode] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const path = `/api/accounts/${account.id}/login`;
 
   useEffect(() => {
     let alive = true;
+    setJob(null);
+    setError(null);
+    setAuthCode('');
     authed<AccountLogin>(path, {method: 'POST'})
       .then((j) => alive && setJob(j))
       .catch((e: Error) => alive && setError(e.message));
     return () => {
       alive = false;
     };
-  }, [authed, path]);
+  }, [authed, path, attempt]);
 
   const running = job?.status === 'running';
+  const needsInput = Boolean(job?.needs_input);
   useEffect(() => {
-    if (!running) return;
+    if (!running || needsInput) return;
     const timer = setInterval(() => {
       authed<AccountLogin>(path)
         .then(setJob)
         .catch((e: Error) => setError(e.message));
     }, 2000);
     return () => clearInterval(timer);
-  }, [authed, path, running]);
+  }, [authed, path, running, needsInput]);
 
   async function cancel() {
     if (running) await authed(path, {method: 'DELETE'}).catch(() => undefined);
     onClose();
   }
 
-  async function copy(code: string) {
-    setCopied(await copyText(code));
+  async function copy(text: string, which: 'code' | 'url') {
+    if (await copyText(text)) setCopied(which);
+  }
+
+  async function submitCode(e: FormEvent) {
+    e.preventDefault();
+    const cleaned = authCode.trim();
+    if (!cleaned) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const next = await authed<AccountLogin>(`${path}/code`, {body: {code: cleaned}});
+      setJob(next);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
@@ -585,36 +614,67 @@ function LoginDialog({account, onClose}: {account: HarnessAccount; onClose(): vo
       {job?.status === 'running' && (
         <div className="space-y-4">
           <p className="text-sm text-slate-700">
-            {account.harness === 'zcode'
-              ? `请账号主人在自己的浏览器打开下面的链接，用 ${account.region === 'bigmodel' ? '智谱 BigModel' : 'Z.ai'} 账号登录并授权。完成后这里会自动更新。`
-              : '请账号主人在自己的浏览器打开下面的链接，登录 ChatGPT 后输入登录码。完成后这里会自动更新，15 分钟内有效。'}
+            {account.harness === 'antigravity'
+              ? '1. 请账号主人在自己的浏览器打开下面的 Google 登录链接并完成授权；2. 将页面显示的授权码（或完整回调链接）粘贴到下方提交。'
+              : account.harness === 'zcode'
+                ? `请账号主人在自己的浏览器打开下面的链接，用 ${account.region === 'bigmodel' ? '智谱 BigModel' : 'Z.ai'} 账号登录并授权。完成后这里会自动更新。`
+                : '请账号主人在自己的浏览器打开下面的链接，登录 ChatGPT 后输入登录码。完成后这里会自动更新，15 分钟内有效。'}
           </p>
           {job.url && (
-            <a
-              href={job.url}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex cursor-pointer items-center gap-1 break-all text-sm font-medium text-indigo-700 hover:underline"
-            >
-              {job.url}
-              <Icon name="external" size={14} />
-            </a>
+            <div className="space-y-2">
+              <a
+                href={job.url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex cursor-pointer items-center gap-1 break-all text-sm font-medium text-indigo-700 hover:underline"
+              >
+                {job.url}
+                <Icon name="external" size={14} />
+              </a>
+              {needsInput && (
+                <div>
+                  <Button size="sm" variant="secondary" onClick={() => void copy(job.url!, 'url')}>
+                    <Icon name={copied === 'url' ? 'check' : 'copy'} size={14} />
+                    {copied === 'url' ? '已复制链接' : '复制登录链接'}
+                  </Button>
+                </div>
+              )}
+            </div>
           )}
           {job.code && (
             <div className="flex flex-wrap items-center gap-3">
               <code className="rounded-lg bg-slate-100 px-4 py-2 font-mono text-2xl font-semibold tracking-widest text-slate-900">{job.code}</code>
-              <Button size="sm" onClick={() => copy(job.code!)}>
-                <Icon name={copied ? 'check' : 'copy'} size={14} />
-                {copied ? '已复制' : '复制'}
+              <Button size="sm" onClick={() => void copy(job.code!, 'code')}>
+                <Icon name={copied === 'code' ? 'check' : 'copy'} size={14} />
+                {copied === 'code' ? '已复制' : '复制'}
               </Button>
             </div>
           )}
-          <p className="text-xs text-slate-500">等待登录中…</p>
+          {needsInput ? (
+            <form onSubmit={submitCode} className="space-y-3">
+              <TextInput
+                label="授权码或回调链接"
+                required
+                autoComplete="off"
+                placeholder="粘贴浏览器显示的授权码，或 https://antigravity.google/oauth-callback?code=…"
+                value={authCode}
+                onChange={(e) => setAuthCode(e.target.value)}
+              />
+              <Button type="submit" variant="primary" disabled={submitting || !authCode.trim()}>
+                {submitting ? '验证中…' : '提交授权码'}
+              </Button>
+            </form>
+          ) : (
+            <p className="text-xs text-slate-500">等待登录中…</p>
+          )}
         </div>
       )}
       {job?.status === 'done' && <Notice tone="info">登录成功，可以点「检测」确认额度是否可用。</Notice>}
       {job?.status === 'failed' && <Notice tone="error">{job.message || '登录失败'}</Notice>}
-      <div className="mt-4 flex justify-end">
+      <div className="mt-4 flex justify-end gap-2">
+        {job?.status === 'failed' && (
+          <Button variant="secondary" onClick={() => setAttempt((n) => n + 1)}>重新获取链接</Button>
+        )}
         <Button variant={running ? 'secondary' : 'primary'} onClick={cancel}>{running ? '取消登录' : '完成'}</Button>
       </div>
     </Modal>

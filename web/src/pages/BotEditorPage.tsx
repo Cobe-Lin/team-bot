@@ -859,7 +859,7 @@ export function BotEditorPage() {
   );
 }
 
-const ACCOUNT_HARNESSES = ['claude', 'codex', 'codebuddy', 'zcode'];
+const ACCOUNT_HARNESSES = ['claude', 'codex', 'antigravity', 'codebuddy', 'zcode'];
 
 function ClearApiKey({onClear}: {onClear(): void}) {
   return (

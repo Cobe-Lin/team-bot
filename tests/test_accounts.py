@@ -414,3 +414,90 @@ def test_server_login_check_masks_server_credentials(client, bob, tmp_path, monk
     listed = {s["harness"]: s for s in client.get("/api/accounts/server", headers=bob).json()}
     assert listed["claude"]["status"] == "failed" and listed["codex"]["status"] == "unknown"
     assert client.post("/api/accounts/server/nope/test", headers=bob).status_code == 422
+
+
+def test_antigravity_subscription_login_and_isolation(client, alice, fake, tmp_path, monkeypatch):
+    """Two Antigravity accounts get isolated --gemini-dir homes and paste-code OAuth login."""
+    from team_bot.accounts.service import ANTIGRAVITY_DIR_ENV, antigravity_token_path
+    from team_bot.harness.acp import known_acp_drivers
+
+    # Only subscription is supported for Antigravity, and secrets cannot be pasted.
+    bad_kind = {"harness": "antigravity", "name": "AG Key", "kind": "api_key", "secret": "k"}
+    assert client.post("/api/accounts", json=bad_kind, headers=alice).status_code == 422
+
+    acc1 = _create(
+        client, alice, harness="antigravity", name="Alice AG", kind="subscription", secret=None
+    )
+    acc2 = _create(
+        client, alice, harness="antigravity", name="Bob AG", kind="subscription", secret=None
+    )
+    assert acc1["logged_in"] is False and acc2["logged_in"] is False
+    assert (
+        client.patch(
+            f"/api/accounts/{acc1['id']}", json={"secret": "nope"}, headers=alice
+        ).status_code
+        == 422
+    )
+
+    # Fake agy CLI: prints Google OAuth URL, reads pasted code from stdin, writes token under HOME.
+    exe = _script(
+        tmp_path,
+        'echo "Open this URL in a browser to sign in with Google:"\n'
+        'echo "  https://accounts.google.com/o/oauth2/auth?state=s1"\n'
+        'printf "Paste the authorization code and press Enter: "\n'
+        "read -r code\n"
+        'if [ "$code" = "bad-secret-code" ]; then\n'
+        '  echo "invalid code: $code"\n'
+        "  exit 1\n"
+        "fi\n"
+        'mkdir -p "$HOME/.gemini/antigravity-cli"\n'
+        'echo "{\\"code\\":\\"$code\\"}" > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"\n'
+        'echo "Signed in successfully"\n',
+    )
+    monkeypatch.setattr(cli, "binary", lambda name: exe if name == "agy" else None)
+
+    # Account 1 succeeds with pasted code.
+    job = client.post(f"/api/accounts/{acc1['id']}/login", headers=alice).json()
+    assert job["status"] == "running" and job["needs_input"] is True
+    assert job["url"] == "https://accounts.google.com/o/oauth2/auth?state=s1"
+    done = client.post(
+        f"/api/accounts/{acc1['id']}/login/code",
+        json={"code": "good-oauth-code"},
+        headers=alice,
+    ).json()
+    assert done["status"] == "done"
+    tok1 = antigravity_token_path(client.app.state.settings.home, acc1["id"])
+    assert tok1.is_file() and "good-oauth-code" in tok1.read_text()
+
+    # Account 2 failure scrubs the pasted code from the error message.
+    client.post(f"/api/accounts/{acc2['id']}/login", headers=alice)
+    failed = client.post(
+        f"/api/accounts/{acc2['id']}/login/code",
+        json={"code": "bad-secret-code"},
+        headers=alice,
+    ).json()
+    assert failed["status"] == "failed"
+    assert "bad-secret-code" not in failed["message"] and "***" in failed["message"]
+
+    # Both accounts stay isolated in DB, context driver_key, and AcpDriver --gemini-dir args.
+    by_id = {a["id"]: a for a in client.get("/api/accounts", headers=alice).json()}
+    assert by_id[acc1["id"]]["logged_in"] is True
+    assert by_id[acc2["id"]]["logged_in"] is False
+
+    ctx1 = _context(client, alice, fake, "antigravity", account_id=acc1["id"])
+    ctx2 = _context(client, alice, fake, "antigravity", account_id=acc2["id"])
+    assert ctx1.env[ANTIGRAVITY_DIR_ENV].endswith(f"accounts/{acc1['id']}/antigravity/.gemini")
+    assert ctx2.env[ANTIGRAVITY_DIR_ENV].endswith(f"accounts/{acc2['id']}/antigravity/.gemini")
+    assert ctx1.driver_key.endswith(f"#account-{acc1['id']}")
+    assert ctx2.driver_key.endswith(f"#account-{acc2['id']}")
+    assert ctx1.driver_key != ctx2.driver_key
+
+    ag_drv = next(d for d in known_acp_drivers() if d.name == "antigravity")
+    argv, proc_env = ag_drv._process_spec(ag_drv.argv, ctx1.env)
+    assert "--gemini-dir" in argv
+    assert argv[argv.index("--gemini-dir") + 1] == ctx1.env[ANTIGRAVITY_DIR_ENV]
+    assert ANTIGRAVITY_DIR_ENV not in proc_env
+
+    # Deleting account cleans up its token directory.
+    assert client.delete(f"/api/accounts/{acc1['id']}", headers=alice).status_code == 204
+    assert not tok1.exists()

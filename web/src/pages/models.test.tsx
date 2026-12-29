@@ -203,3 +203,59 @@ test('the server login is checked per harness as the fallback', async () => {
   expect(within(codex).getByText('异常')).toBeInTheDocument();
   expect(tested).toBe('codex');
 });
+
+test('antigravity subscription opens Google OAuth link and submits pasted code', async () => {
+  let sent: Record<string, unknown> | undefined;
+  let pasted: Record<string, unknown> | undefined;
+  let list: object[] = [];
+  mockApi({
+    'POST /api/auth/refresh': () => [200, tokenFor(alice)],
+    'GET /api/harnesses': () => [200, []],
+    'GET /api/accounts': () => [200, list],
+    'POST /api/accounts': (body) => {
+      sent = body as Record<string, unknown>;
+      const created = account({id: 9, ...sent, masked_secret: null, logged_in: false});
+      list = [created];
+      return [201, created];
+    },
+    'POST /api/accounts/9/login': () => [
+      200,
+      {
+        status: 'running',
+        url: 'https://accounts.google.com/o/oauth2/auth?state=abc',
+        code: null,
+        needs_input: true,
+        message: '',
+      },
+    ],
+    'POST /api/accounts/9/login/code': (body) => {
+      pasted = body as Record<string, unknown>;
+      list = [account({id: 9, ...sent, masked_secret: null, logged_in: true})];
+      return [200, {status: 'done', url: null, code: null, needs_input: true, message: '登录成功'}];
+    },
+  });
+  renderAt('/models');
+  await userEvent.click(await screen.findByRole('button', {name: '添加 Antigravity 账号'}));
+  const dialog = screen.getByRole('dialog', {name: '添加账号'});
+  expect(within(dialog).getByLabelText('Harness')).toHaveValue('antigravity');
+  expect(within(dialog).getByLabelText('类型')).toHaveValue('subscription');
+  await userEvent.type(within(dialog).getByLabelText('名称'), '林楚海的 AG');
+  await userEvent.click(within(dialog).getByRole('button', {name: '保存'}));
+
+  const login = await screen.findByRole('dialog', {name: '登录 Antigravity：林楚海的 AG'});
+  expect(sent).toEqual({
+    harness: 'antigravity',
+    kind: 'subscription',
+    name: '林楚海的 AG',
+    note: '',
+    is_default: false,
+  });
+  expect(await within(login).findByRole('link', {name: /accounts\.google\.com/})).toHaveAttribute(
+    'href',
+    'https://accounts.google.com/o/oauth2/auth?state=abc',
+  );
+  await userEvent.type(within(login).getByLabelText('授权码或回调链接'), '4/0AcvD-auth-code');
+  await userEvent.click(within(login).getByRole('button', {name: '提交授权码'}));
+  expect(await within(login).findByText(/登录成功/)).toBeInTheDocument();
+  expect(pasted).toEqual({code: '4/0AcvD-auth-code'});
+});

@@ -127,6 +127,7 @@ def _known_agents() -> list[dict]:
             "command": "agy acp",
             "install_hint": ANTIGRAVITY_HINT,
             "add_dir_flag": "--add-dir",
+            "gemini_dir_env": "TEAM_BOT_ANTIGRAVITY_DIR",
             "session_catalog": True,
             # Force "default" so a user's auto/accept-edits setting cannot skip
             # session/request_permission and bypass team-bot's danger rules.
@@ -373,6 +374,7 @@ class AcpDriver:
         effort_flag: str | None = None,
         plugin_flag: str | None = None,
         add_dir_flag: str | None = None,
+        gemini_dir_env: str | None = None,
         session_catalog: bool = False,
         mode: str | None = None,
         env: dict[str, str] | None = None,
@@ -387,9 +389,22 @@ class AcpDriver:
         self.effort_flag = effort_flag
         self.plugin_flag = plugin_flag
         self.add_dir_flag = add_dir_flag
+        self.gemini_dir_env = gemini_dir_env
         self.session_catalog = session_catalog
         self.mode = mode
         self.env = env or {}
+
+    def _process_spec(
+        self, argv: list[str], env: dict[str, str]
+    ) -> tuple[list[str], dict[str, str]]:
+        """Translates internal account-isolation env vars into CLI flags."""
+        out_argv = list(argv)
+        out_env = dict(env)
+        if self.gemini_dir_env:
+            gemini_dir = out_env.pop(self.gemini_dir_env, "").strip()
+            if gemini_dir:
+                out_argv += ["--gemini-dir", gemini_dir]
+        return out_argv, out_env
 
     async def detect(self) -> DriverStatus:
         """Reports whether the agent (and the CLI it wraps) is installed."""
@@ -423,9 +438,9 @@ class AcpDriver:
                 cli = self.env.get("ZCODE_BIN") or find_zcode_cli()
                 if cli and cli != "zcode":
                     await zcode_cli.refresh_builtin_config(Path(cli), force=refresh)
-            probe_env = {**(env or {}), **self.env}
+            probe_argv, probe_env = self._process_spec(self.argv, {**(env or {}), **self.env})
             with tempfile.TemporaryDirectory() as cwd:
-                rpc = JsonRpcProcess(self.argv, cwd=cwd, env=probe_env)
+                rpc = JsonRpcProcess(probe_argv, cwd=cwd, env=probe_env)
                 try:
                     await rpc.start()
                     await asyncio.wait_for(rpc.request("initialize", _INIT_PARAMS), 30)
@@ -660,10 +675,11 @@ class AcpDriver:
                         )
                     )
 
+        run_argv, run_env = self._process_spec(self.command_for(req), {**req.env, **self.env})
         rpc = JsonRpcProcess(
-            self.command_for(req),
+            run_argv,
             cwd=req.cwd,
-            env={**req.env, **self.env},
+            env=run_env,
             on_stderr=lambda s: log.debug("acp: %s", s),
         )
         rpc.on_request("session/request_permission", on_permission)

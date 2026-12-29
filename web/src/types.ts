@@ -512,7 +512,7 @@ export function modelOptions(models: {id: string; label: string}[], current = ''
 /** A shared model account (Claude Code, Codex, CodeBuddy, ZCode) colleagues maintain together. */
 export interface HarnessAccount {
   id: number;
-  harness: 'claude' | 'codex' | 'codebuddy' | 'zcode';
+  harness: 'claude' | 'codex' | 'antigravity' | 'codebuddy' | 'zcode';
   name: string;
   kind: 'subscription' | 'api_key';
   base_url: string | null;
@@ -534,11 +534,12 @@ export interface HarnessAccount {
   updated_at: string;
 }
 
-/** A Codex device login or ZCode web login started from the accounts page. */
+/** A Codex device login, ZCode web login, or Antigravity OAuth login started from the accounts page. */
 export interface AccountLogin {
   status: 'idle' | 'running' | 'done' | 'failed';
   url: string | null;
   code: string | null;
+  needs_input?: boolean;
   message: string;
 }
 

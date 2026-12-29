@@ -20,6 +20,12 @@ ZCode accounts get their own data root (``ZCODE_HOME``) under
 ``<home>/accounts/<id>/zcode/.zcode``: a subscription is a ``zcode login``
 there, a Coding Plan API key is written to the bridge's owner-only
 ``v2/acp-accounts.json`` and selected with ``ZCODE_PROVIDER``.
+
+Antigravity accounts get their own isolated data directory under
+``<home>/accounts/<id>/antigravity/.gemini``: ``agy login --no-browser``
+stores the OAuth token there, and ``AcpDriver`` passes ``--gemini-dir`` so
+bots stay isolated per account while keeping the server user's real ``HOME``
+for shell tools on Linux.
 """
 
 import contextlib
@@ -27,6 +33,7 @@ import json
 import os
 import secrets
 import shutil
+import sys
 from pathlib import Path
 
 from sqlalchemy import select
@@ -35,15 +42,19 @@ from sqlalchemy.orm import Session
 from team_bot.crypto import Cipher
 from team_bot.models import Bot, HarnessAccount
 
-HARNESSES = ("claude", "codex", "codebuddy", "zcode")
+HARNESSES = ("claude", "codex", "antigravity", "codebuddy", "zcode")
 KINDS = ("subscription", "api_key")
 HARNESS_KINDS = {
     "claude": KINDS,
     "codex": KINDS,
+    "antigravity": ("subscription",),
     "codebuddy": ("api_key",),
     "zcode": KINDS,
 }
 """Account kinds each harness supports."""
+
+ANTIGRAVITY_DIR_ENV = "TEAM_BOT_ANTIGRAVITY_DIR"
+"""Internal env var carrying an Antigravity account's ``--gemini-dir`` path to ``AcpDriver``."""
 
 REGIONS = {
     "codebuddy": ("", "internal", "ioa"),
@@ -191,10 +202,53 @@ def write_zcode_key(home: Path, account_id: int, family: str, key: str) -> None:
     tmp.replace(path)
 
 
+def antigravity_home(home: Path, account_id: int) -> Path:
+    """Creates (if needed) and returns the account's isolated Antigravity home.
+
+    ``agy login --no-browser`` writes its OAuth token under
+    ``<ag_home>/.gemini/antigravity-cli/antigravity-oauth-token``; ``agy acp``
+    reads the same directory via ``--gemini-dir <ag_home>/.gemini``.
+    """
+    base = account_dir(home, account_id)
+    ag_home = base / "antigravity"
+    dirs = (
+        base,
+        ag_home,
+        ag_home / ".gemini",
+        ag_home / ".gemini" / "antigravity-cli",
+        ag_home / ".config",
+        ag_home / ".local",
+        ag_home / ".local" / "share",
+    )
+    for p in dirs:
+        p.mkdir(parents=True, exist_ok=True)
+        p.chmod(0o700)
+    return ag_home
+
+
+def antigravity_token_path(home: Path, account_id: int) -> Path:
+    """Path to the OAuth token file created by ``agy login`` for ``account_id``."""
+    return (
+        account_dir(home, account_id)
+        / "antigravity"
+        / ".gemini"
+        / "antigravity-cli"
+        / "antigravity-oauth-token"
+    )
+
+
+def antigravity_logged_in(home: Path, account_id: int) -> bool:
+    """Whether the account's isolated Antigravity directory holds an OAuth token."""
+    path = antigravity_token_path(home, account_id)
+    return path.is_file() and path.stat().st_size > 0
+
+
 def logged_in(home: Path, account: HarnessAccount, has_secret: bool) -> bool:
     """Whether the account has credentials the CLI can use."""
     if account.harness == "codex":
         return codex_logged_in(home, account.id)
+    if account.harness == "antigravity":
+        return antigravity_logged_in(home, account.id)
     if account.harness == "zcode" and account.kind == "subscription":
         return zcode_logged_in(home, account.id)
     return has_secret
@@ -239,6 +293,13 @@ def account_env(cipher: Cipher, home: Path, account: HarnessAccount) -> dict[str
     """Environment variables that make the harness CLI use ``account``."""
     if account.harness == "codex":
         return {"CODEX_HOME": str(codex_home(home, account.id))}
+    if account.harness == "antigravity":
+        ag_home = antigravity_home(home, account.id)
+        env = {ANTIGRAVITY_DIR_ENV: str(ag_home / ".gemini")}
+        if sys.platform == "darwin":
+            # On macOS, agy checks the user's login Keychain unless HOME is isolated.
+            env["HOME"] = str(ag_home)
+        return env
     if account.harness == "zcode":
         zhome = zcode_home(home, account.id)
         env = {"ZCODE_HOME": str(zhome), "ZCODE_DATA_BASE_DIR": str(zhome.parent)}

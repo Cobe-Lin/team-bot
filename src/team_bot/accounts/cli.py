@@ -23,7 +23,7 @@ ANY_URL = re.compile(r"https://\S+")
 LOGIN_TIMEOUT = 15 * 60
 """Codex device codes expire after 15 minutes; ZCode logins get as long."""
 
-NOT_LOGGED_IN = ("authentication required", "please use /login", "not logged in")
+NOT_LOGGED_IN = ("authentication required", "please use /login", "not logged in", "not signed in")
 """Output CLIs print (with exit code 0) when they have no credentials."""
 
 CHECK_TIMEOUT = 120
@@ -154,7 +154,9 @@ class LoginJob:
     status: str = "running"
     url: str | None = None
     code: str | None = None
+    needs_input: bool = False
     message: str = ""
+    submitted: list[str] = field(default_factory=list, repr=False)
     proc: asyncio.subprocess.Process | None = field(default=None, repr=False)
     task: asyncio.Task | None = field(default=None, repr=False)
 
@@ -168,6 +170,7 @@ class LoginSpec:
         env: Extra environment (the account's CLI home).
         done_file: File the CLI writes on success.
         needs_code: Whether the CLI must print a device code too.
+        needs_input: Whether the user pastes an authorization code back to stdin.
         name: CLI name for messages.
     """
 
@@ -176,6 +179,7 @@ class LoginSpec:
     done_file: Path
     needs_code: bool
     name: str
+    needs_input: bool = False
 
 
 def codex_login(codex_home: Path) -> LoginSpec:
@@ -193,6 +197,29 @@ def codex_login(codex_home: Path) -> LoginSpec:
         done_file=codex_home / "auth.json",
         needs_code=True,
         name="codex",
+    )
+
+
+def antigravity_login(ag_home: Path) -> LoginSpec:
+    """``agy login --no-browser`` into the account's isolated Antigravity home.
+
+    Raises:
+        RuntimeError: Antigravity CLI is not installed.
+    """
+    exe = binary("agy")
+    if exe is None:
+        raise RuntimeError("服务器上没有安装 agy，请先安装 Antigravity CLI")
+    return LoginSpec(
+        argv=[exe, "login", "--no-browser"],
+        env={
+            "HOME": str(ag_home),
+            "XDG_CONFIG_HOME": str(ag_home / ".config"),
+            "XDG_DATA_HOME": str(ag_home / ".local" / "share"),
+        },
+        done_file=ag_home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token",
+        needs_code=False,
+        needs_input=True,
+        name="agy",
     )
 
 
@@ -247,11 +274,11 @@ class Logins:
             *spec.argv,
             cwd=str(spec.done_file.parent),
             env={**os.environ, **spec.env, "NO_COLOR": "1"},
-            stdin=asyncio.subprocess.DEVNULL,
+            stdin=asyncio.subprocess.PIPE if spec.needs_input else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
         )
-        job = LoginJob(account_id=account_id, proc=proc)
+        job = LoginJob(account_id=account_id, needs_input=spec.needs_input, proc=proc)
         self.jobs[account_id] = job
         shown = asyncio.Event()
         job.task = asyncio.create_task(self._follow(job, spec, shown))
@@ -265,6 +292,37 @@ class Logins:
             raise RuntimeError(job.message or f"{spec.name} 没有给出登录地址")
         return job
 
+    async def submit_code(self, account_id: int, code: str) -> LoginJob:
+        """Feeds a pasted OAuth authorization code (or callback URL) to a waiting login.
+
+        Raises:
+            RuntimeError: No active code-input login is running for ``account_id``.
+        """
+        cleaned = code.strip()
+        if not cleaned:
+            raise RuntimeError("请先粘贴授权码或回调链接")
+        job = self.jobs.get(account_id)
+        if (
+            job is None
+            or job.status != "running"
+            or not job.needs_input
+            or job.proc is None
+            or job.proc.stdin is None
+            or job.proc.stdin.is_closing()
+        ):
+            raise RuntimeError("当前没有等待输入授权码的登录会话，请重新发起登录")
+        job.submitted.append(cleaned)
+        try:
+            job.proc.stdin.write((cleaned + "\n").encode())
+            await job.proc.stdin.drain()
+            job.proc.stdin.close()
+        except OSError as exc:
+            raise RuntimeError("登录进程已结束，请重新发起登录") from exc
+        if job.task is not None:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(asyncio.shield(job.task), 30)
+        return job
+
     async def _follow(self, job: LoginJob, spec: LoginSpec, shown: asyncio.Event) -> None:
         proc = job.proc
         assert proc is not None and proc.stdout is not None
@@ -275,6 +333,7 @@ class Logins:
                     line = ANSI.sub("", raw.decode(errors="replace")).strip()
                     if not line:
                         continue
+                    line = _scrub(line, job.submitted)
                     if job.url is None and (m := url_re.search(line)):
                         job.url = m.group(0).rstrip(".,)")
                     elif spec.needs_code and job.code is None and (m := DEVICE_CODE.search(line)):
@@ -291,11 +350,11 @@ class Logins:
             return
         finally:
             shown.set()
-        if code == 0 and spec.done_file.is_file():
+        if code == 0 and spec.done_file.is_file() and spec.done_file.stat().st_size > 0:
             job.status, job.message = "done", "登录成功"
         elif job.status == "running":
             job.status = "failed"
-            job.message = job.message or f"{spec.name} 退出码 {code}"
+            job.message = _scrub(job.message, job.submitted) or f"{spec.name} 退出码 {code}"
 
     async def cancel(self, account_id: int) -> None:
         """Stops the account's running login, if any."""
@@ -303,6 +362,9 @@ class Logins:
         if job is None or job.status != "running":
             return
         job.status, job.message = "failed", "已取消"
+        if job.proc and job.proc.stdin and not job.proc.stdin.is_closing():
+            with contextlib.suppress(OSError):
+                job.proc.stdin.close()
         if job.proc and job.proc.returncode is None:
             job.proc.kill()
         if job.task:

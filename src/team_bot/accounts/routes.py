@@ -16,6 +16,7 @@ from team_bot.accounts.service import (
     HARNESSES,
     REGIONS,
     account_env,
+    antigravity_home,
     codex_home,
     get_secret,
     logged_in,
@@ -34,7 +35,7 @@ from team_bot.models import Bot, HarnessAccount, User
 
 router = APIRouter(prefix="/api/accounts", tags=["accounts"])
 
-Harness = Literal["claude", "codex", "codebuddy", "zcode"]
+Harness = Literal["claude", "codex", "antigravity", "codebuddy", "zcode"]
 Kind = Literal["subscription", "api_key"]
 
 
@@ -118,12 +119,19 @@ class AccountOut(BaseModel):
 
 
 class LoginOut(BaseModel):
-    """State of a Codex device login or a ZCode login (no ``code``)."""
+    """State of a Codex device login, ZCode web login, or Antigravity OAuth login."""
 
     status: str
     url: str | None
     code: str | None
+    needs_input: bool = False
     message: str
+
+
+class LoginCodeIn(BaseModel):
+    """Authorization code (or full callback URL) pasted by the user."""
+
+    code: str = Field(min_length=1, max_length=4096)
 
 
 def _name(session: Session, user_id: int | None) -> str | None:
@@ -195,13 +203,15 @@ def _check_base_url(harness: str, kind: str, base_url: str | None) -> None:
 
 
 def _needs_secret(harness: str, kind: str) -> bool:
-    """Codex and ZCode subscriptions can log in from the page instead."""
-    return not (kind == "subscription" and harness in ("codex", "zcode"))
+    """Codex, ZCode and Antigravity subscriptions can log in from the page instead."""
+    return not (kind == "subscription" and harness in ("codex", "zcode", "antigravity"))
 
 
 async def _store_secret(request: Request, account: HarnessAccount, secret: str) -> None:
     """Saves a new secret; Codex and ZCode credentials also go into the account's home."""
     home = request.app.state.settings.home
+    if account.harness == "antigravity":
+        raise _invalid("antigravity_subscription_uses_login")
     if account.harness == "codex" and account.kind == "subscription":
         try:
             write_codex_auth(home, account.id, secret)
@@ -414,25 +424,30 @@ async def test_account(
 
 def _login_out(job: cli.LoginJob | None) -> LoginOut:
     if job is None:
-        return LoginOut(status="idle", url=None, code=None, message="")
-    return LoginOut(status=job.status, url=job.url, code=job.code, message=job.message)
+        return LoginOut(status="idle", url=None, code=None, needs_input=False, message="")
+    return LoginOut(
+        status=job.status,
+        url=job.url,
+        code=job.code,
+        needs_input=job.needs_input,
+        message=job.message,
+    )
 
 
 @router.post("/{account_id}/login", response_model=LoginOut)
 async def start_login(
     account_id: int, request: Request, session: SessionDep, user: CurrentUser
 ) -> LoginOut:
-    """Starts a Codex device login or a ZCode login for a subscription account.
-
-    The person whose subscription it is opens the page (and enters the code).
-    """
+    """Starts an interactive CLI login for a Codex, ZCode, or Antigravity subscription."""
     account = _get(session, account_id)
-    if account.harness not in ("codex", "zcode") or account.kind != "subscription":
-        raise _invalid("login_only_for_codex_or_zcode_subscription")
+    if account.harness not in ("codex", "zcode", "antigravity") or account.kind != "subscription":
+        raise _invalid("login_only_for_codex_zcode_or_antigravity_subscription")
     home = request.app.state.settings.home
     try:
         if account.harness == "codex":
             spec = cli.codex_login(codex_home(home, account.id))
+        elif account.harness == "antigravity":
+            spec = cli.antigravity_login(antigravity_home(home, account.id))
         else:
             spec = cli.zcode_login(
                 find_zcode_cli(), zcode_home(home, account.id), account.region or "zai"
@@ -442,6 +457,24 @@ async def start_login(
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
     account.updated_by = user.id
     session.commit()
+    return _login_out(job)
+
+
+@router.post("/{account_id}/login/code", response_model=LoginOut)
+async def submit_login_code(
+    account_id: int, body: LoginCodeIn, request: Request, session: SessionDep, user: CurrentUser
+) -> LoginOut:
+    """Submits a pasted OAuth authorization code (or callback URL) for a running login."""
+    account = _get(session, account_id)
+    try:
+        job = await request.app.state.logins.submit_code(account.id, body.code)
+    except RuntimeError as exc:
+        raise _invalid(str(exc)) from exc
+    if job.status == "done":
+        account.status, account.status_detail = "unknown", ""
+        account.updated_by = user.id
+        session.commit()
+        request.app.state.harnesses.invalidate()
     return _login_out(job)
 
 
