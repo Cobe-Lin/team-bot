@@ -5,16 +5,20 @@
  * metric cards (see src/openui); fenced code blocks get a compact language bar
  * with one-click copy.
  */
-import {Children, isValidElement, lazy, memo, Suspense, useEffect, useRef, useState, type ReactElement} from 'react';
+import {Children, isValidElement, lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type ReactElement} from 'react';
+import 'katex/dist/katex.min.css';
 import ReactMarkdown from 'react-markdown';
 import type {Components, Options} from 'react-markdown';
+import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
 
 import {copyText} from '../clipboard';
 import {OpenUISource} from '../openui/OpenUISource';
 import {FENCES} from '../openui/spec';
 import {Icon} from './icons';
 import {ImagePreview} from './ImagePreview';
+import {preprocessMath} from './markdownMath';
 
 const OpenUIBlock = lazy(() => import('../openui/OpenUIBlock'));
 
@@ -167,12 +171,19 @@ function remarkHtmlBr() {
 }
 
 /**
- * GFM, but only `~~text~~` strikes through: Chinese replies write ranges as
- * `3~5 天`, and a single tilde would cross out everything between two of them.
- * Also converts `<br>` / `<br/>` tags (commonly emitted in GFM tables) into real
- * line breaks without enabling raw HTML interpretation.
+ * GFM + LaTeX math, with single-tilde strikethrough disabled (Chinese replies
+ * write ranges as `3~5 天`) and `<br>` tags converted to real line breaks
+ * without enabling raw HTML interpretation.
  */
-const GFM: Options['remarkPlugins'] = [[remarkGfm, {singleTilde: false}], remarkHtmlBr];
+const REMARK_PLUGINS: Options['remarkPlugins'] = [
+  [remarkGfm, {singleTilde: false}],
+  remarkMath,
+  remarkHtmlBr,
+];
+
+const REHYPE_PLUGINS: Options['rehypePlugins'] = [
+  [rehypeKatex, {strict: 'ignore'}],
+];
 
 /**
  * Renders untrusted Markdown safely (raw HTML is not interpreted).
@@ -192,10 +203,15 @@ export const Markdown = memo(function Markdown({
   inverted?: boolean;
   preserveBreaks?: boolean;
 }) {
+  const source = useMemo(() => preprocessMath(children), [children]);
   return (
     <div className={`md${inverted ? ' md-inverted' : ''}${preserveBreaks ? ' md-breaks' : ''}`}>
-      <ReactMarkdown remarkPlugins={GFM} components={streaming ? live : settled}>
-        {children}
+      <ReactMarkdown
+        remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={REHYPE_PLUGINS}
+        components={streaming ? live : settled}
+      >
+        {source}
       </ReactMarkdown>
     </div>
   );

@@ -164,9 +164,28 @@
   @apply border border-slate-300 px-2 py-1;
 }
 
+/* KaTeX math blocks: inherit bubble text color and scroll wide equations horizontally. */
+.md .katex {
+  font-size: 1.04em;
+  color: inherit;
+}
+.md .katex-display {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.25rem 0;
+  margin: 0.6rem 0;
+}
+.md .katex-display > .katex {
+  white-space: nowrap;
+}
+
 /* User chat messages preserve Shift+Enter single line breaks inside paragraphs. */
 .md-breaks p:not(.openui-block *) {
   white-space: pre-wrap;
+}
+.md-breaks .katex {
+  white-space: normal;
 }
 
 /* Markdown inside the inverted user message bubble (dark in light mode, light in dark mode). */

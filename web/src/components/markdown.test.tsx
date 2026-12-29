@@ -5,6 +5,7 @@ import {render, screen} from '@testing-library/react';
 import {beforeAll, describe, expect, it} from 'vitest';
 
 import {hasOpenUI, Markdown} from './Markdown';
+import {preprocessMath} from './markdownMath';
 
 beforeAll(() => {
   // Charts measure their container; jsdom has no ResizeObserver.
@@ -96,5 +97,88 @@ describe('HTML <br> line breaks', () => {
     expect(container.querySelector('script')).toBeNull();
     expect(container.querySelector('p code')).toHaveTextContent('<br>');
     expect(container.querySelector('pre code')).toHaveTextContent('<br />');
+  });
+});
+
+describe('LaTeX math rendering', () => {
+  it('renders inline $...$ and standalone single-line/multiline $$...$$ via KaTeX', () => {
+    const md = [
+      '离散动作 $A_t = [a_t, \\dots, a_{t+H-1}]$，条件向量 $z_t$（$H=8$ 为 93.1%）。$\\pi_{0.5}$ 表现稳定。',
+      '',
+      '$$\\dot{a}(t) = f_\\theta(a(t), z_t)$$',
+      '',
+      '$$',
+      '\\mathcal{L}_{\\text{路径}}^{\\delta} = \\frac{1}{H}\\sum_{k=0}^{H-1} \\left\\| x_k \\right\\|_2^2',
+      '$$',
+    ].join('\n');
+    const {container} = render(<Markdown>{md}</Markdown>);
+    expect(container.querySelectorAll('.katex')).toHaveLength(6);
+    expect(container.querySelectorAll('.katex-display')).toHaveLength(2);
+    expect(container.querySelectorAll('.katex-html')).toHaveLength(6);
+    expect(container.querySelectorAll('.katex-error')).toHaveLength(0);
+    expect(container.textContent).not.toContain('$$');
+    const visibleMath = Array.from(container.querySelectorAll('.katex-html'))
+      .map((el) => el.textContent)
+      .join(' ');
+    expect(visibleMath).not.toContain('\\dot{a}');
+    expect(visibleMath).not.toContain('\\mathcal');
+  });
+
+  it('supports \\(...\\) inline math, \\[...\\] display math, and ```math blocks', () => {
+    const md = [
+      '行内公式 \\( x^2 + y^2 = r^2 \\) 与块级公式：',
+      '',
+      '\\[',
+      'E = mc^2',
+      '\\]',
+      '',
+      '```math',
+      'a^2 + b^2 = c^2',
+      '```',
+    ].join('\n');
+    const {container} = render(<Markdown>{md}</Markdown>);
+    expect(container.querySelectorAll('.katex')).toHaveLength(3);
+    expect(container.querySelectorAll('.katex-display')).toHaveLength(2);
+    expect(container.querySelectorAll('.katex-error')).toHaveLength(0);
+    expect(container.querySelector('pre')).toBeNull();
+  });
+
+  it('preserves currency amounts, shell variables, regexes, and code blocks verbatim', () => {
+    const md = [
+      'Google Cloud $1,600 AI 赠金，Claude Duet 每周 $500 额度。',
+      '价格从 $5.11→$8.50，比例 $200/$400，输入 $8/M 输入、$24/M 输出，总计 $0.028 (~$0.10)。',
+      '预算$100，设$H=8$；Budget $100 ($x=1$)。',
+      '行内代码 `$x+1$`、`\\(a+b\\)` 和命令 rm -rf "$SCRATCH/a" && mkdir -p "$SCRATCH/b"。',
+      "正则 r'\\[字幕：[^\\]]*\\]' 不应被误判。",
+      '',
+      '```bash',
+      'echo "$HOME" $$ \\(1+1\\)',
+      '```',
+    ].join('\n');
+    const {container} = render(<Markdown>{md}</Markdown>);
+    // Only the two genuine math expressions ($H=8$ and $x=1$) should render via KaTeX.
+    expect(container.querySelectorAll('.katex')).toHaveLength(2);
+    expect(container.querySelectorAll('.katex-error')).toHaveLength(0);
+    expect(container.textContent).toContain('$1,600');
+    expect(container.textContent).toContain('$500');
+    expect(container.textContent).toContain('$5.11→$8.50');
+    expect(container.textContent).toContain('$200/$400');
+    expect(container.textContent).toContain('$8/M 输入、$24/M 输出');
+    expect(container.textContent).toContain('~$0.10');
+    expect(container.textContent).toContain('预算$100');
+    expect(container.querySelector('pre code')?.textContent).toContain('echo "$HOME" $$ \\(1+1\\)');
+  });
+
+  it('degrades gracefully on incomplete streaming LaTeX without throwing', () => {
+    const md = '正在推导：$$\\frac{1}{';
+    const {container} = render(<Markdown streaming>{md}</Markdown>);
+    expect(container.textContent).toContain('正在推导');
+  });
+
+  it('keeps blockquote prefixes intact for block math', () => {
+    const out = preprocessMath('> $$E = mc^2$$');
+    expect(out).toBe('> $$\n> E = mc^2\n> $$');
+    const {container} = render(<Markdown>{'> $$E = mc^2$$'}</Markdown>);
+    expect(container.querySelector('blockquote .katex-display')).not.toBeNull();
   });
 });
