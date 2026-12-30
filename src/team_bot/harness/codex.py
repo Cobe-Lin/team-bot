@@ -175,6 +175,20 @@ class CodexDriver:
             return {"action": "accept", "content": {}, "_meta": None}
 
         def on_notification(method: str, params: dict) -> None:
+            main_thread = state.get("thread_id")
+            notif_thread = params.get("threadId")
+            is_other_thread = bool(main_thread and notif_thread and notif_thread != main_thread)
+            if method == "item/started":
+                item = params.get("item", {})
+                items[item.get("id")] = item
+                if is_other_thread or not main_thread:
+                    return
+                if item.get("type") in _TOOL_ITEMS:
+                    name, summary = _item_summary(item)
+                    queue.put_nowait(ToolStarted(item["id"], name, summary, item))
+                return
+            if is_other_thread or not main_thread:
+                return
             if method == "item/agentMessage/delta":
                 text.append(params.get("delta", ""))
                 queue.put_nowait(TextDelta(params.get("delta", "")))
@@ -184,12 +198,6 @@ class CodexDriver:
             elif method == "item/reasoning/textDelta":
                 if params.get("itemId") not in summarized:
                     queue.put_nowait(Thinking(params.get("delta", "")))
-            elif method == "item/started":
-                item = params.get("item", {})
-                items[item.get("id")] = item
-                if item.get("type") in _TOOL_ITEMS:
-                    name, summary = _item_summary(item)
-                    queue.put_nowait(ToolStarted(item["id"], name, summary, item))
             elif method == "item/completed":
                 item = params.get("item", {})
                 items[item.get("id")] = item
@@ -205,6 +213,8 @@ class CodexDriver:
                 state["turn_id"] = params.get("turn", {}).get("id")
             elif method == "turn/completed":
                 turn = params.get("turn", {})
+                if state.get("turn_id") and turn.get("id") and turn["id"] != state["turn_id"]:
+                    return
                 status = turn.get("status")
                 if status == "completed":
                     queue.put_nowait(TurnDone("".join(text)))
@@ -273,6 +283,7 @@ class CodexDriver:
                 res = await rpc.request("thread/start", params)
                 prompt = req.fresh_prompt()
             thread_id = res["thread"]["id"]
+            state["thread_id"] = thread_id
             yield SessionId(thread_id)
             turn = await rpc.request(
                 "turn/start",

@@ -59,7 +59,56 @@ while (msg := read()) is not None:
         send({"id": mid, "result": {"thread": {"id": tid}}})
     elif method == "turn/start":
         text = params["input"][0]["text"]
+        tid = params.get("threadId") or "thr-1"
         send({"id": mid, "result": {"turn": {"id": "turn-1", "status": "inProgress"}}})
+        if text == "with-subagent":
+            # Mimic Codex 0.180 multi-agent: a subagent runs and finishes its own
+            # turn on a different threadId before the main thread completes.
+            sub_item = {
+                "type": "fileChange",
+                "id": "sub-edit-1",
+                "changes": [{"path": "/etc/hosts"}],
+                "status": "inProgress",
+            }
+            send(
+                {
+                    "method": "turn/started",
+                    "params": {"threadId": "sub-1", "turn": {"id": "sub-turn"}},
+                }
+            )
+            send({"method": "item/started", "params": {"threadId": "sub-1", "item": sub_item}})
+            sub_dec = ask(
+                "item/fileChange/requestApproval",
+                {"threadId": "sub-1", "turnId": "sub-turn", "itemId": "sub-edit-1"},
+            )["decision"]
+            send(
+                {
+                    "method": "item/agentMessage/delta",
+                    "params": {"threadId": "sub-1", "delta": "internal subagent handoff"},
+                }
+            )
+            send(
+                {
+                    "method": "turn/completed",
+                    "params": {
+                        "threadId": "sub-1",
+                        "turn": {"id": "sub-turn", "status": "completed"},
+                    },
+                }
+            )
+            send(
+                {
+                    "method": "item/agentMessage/delta",
+                    "params": {"threadId": tid, "delta": f"main-ok:{sub_dec}"},
+                }
+            )
+            send(
+                {
+                    "method": "turn/completed",
+                    "params": {"threadId": tid, "turn": {"id": "turn-1", "status": "completed"}},
+                }
+            )
+            continue
         item = {"type": "commandExecution", "id": "c1", "command": text, "status": "inProgress"}
         send({"method": "item/started", "params": {"item": item}})
         decision = ask(

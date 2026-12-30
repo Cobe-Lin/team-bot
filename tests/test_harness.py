@@ -99,6 +99,22 @@ async def test_codex_driver_decline(tmp_path):
     assert events[-1] == TurnDone("decision=decline")
 
 
+async def test_codex_driver_ignores_subagent_turn_completion_but_approves_tools(tmp_path):
+    """Codex 0.180 broadcasts subagent thread notifications on the same RPC stream.
+
+    Subagent messages and turn/completed must not leak into or prematurely end the
+    main turn, while subagent approval requests still pass through danger rules.
+    """
+    seen = []
+    events = await collect(
+        FakeCodex().run(TurnRequest("with-subagent", str(tmp_path)), allow(seen), TurnControl())
+    )
+    assert seen[0].kind == "write" and seen[0].paths == ["/etc/hosts"]
+    assert not any(isinstance(e, ToolStarted) and e.id == "sub-edit-1" for e in events)
+    assert not any(isinstance(e, TextDelta) and "subagent" in e.text for e in events)
+    assert events[-1] == TurnDone("main-ok:accept")
+
+
 async def test_codex_catalog():
     cat = await FakeCodex().catalog()
     assert cat.default_model == "gpt-x"

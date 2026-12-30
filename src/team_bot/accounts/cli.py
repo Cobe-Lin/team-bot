@@ -24,8 +24,14 @@ ANY_URL = re.compile(r"https://\S+")
 LOGIN_TIMEOUT = 15 * 60
 """Codex device codes expire after 15 minutes; ZCode logins get as long."""
 
-NOT_LOGGED_IN = ("authentication required", "please use /login", "not logged in", "not signed in")
-"""Output CLIs print (with exit code 0) when they have no credentials."""
+NOT_LOGGED_IN = (
+    "authentication required",
+    "please use /login",
+    "not logged in",
+    "not signed in",
+    "host executable was not found",
+)
+"""Output CLIs print (even with exit code 0) when auth or companion binaries are broken."""
 
 CHECK_TIMEOUT = 120
 CHECK_PROMPT = "Reply with exactly: OK"

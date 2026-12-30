@@ -375,6 +375,8 @@ def test_acp_check_refuses_tools_and_flags_missing_login(monkeypatch):
     assert seen == {"env": {"ZCODE_HOME": "/h"}, "approved": False}
     login = Driver([TurnDone("Authentication required. Please use /login command")])
     assert asyncio.run(cli.check("codebuddy", {}, [], login))[0] is False
+    missing_host = Driver([TurnDone("codex-code-mode-host: host executable was not found\nOK")])
+    assert asyncio.run(cli.check("codebuddy", {}, [], missing_host))[0] is False
     err = Driver([TurnError("codebuddy: bad key sk-1")])
     assert asyncio.run(cli.check("codebuddy", {}, ["sk-1"], err)) == (
         False,
