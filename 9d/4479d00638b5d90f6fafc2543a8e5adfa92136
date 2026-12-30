@@ -1,0 +1,22 @@
+src/team_bot/accounts/cli.py
+  h_d670cb64284b26 27-34
+src/team_bot/harness/codex.py
+  h_d670cb64284b26 178-191,216-217,286
+tests/fakes/fake_codex.py
+  h_d670cb64284b26 62,64-111
+tests/test_accounts.py
+  h_d670cb64284b26 378-379
+tests/test_harness.py
+  h_d670cb64284b26 102-117
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9d4479d00638b5d90f6fafc2543a8e5adfa92136",
+  "prompts": {},
+  "humans": {
+    "h_d670cb64284b26": {
+      "author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
