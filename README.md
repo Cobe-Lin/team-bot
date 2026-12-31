@@ -72,6 +72,21 @@ uv run team-bot start --tunnel
 
 Starts a [Cloudflare Quick Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/do-more-with-tunnels/trycloudflare/) and prints a temporary `https://….trycloudflare.com` URL (also used for emailed links unless `TEAM_BOT_PUBLIC_URL` is set). Requires `cloudflared` (`brew install cloudflared`); the URL changes on each restart.
 
+## macOS Desktop App
+
+On macOS 13+, you can also package `team-bot` into a native Swift + WebKit desktop app (`Team Bot.app`) and a self-contained `.dmg` installer bundling a relocatable Python 3.12 runtime, backend dependencies, and pre-built web UI — recipients can drag it to `/Applications` and launch without installing Python, `uv`, or Node.js:
+
+```sh
+./scripts/build_macos_dmg.sh            # builds dist/Team Bot.app and dist/Team-Bot-<version>-<arch>.dmg
+./scripts/build_macos_dmg.sh --install  # also installs Team Bot.app into /Applications
+```
+
+Highlights (details in [macos/README.md](macos/README.md)):
+
+- **Zero-conflict local backend supervision** — Connects to an existing local `127.0.0.1:8765` instance if running, or automatically spawns and manages the bundled backend.
+- **Instant multi-server switching** — Switch between your local instance and shared LAN/cloud team servers in `0ms` (`⌘1`–`⌘9`) with live background WebSocket sessions and cross-server unread/running pills.
+- **Menu bar resident & LAN notifications** — Closing the window (`⌘W`) keeps sessions alive in the background with a 3-state menu bar badge (red unread count, green running dot, or idle), Dock unread badge, native `UNUserNotificationCenter` banners (even over plain HTTP LAN servers), and resizable 3-pane splitters with an icon-only sidebar mode (`⌘\`).
+
 ## Docker
 
 ```sh

@@ -72,6 +72,21 @@ uv run team-bot start --tunnel
 
 启动 [Cloudflare Quick Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/do-more-with-tunnels/trycloudflare/) 并打印公网 `https://….trycloudflare.com` 地址（未设置 `TEAM_BOT_PUBLIC_URL` 时，邮件链接也会使用该地址）。需提前安装 `cloudflared`（如 `brew install cloudflared`），每次重启后域名会变更。
 
+## macOS 桌面客户端
+
+在 macOS 13+ 上，你也可以将 `team-bot` 一键打包为原生 Swift + WebKit 桌面应用（`Team Bot.app`）及**自带独立 Python 3.12 运行时、后端依赖与前端构建产物**的可分发 `.dmg` 安装包——接收者无需安装 Python、`uv` 或 Node.js，拖入 `/Applications` 双击即用：
+
+```sh
+./scripts/build_macos_dmg.sh            # 构建 dist/Team Bot.app 与 dist/Team-Bot-<version>-<arch>.dmg
+./scripts/build_macos_dmg.sh --install  # 构建并同时安装到本机 /Applications/Team Bot.app
+```
+
+主要特性（详见 [macos/README.md](macos/README.md)）：
+
+- **本机后台智能复用与托管** — 若本机已有运行中的 `127.0.0.1:8765` 服务直接无冲突连接；未运行时自动拉起内置后端并在退出时回收。
+- **多服务器 0ms 秒切与跨服感知** — 支持添加/编辑多个团队或云端服务器（`⌘1` ~ `⌘9` 秒切），后台保持实时 WebSocket 连接并在工具栏展示跨服新消息红标与运行态绿点。
+- **菜单栏常驻、局域网原生通知与可缩放分栏** — 点红叉 / `⌘W` 隐藏到后台保活；顶部菜单栏图标支持三态角标（红底未读数 > 绿色运行点 > 正常）；支持局域网明文 HTTP 下的 macOS 原生系统通知与剪贴板桥接，以及三栏自由拖拽缩放和左侧纯图标导航栏折叠（`⌘\`）。
+
 ## Docker 部署
 
 ```sh
