@@ -18,12 +18,20 @@ struct ServerEndpoint: Codable, Equatable {
         return name
     }
 
-    static let builtinLocal = ServerEndpoint(
-        id: "builtin-local",
-        name: "本机服务",
-        urlString: "http://127.0.0.1:8765",
-        isBuiltinLocal: true
-    )
+    static let builtinLocalId = "builtin-local"
+
+    static func makeBuiltinLocal(port: Int = BackendSupervisor.defaultLocalPort) -> ServerEndpoint {
+        ServerEndpoint(
+            id: builtinLocalId,
+            name: "本机服务",
+            urlString: "http://127.0.0.1:\(port)",
+            isBuiltinLocal: true
+        )
+    }
+
+    static var builtinLocal: ServerEndpoint {
+        makeBuiltinLocal(port: BackendSupervisor.shared.activePort)
+    }
 }
 
 final class ServerStore {
@@ -34,7 +42,7 @@ final class ServerStore {
     private let defaults = UserDefaults.standard
 
     private(set) var servers: [ServerEndpoint] = []
-    private(set) var selectedId: String = ServerEndpoint.builtinLocal.id
+    private(set) var selectedId: String = ServerEndpoint.builtinLocalId
 
     var onChange: (() -> Void)?
 
@@ -57,8 +65,17 @@ final class ServerStore {
            servers.contains(where: { $0.id == savedId }) {
             selectedId = savedId
         } else {
-            selectedId = ServerEndpoint.builtinLocal.id
+            selectedId = ServerEndpoint.builtinLocalId
         }
+    }
+
+    @discardableResult
+    func updateBuiltinLocalPort(_ port: Int) -> Bool {
+        let newURL = "http://127.0.0.1:\(port)"
+        guard let idx = servers.firstIndex(where: { $0.isBuiltinLocal }) else { return false }
+        guard servers[idx].urlString != newURL else { return false }
+        servers[idx].urlString = newURL
+        return true
     }
 
     func select(id: String) {
@@ -106,12 +123,12 @@ final class ServerStore {
     }
 
     func updateServer(id: String, name: String, rawURL: String) -> Result<(endpoint: ServerEndpoint, urlChanged: Bool), NSError> {
-        guard id != ServerEndpoint.builtinLocal.id,
+        guard id != ServerEndpoint.builtinLocalId,
               let idx = servers.firstIndex(where: { $0.id == id }) else {
             return .failure(NSError(
                 domain: "TeamBot",
                 code: 2,
-                userInfo: [NSLocalizedDescriptionKey: "内置本机服务地址固定为 http://127.0.0.1:8765，不可修改"]
+                userInfo: [NSLocalizedDescriptionKey: "内置本机服务由桌面端自动探测和托管，不可手动修改地址"]
             ))
         }
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -149,10 +166,10 @@ final class ServerStore {
     }
 
     func removeServer(id: String) {
-        guard id != ServerEndpoint.builtinLocal.id else { return }
+        guard id != ServerEndpoint.builtinLocalId else { return }
         servers.removeAll { $0.id == id }
         if selectedId == id {
-            selectedId = ServerEndpoint.builtinLocal.id
+            selectedId = ServerEndpoint.builtinLocalId
             defaults.set(selectedId, forKey: selectedIdKey)
         }
         saveCustomServers()

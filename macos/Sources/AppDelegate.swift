@@ -65,6 +65,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             self.updateStatusBanner()
         }
 
+        supervisor.onPortChange = { [weak self] port in
+            guard let self = self else { return }
+            if self.store.updateBuiltinLocalPort(port) {
+                self.sessionManager.removeSession(id: ServerEndpoint.builtinLocalId)
+                self.refreshServerMenus()
+                if self.store.selectedServer.isBuiltinLocal {
+                    if self.supervisor.state.isReady {
+                        self.activateSelectedServer()
+                    }
+                } else if self.supervisor.state.isReady {
+                    self.sessionManager.prewarmServers(self.store.servers, localBackendReady: true)
+                }
+            }
+        }
+
         sessionManager.onNavigationStateChange = { [weak self] in
             self?.updateNavButtons()
         }
@@ -274,26 +289,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
                 sessionManager.showServer(ep)
             } else {
                 showOverlay(
-                    title: "正在启动本机 Team Bot 服务…",
-                    detail: "首次启动会自动完成本地数据库初始化（127.0.0.1:8765）",
+                    title: "正在连接本机 Team Bot 服务…",
+                    detail: "自动探测运行中的本机服务，未运行时将启动内置后台（127.0.0.1:\(supervisor.activePort)）",
                     spinning: true,
                     showLogs: true
                 )
                 supervisor.ensureLocalBackendReady { [weak self] ok in
                     guard let self = self else { return }
+                    self.refreshServerMenus()
                     if ok {
                         self.sessionManager.prewarmServers(self.store.servers, localBackendReady: true)
                     }
-                    guard self.store.selectedServer.id == ep.id else { return }
+                    let currentEp = self.store.selectedServer
+                    guard currentEp.id == ep.id else { return }
                     if ok {
                         self.hideOverlay()
-                        self.sessionManager.showServer(ep)
+                        self.sessionManager.showServer(currentEp)
                     } else {
                         let reason: String
                         if case .failed(let r) = self.supervisor.state {
                             reason = r
                         } else {
-                            reason = "无法连接 http://127.0.0.1:8765"
+                            reason = "无法连接 \(self.supervisor.baseURLString)"
                         }
                         self.showOverlay(
                             title: "本机服务启动失败",

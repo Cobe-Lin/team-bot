@@ -35,8 +35,25 @@ enum BackendState: Equatable {
 
 final class BackendSupervisor {
     static let shared = BackendSupervisor()
+    static let defaultLocalPort = 8765
 
-    let healthURL = URL(string: "http://127.0.0.1:8765/api/health")!
+    private let stateLock = NSLock()
+    private var _activePort: Int
+
+    var activePort: Int {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return _activePort
+    }
+
+    var baseURLString: String {
+        "http://127.0.0.1:\(activePort)"
+    }
+
+    var healthURL: URL {
+        URL(string: "http://127.0.0.1:\(activePort)/api/health")!
+    }
+
     let logDirectoryURL: URL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".team-bot/logs", isDirectory: true)
     var logFileURL: URL {
@@ -55,14 +72,122 @@ final class BackendSupervisor {
     }
 
     var onStateChange: ((BackendState) -> Void)?
+    var onPortChange: ((Int) -> Void)?
 
     private var embeddedProcess: Process?
     private var logFileHandle: FileHandle?
     private var isEnsuring = false
+    private var pendingCompletions: [(Bool) -> Void] = []
     private var resolvedShellPath: String?
     private var heartbeatTimer: Timer?
 
-    private init() {}
+    private init() {
+        _activePort = Self.discoverConfiguredPorts().first ?? Self.defaultLocalPort
+    }
+
+    private func setActivePort(_ port: Int) {
+        stateLock.lock()
+        let changed = (_activePort != port)
+        _activePort = port
+        stateLock.unlock()
+        if changed {
+            DispatchQueue.main.async { [weak self] in
+                self?.onPortChange?(port)
+            }
+        }
+    }
+
+    private func candidateLocalPorts() -> [Int] {
+        var ordered: [Int] = []
+        let appendUnique: (Int) -> Void = { p in
+            guard (1...65535).contains(p), !ordered.contains(p) else { return }
+            ordered.append(p)
+        }
+        appendUnique(activePort)
+        for p in Self.discoverConfiguredPorts() {
+            appendUnique(p)
+        }
+        appendUnique(Self.defaultLocalPort)
+        appendUnique(8766)
+        return ordered
+    }
+
+    private static func discoverConfiguredPorts() -> [Int] {
+        var ports: [Int] = []
+        let addPort: (Int?) -> Void = { p in
+            guard let p = p, (1...65535).contains(p), !ports.contains(p) else { return }
+            ports.append(p)
+        }
+
+        // 1. Explicit environment variable
+        if let raw = ProcessInfo.processInfo.environment["TEAM_BOT_PORT"]?.trimmingCharacters(in: .whitespacesAndNewlines) {
+            addPort(Int(raw))
+        }
+
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser
+
+        // 2. ~/.team-bot/.env (TEAM_BOT_PORT=...)
+        let envFile = home.appendingPathComponent(".team-bot/.env")
+        if let content = try? String(contentsOf: envFile, encoding: .utf8) {
+            for line in content.components(separatedBy: .newlines) {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { continue }
+                let cleaned = trimmed.hasPrefix("export ") ? String(trimmed.dropFirst(7)).trimmingCharacters(in: .whitespaces) : trimmed
+                if cleaned.hasPrefix("TEAM_BOT_PORT=") {
+                    var val = String(cleaned.dropFirst("TEAM_BOT_PORT=".count))
+                    if let hash = val.firstIndex(of: "#") {
+                        val = String(val[..<hash])
+                    }
+                    val = val.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "\"'")))
+                    addPort(Int(val))
+                }
+            }
+        }
+
+        // 3. ~/Library/LaunchAgents/*team-bot*.plist
+        let launchAgents = home.appendingPathComponent("Library/LaunchAgents", isDirectory: true)
+        if let files = try? fm.contentsOfDirectory(at: launchAgents, includingPropertiesForKeys: nil) {
+            let matching = files
+                .filter { url in
+                    guard url.pathExtension.lowercased() == "plist" else { return false }
+                    let lower = url.lastPathComponent.lowercased()
+                    return lower.contains("team-bot") || lower.contains("team_bot")
+                }
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+
+            for plistURL in matching {
+                guard let data = try? Data(contentsOf: plistURL),
+                      let obj = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
+                      let dict = obj as? [String: Any] else { continue }
+                if (dict["Disabled"] as? Bool) == true {
+                    continue
+                }
+                let args = dict["ProgramArguments"] as? [String] ?? []
+                let envVars = dict["EnvironmentVariables"] as? [String: Any] ?? [:]
+                let runsTeamBot = args.contains { arg in
+                    let lower = arg.lowercased()
+                    return lower.contains("team-bot") || lower.contains("team_bot")
+                }
+                guard runsTeamBot else { continue }
+
+                for (idx, arg) in args.enumerated() {
+                    if (arg == "--port" || arg == "-p"), idx + 1 < args.count {
+                        addPort(Int(args[idx + 1]))
+                    } else if arg.hasPrefix("--port=") {
+                        addPort(Int(String(arg.dropFirst("--port=".count))))
+                    }
+                }
+                if let envPort = envVars["TEAM_BOT_PORT"] as? String {
+                    addPort(Int(envPort.trimmingCharacters(in: .whitespacesAndNewlines)))
+                } else if let envPortInt = envVars["TEAM_BOT_PORT"] as? Int {
+                    addPort(envPortInt)
+                }
+            }
+        }
+
+        return ports
+    }
 
     func startMonitoring() {
         ensureLocalBackendReady(completion: nil)
@@ -76,18 +201,43 @@ final class BackendSupervisor {
     }
 
     func ensureLocalBackendReady(completion: ((Bool) -> Void)?) {
-        probeHealth(timeout: 1.2) { [weak self] healthy in
+        stateLock.lock()
+        if let completion = completion {
+            pendingCompletions.append(completion)
+        }
+        if isEnsuring {
+            stateLock.unlock()
+            return
+        }
+        isEnsuring = true
+        stateLock.unlock()
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
-            if healthy {
+            if let existingPort = self.findRunningLocalBackendSync(timeout: 1.0) {
+                self.setActivePort(existingPort)
                 if let proc = self.embeddedProcess, proc.isRunning {
                     self.state = .runningEmbedded(pid: proc.processIdentifier)
                 } else {
                     self.state = .runningExternal
                 }
-                DispatchQueue.main.async { completion?(true) }
+                self.finishEnsuring(ok: true)
                 return
             }
-            self.launchEmbeddedBackend(completion: completion)
+            self.launchEmbeddedBackendSync()
+        }
+    }
+
+    private func finishEnsuring(ok: Bool) {
+        stateLock.lock()
+        isEnsuring = false
+        let callbacks = pendingCompletions
+        pendingCompletions.removeAll()
+        stateLock.unlock()
+        DispatchQueue.main.async {
+            for cb in callbacks {
+                cb(ok)
+            }
         }
     }
 
@@ -121,6 +271,11 @@ final class BackendSupervisor {
     }
 
     private func checkHealthQuietly() {
+        stateLock.lock()
+        let busy = isEnsuring
+        stateLock.unlock()
+        if busy { return }
+
         probeHealth(timeout: 1.5) { [weak self] healthy in
             guard let self = self else { return }
             if healthy {
@@ -129,12 +284,44 @@ final class BackendSupervisor {
                 } else {
                     self.state = .runningExternal
                 }
-            } else if case .runningExternal = self.state {
-                self.state = .failed("外部本机服务已停止")
+                return
+            }
+
+            if self.embeddedProcess == nil {
+                DispatchQueue.global(qos: .utility).async { [weak self] in
+                    guard let self = self else { return }
+                    if let discovered = self.findRunningLocalBackendSync(timeout: 1.0) {
+                        self.setActivePort(discovered)
+                        self.state = .runningExternal
+                    } else if case .runningExternal = self.state {
+                        self.state = .failed("外部本机服务已停止")
+                    }
+                }
             } else if case .runningEmbedded = self.state {
                 self.state = .failed("内置服务意外退出")
             }
         }
+    }
+
+    private func findRunningLocalBackendSync(timeout: TimeInterval) -> Int? {
+        for port in candidateLocalPorts() {
+            guard let url = URL(string: "http://127.0.0.1:\(port)/api/health") else { continue }
+            if probeHealthSync(url: url, timeout: timeout) {
+                return port
+            }
+        }
+        return nil
+    }
+
+    private func probeHealthSync(url: URL, timeout: TimeInterval) -> Bool {
+        let sem = DispatchSemaphore(value: 0)
+        var ok = false
+        probeHealth(url: url, timeout: timeout) { healthy in
+            ok = healthy
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + timeout + 0.5)
+        return ok
     }
 
     func probeHealth(url: URL? = nil, timeout: TimeInterval = 1.5, completion: @escaping (Bool) -> Void) {
@@ -146,103 +333,96 @@ final class BackendSupervisor {
         config.timeoutIntervalForRequest = timeout
         config.timeoutIntervalForResource = timeout
         let session = URLSession(configuration: config)
-        session.dataTask(with: request) { _, response, error in
+        session.dataTask(with: request) { data, response, error in
             session.finishTasksAndInvalidate()
-            if error == nil, let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
-                completion(true)
-            } else {
+            guard error == nil,
+                  let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  let data = data,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  (obj["status"] as? String) == "ok",
+                  obj["version"] is String else {
                 completion(false)
+                return
             }
+            completion(true)
         }.resume()
     }
 
-    private func launchEmbeddedBackend(completion: ((Bool) -> Void)?) {
-        if isEnsuring {
-            return
-        }
-        isEnsuring = true
+    private func launchEmbeddedBackendSync() {
         state = .startingEmbedded
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self = self else { return }
-            defer { self.isEnsuring = false }
+        let port = activePort
+        guard let launchSpec = resolveBackendExecutable(port: port) else {
+            state = .failed("未找到内置 Python 运行时或 team-bot 命令")
+            finishEnsuring(ok: false)
+            return
+        }
 
-            guard let launchSpec = self.resolveBackendExecutable() else {
-                self.state = .failed("未找到内置 Python 运行时或 team-bot 命令")
-                DispatchQueue.main.async { completion?(false) }
-                return
-            }
+        let fm = FileManager.default
+        try? fm.createDirectory(at: logDirectoryURL, withIntermediateDirectories: true)
+        if !fm.fileExists(atPath: logFileURL.path) {
+            fm.createFile(atPath: logFileURL.path, contents: nil)
+        }
+        let handle = try? FileHandle(forWritingTo: logFileURL)
+        _ = try? handle?.seekToEnd()
+        logFileHandle = handle
 
-            let fm = FileManager.default
-            try? fm.createDirectory(at: self.logDirectoryURL, withIntermediateDirectories: true)
-            if !fm.fileExists(atPath: self.logFileURL.path) {
-                fm.createFile(atPath: self.logFileURL.path, contents: nil)
-            }
-            let handle = try? FileHandle(forWritingTo: self.logFileURL)
-            _ = try? handle?.seekToEnd()
-            self.logFileHandle = handle
+        let proc = Process()
+        proc.executableURL = launchSpec.executable
+        proc.arguments = launchSpec.arguments
+        proc.currentDirectoryURL = fm.homeDirectoryForCurrentUser
 
-            let proc = Process()
-            proc.executableURL = launchSpec.executable
-            proc.arguments = launchSpec.arguments
-            proc.currentDirectoryURL = fm.homeDirectoryForCurrentUser
+        var env = ProcessInfo.processInfo.environment
+        let home = fm.homeDirectoryForCurrentUser.path
+        env["HOME"] = home
+        env["LANG"] = env["LANG"] ?? "en_US.UTF-8"
+        env["PYTHONUNBUFFERED"] = "1"
+        env["PATH"] = buildRichPath(home: home)
+        for (k, v) in launchSpec.extraEnv {
+            env[k] = v
+        }
+        proc.environment = env
+        if let handle = handle {
+            proc.standardOutput = handle
+            proc.standardError = handle
+        }
 
-            var env = ProcessInfo.processInfo.environment
-            let home = fm.homeDirectoryForCurrentUser.path
-            env["HOME"] = home
-            env["LANG"] = env["LANG"] ?? "en_US.UTF-8"
-            env["PYTHONUNBUFFERED"] = "1"
-            env["PATH"] = self.buildRichPath(home: home)
-            for (k, v) in launchSpec.extraEnv {
-                env[k] = v
-            }
-            proc.environment = env
-            if let handle = handle {
-                proc.standardOutput = handle
-                proc.standardError = handle
-            }
+        do {
+            try proc.run()
+            embeddedProcess = proc
+        } catch {
+            state = .failed("启动失败：\(error.localizedDescription)")
+            finishEnsuring(ok: false)
+            return
+        }
 
-            do {
-                try proc.run()
-                self.embeddedProcess = proc
-            } catch {
-                self.state = .failed("启动失败：\(error.localizedDescription)")
-                DispatchQueue.main.async { completion?(false) }
-                return
+        let targetHealth = URL(string: "http://127.0.0.1:\(port)/api/health")!
+        let deadline = Date().addingTimeInterval(35.0)
+        var ready = false
+        while Date() < deadline {
+            if !proc.isRunning {
+                break
             }
+            if probeHealthSync(url: targetHealth, timeout: 1.0) {
+                ready = true
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.4)
+        }
 
-            let deadline = Date().addingTimeInterval(35.0)
-            var ready = false
-            while Date() < deadline {
-                if !proc.isRunning {
-                    break
-                }
-                let sem = DispatchSemaphore(value: 0)
-                var ok = false
-                self.probeHealth(timeout: 1.0) { healthy in
-                    ok = healthy
-                    sem.signal()
-                }
-                _ = sem.wait(timeout: .now() + 1.5)
-                if ok {
-                    ready = true
-                    break
-                }
-                Thread.sleep(forTimeInterval: 0.4)
-            }
-
-            if ready {
-                self.state = .runningEmbedded(pid: proc.processIdentifier)
-                DispatchQueue.main.async { completion?(true) }
-            } else {
-                let code = proc.isRunning ? "启动超时" : "退出码 \(proc.terminationStatus)"
-                self.state = .failed("本机后台未能就绪（\(code)），可点击查看日志")
-                DispatchQueue.main.async { completion?(false) }
-            }
+        if ready {
+            state = .runningEmbedded(pid: proc.processIdentifier)
+            finishEnsuring(ok: true)
+        } else {
+            let code = proc.isRunning ? "启动超时" : "退出码 \(proc.terminationStatus)"
+            state = .failed("本机后台未能就绪（\(code)），可点击查看日志")
+            finishEnsuring(ok: false)
         }
     }
 
-    private func resolveBackendExecutable() -> (executable: URL, arguments: [String], extraEnv: [String: String])? {
+    private func resolveBackendExecutable(port: Int) -> (executable: URL, arguments: [String], extraEnv: [String: String])? {
+        let portStr = String(port)
         let fm = FileManager.default
         if let resURL = Bundle.main.resourceURL {
             let bundledPython = resURL.appendingPathComponent("python/bin/python3")
@@ -250,14 +430,14 @@ final class BackendSupervisor {
             if fm.isExecutableFile(atPath: bundledPython.path) {
                 var extra: [String: String] = [
                     "TEAM_BOT_HOST": "127.0.0.1",
-                    "TEAM_BOT_PORT": "8765",
+                    "TEAM_BOT_PORT": portStr,
                 ]
                 if fm.fileExists(atPath: bundledWebDist.appendingPathComponent("index.html").path) {
                     extra["TEAM_BOT_WEB_DIST"] = bundledWebDist.path
                 }
                 return (
                     executable: bundledPython,
-                    arguments: ["-m", "team_bot.cli", "start", "--host", "127.0.0.1", "--port", "8765", "--no-build"],
+                    arguments: ["-m", "team_bot.cli", "start", "--host", "127.0.0.1", "--port", portStr, "--no-build"],
                     extraEnv: extra
                 )
             }
@@ -267,7 +447,7 @@ final class BackendSupervisor {
         if fm.isExecutableFile(atPath: localBin.path) {
             return (
                 executable: localBin,
-                arguments: ["start", "--host", "127.0.0.1", "--port", "8765", "--no-build"],
+                arguments: ["start", "--host", "127.0.0.1", "--port", portStr, "--no-build"],
                 extraEnv: [:]
             )
         }
