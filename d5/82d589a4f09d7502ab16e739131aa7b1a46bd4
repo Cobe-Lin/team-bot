@@ -1,0 +1,18 @@
+macos/Sources/AppDelegate.swift
+  h_d670cb64284b26 68-82,292-293,299,303-304,307,313
+macos/Sources/BackendSupervisor.swift
+  h_d670cb64284b26 38-55,75,80,84-190,204-215,217-218,224,227-240,274-278,287-299,306-326,336,338-344,346,348,352-358,362-369,371-374,376-389,391-398,400-405,407-409,411-420,424-425,433,440,450
+macos/Sources/Models.swift
+  h_d670cb64284b26 21-34,45,68,72-80,126,131,169,172
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d582d589a4f09d7502ab16e739131aa7b1a46bd4",
+  "prompts": {},
+  "humans": {
+    "h_d670cb64284b26": {
+      "author": "chuhai-lin <1173229840@qq.com>"
+    }
+  }
+}
