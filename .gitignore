@@ -234,3 +234,6 @@ web/dist/
 .DS_Store
 .playwright-mcp/
 .zcode/
+*.dmg
+*.app/
+macos/build/
